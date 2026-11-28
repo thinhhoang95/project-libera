@@ -7569,6 +7569,7 @@
     "aiImageToMarkdown": "AI Image to Markdown",
     "aiRequestFailed": "AI request failed.",
     "aiRewrite": "AI Rewrite",
+    "cellColor": "Cell Color",
     "deleteColumn": "Delete Column",
     "deleteRow": "Delete Row",
     "editorActions": "Editor actions",
@@ -7580,6 +7581,7 @@
     "insertColumnRight": "Insert Column to the Right",
     "insertRowAbove": "Insert Row Above",
     "insertRowBelow": "Insert Row Below",
+    "noCellColor": "No Color",
     "readOutLoud": "Read Out Loud",
     "replacementPlaceholder": "Replacement text (empty suggests deleting it)",
     "rewriteSelectedText": "Rewrite selected text",
@@ -7596,6 +7598,7 @@
     "macroDefinitions": "Macros: {count, plural, one {# definition} other {# definitions}}",
     "macroErrorLine": "Line {line}: {message}",
     "macroProblems": "· {count, plural, one {# problem} other {# problems}}",
+    "macroTableColors": "· {count, plural, one {# table color definition} other {# table color definitions}}",
     "macroTableWidths": "· {count, plural, one {# table width definition} other {# table width definitions}}",
     "showMacroDefinitions": "Show the macro definitions"
   },

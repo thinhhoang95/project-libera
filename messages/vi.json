@@ -7569,6 +7569,7 @@
     "aiImageToMarkdown": "Hình ảnh sang Markdown bằng AI",
     "aiRequestFailed": "Yêu cầu AI không thành công.",
     "aiRewrite": "Viết lại bằng AI",
+    "cellColor": "Màu ô",
     "deleteColumn": "Xóa cột",
     "deleteRow": "Xóa hàng",
     "editorActions": "Thao tác trình chỉnh sửa",
@@ -7580,6 +7581,7 @@
     "insertColumnRight": "Chèn cột bên phải",
     "insertRowAbove": "Chèn hàng phía trên",
     "insertRowBelow": "Chèn hàng bên dưới",
+    "noCellColor": "Không màu",
     "readOutLoud": "Đọc to",
     "replacementPlaceholder": "Văn bản thay thế (để trống sẽ đề xuất xóa)",
     "rewriteSelectedText": "Viết lại văn bản đã chọn",
@@ -7596,6 +7598,7 @@
     "macroDefinitions": "Macro: {count, plural, one {# định nghĩa} other {# định nghĩa}}",
     "macroErrorLine": "Dòng {line}: {message}",
     "macroProblems": "· {count, plural, one {# vấn đề} other {# vấn đề}}",
+    "macroTableColors": "· {count, plural, one {# định nghĩa màu bảng} other {# định nghĩa màu bảng}}",
     "macroTableWidths": "· {count, plural, one {# định nghĩa độ rộng bảng} other {# định nghĩa độ rộng bảng}}",
     "showMacroDefinitions": "Hiện định nghĩa macro"
   },

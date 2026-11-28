@@ -89,18 +89,28 @@ export function readMacroBlockTableWidths(text: string): TableWidths | null {
  */
 export function writeMacroBlockTableWidths(text: string, widths: TableWidths): string {
   const normalized = normalizeTableWidths(widths);
-  const match = text.includes(WIDTHS_MARK) ? WIDTHS_LINE.exec(text) : null;
+  return writeMacroBlockMagicLine(text, WIDTHS_LINE, WIDTHS_MARK, normalized.length ? tableWidthsLine(normalized) : null);
+}
+
+/**
+ * One macro block's text with a magic comment line (matched by `pattern`,
+ * which `mark` cheaply pre-tests) set to `line`: replaced where it is, added
+ * last, or (when `line` is null) removed with its line break. Everything else
+ * in the block keeps its bytes.
+ */
+export function writeMacroBlockMagicLine(text: string, pattern: RegExp, mark: string, line: string | null): string {
+  const match = text.includes(mark) ? pattern.exec(text) : null;
   if (match) {
     const start = match.index, end = start + match[0].length;
-    if (normalized.length) return text.slice(0, start) + tableWidthsLine(normalized) + text.slice(end);
+    if (line !== null) return text.slice(0, start) + line + text.slice(end);
     const after = /^\r?\n/.exec(text.slice(end))?.[0].length ?? 0;
     const before = after ? 0 : /\r?\n$/.exec(text.slice(0, start))?.[0].length ?? 0;
     return text.slice(0, start - before) + text.slice(end + after);
   }
-  if (!normalized.length) return text;
+  if (line === null) return text;
   const newline = /\r\n/.test(text) ? "\r\n" : "\n";
-  if (!text) return tableWidthsLine(normalized);
-  return /\n$/.test(text) ? `${text}${tableWidthsLine(normalized)}${newline}` : `${text}${newline}${tableWidthsLine(normalized)}`;
+  if (!text) return line;
+  return /\n$/.test(text) ? `${text}${line}${newline}` : `${text}${newline}${line}`;
 }
 
 /** The document's table widths, from the first macro block that has the line ([] without one). */

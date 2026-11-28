@@ -23,6 +23,20 @@ export const MARKDOWN_TEXT_COLORS = [
   { label: "Slate", value: "#475569" },
 ] as const satisfies readonly MarkdownTextColor[];
 
+/** The right-click menu's table cell colors (table-colors.ts), shown as a tint over the theme. */
+export const MARKDOWN_CELL_COLORS = [
+  { label: "Red", value: "#ef4444" },
+  { label: "Orange", value: "#f97316" },
+  { label: "Amber", value: "#f59e0b" },
+  { label: "Yellow", value: "#eab308" },
+  { label: "Green", value: "#22c55e" },
+  { label: "Teal", value: "#14b8a6" },
+  { label: "Blue", value: "#3b82f6" },
+  { label: "Violet", value: "#8b5cf6" },
+  { label: "Pink", value: "#ec4899" },
+  { label: "Slate", value: "#64748b" },
+] as const satisfies readonly MarkdownColor[];
+
 export const MARKDOWN_HIGHLIGHT_COLORS = [
   {
     foreground: "#422006",

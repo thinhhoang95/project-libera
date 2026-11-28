@@ -7569,6 +7569,7 @@
     "aiImageToMarkdown": "Image vers Markdown par l’IA",
     "aiRequestFailed": "La requête IA a échoué.",
     "aiRewrite": "Réécriture IA",
+    "cellColor": "Couleur de la cellule",
     "deleteColumn": "Supprimer la colonne",
     "deleteRow": "Supprimer la ligne",
     "editorActions": "Actions de l’éditeur",
@@ -7580,6 +7581,7 @@
     "insertColumnRight": "Insérer une colonne à droite",
     "insertRowAbove": "Insérer une ligne au-dessus",
     "insertRowBelow": "Insérer une ligne en dessous",
+    "noCellColor": "Aucune couleur",
     "readOutLoud": "Lire à voix haute",
     "replacementPlaceholder": "Texte de remplacement (vide suggère de le supprimer)",
     "rewriteSelectedText": "Réécrire le texte sélectionné",
@@ -7596,6 +7598,7 @@
     "macroDefinitions": "Macros : {count, plural, one {# définition} other {# définitions}}",
     "macroErrorLine": "Ligne {line} : {message}",
     "macroProblems": "· {count, plural, one {# problème} other {# problèmes}}",
+    "macroTableColors": "· {count, plural, one {# définition de couleurs de tableau} other {# définitions de couleurs de tableau}}",
     "macroTableWidths": "· {count, plural, one {# définition de largeurs de tableau} other {# définitions de largeurs de tableau}}",
     "showMacroDefinitions": "Afficher les définitions de macros"
   },

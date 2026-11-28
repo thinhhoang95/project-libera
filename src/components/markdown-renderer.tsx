@@ -10,6 +10,7 @@ import type { Root } from "hast";
 import type { PluggableList } from "unified";
 import { markdownRehypeOptions, markdownRemarkPlugins } from "@/lib/markdown-rendering";
 import { TABLE_WIDTHS_ATTRIBUTE, tableWidthsAttribute } from "@/lib/table-widths";
+import { TABLE_CELL_COLOR_ATTRIBUTE, tableCellBackground, tableCellColor } from "@/lib/table-colors";
 import type { MarkdownMacroScope } from "@/lib/markdown-macros";
 import rehypeKatex from "rehype-katex";
 import type { MathMarkerSettings } from "@/lib/math-markers";
@@ -162,12 +163,12 @@ function tableWidthsStyle(widths: Array<number | null>): CSSProperties {
     : { tableLayout: "fixed", minWidth: total };
 }
 
-function tableCellStyle(align: unknown): CSSProperties | undefined {
-  if (align === "left" || align === "center" || align === "right") {
-    return { textAlign: align };
-  }
-
-  return undefined;
+function tableCellStyle(align: unknown, props?: object): CSSProperties | undefined {
+  // A cell's background from the macro block's `% !table-colors` line (table-colors.ts).
+  const color = tableCellColor((props as Record<string, unknown> | undefined)?.[TABLE_CELL_COLOR_ATTRIBUTE]);
+  const textAlign = align === "left" || align === "center" || align === "right" ? align : undefined;
+  if (!textAlign && !color) return undefined;
+  return { ...(textAlign ? { textAlign } : {}), ...(color ? { backgroundColor: tableCellBackground(color) } : {}) };
 }
 
 function classNames(...classes: Array<string | undefined>) {
@@ -565,7 +566,7 @@ function MarkdownRendererContent({
                 "border-b border-r border-border px-3 py-2 font-semibold last:border-r-0",
                 className,
               )}
-              style={tableCellStyle(align)}
+              style={tableCellStyle(align, props)}
             >
               {children}
             </th>
@@ -577,7 +578,7 @@ function MarkdownRendererContent({
                 "border-b border-r border-border px-3 py-2 align-top text-foreground last:border-r-0",
                 className,
               )}
-              style={tableCellStyle(align)}
+              style={tableCellStyle(align, props)}
             >
               {children}
             </td>

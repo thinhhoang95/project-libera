@@ -7569,6 +7569,7 @@
     "aiImageToMarkdown": "AI 图片转 Markdown",
     "aiRequestFailed": "AI 请求失败。",
     "aiRewrite": "AI 改写",
+    "cellColor": "单元格颜色",
     "deleteColumn": "删除列",
     "deleteRow": "删除行",
     "editorActions": "编辑器操作",
@@ -7580,6 +7581,7 @@
     "insertColumnRight": "在右侧插入列",
     "insertRowAbove": "在上方插入行",
     "insertRowBelow": "在下方插入行",
+    "noCellColor": "无颜色",
     "readOutLoud": "朗读",
     "replacementPlaceholder": "替换文本（留空则表示建议删除）",
     "rewriteSelectedText": "改写所选文本",
@@ -7596,6 +7598,7 @@
     "macroDefinitions": "宏：{count, plural, one {# 个定义} other {# 个定义}}",
     "macroErrorLine": "第 {line} 行：{message}",
     "macroProblems": "· {count, plural, one {# 个问题} other {# 个问题}}",
+    "macroTableColors": "· {count, plural, one {# 个表格颜色定义} other {# 个表格颜色定义}}",
     "macroTableWidths": "· {count, plural, one {# 个表格宽度定义} other {# 个表格宽度定义}}",
     "showMacroDefinitions": "显示宏定义"
   },

@@ -5,11 +5,14 @@ import { useTranslations } from "next-intl";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { Editor } from "@tiptap/core";
+import type { ChainedCommands, Editor } from "@tiptap/core";
 import { useEditorState } from "@tiptap/react";
 import { CellSelection } from "@tiptap/pm/tables";
-import { ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, ArrowUpToLine, Columns3, ImageIcon, ListIndentDecrease, ListIndentIncrease, MessageSquarePlus, PenLine, Rows3, Sparkles, Volume2 } from "lucide-react";
+import { ArrowDownToLine, ArrowLeftToLine, ArrowRightToLine, ArrowUpToLine, Ban, Columns3, ImageIcon, ListIndentDecrease, ListIndentIncrease, MessageSquarePlus, PaintBucket, PenLine, Rows3, Sparkles, Volume2 } from "lucide-react";
 import { speakMarkdown } from "@/lib/tts/player";
+import { MARKDOWN_CELL_COLORS } from "@/lib/markdown-colors";
+import { tableCellBackground, tableCellColor } from "@/lib/table-colors";
+import { canColorTableCells } from "@/lib/tiptap-table-colors";
 import { AiModelPicker, aiTaskRequestOptions } from "./ai-model-picker";
 import { apiRequest } from "./api-client";
 import { QuickPromptInput } from "./quick-prompt-input";
@@ -45,6 +48,8 @@ type Popup = EditorRange & {
   tableCell?: number;
   /** The selected cells when the menu opened, so row/column actions cover all of them. */
   cellSelection?: { anchor: number; head: number };
+  /** The color every cell the menu acts on has (null: none), or undefined when they differ or cells cannot be colored. */
+  cellColor?: string | null;
 };
 type AiAction = "format" | "rewrite" | "write" | "image";
 const menuItemClass = "flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-sm font-medium text-foreground hover:bg-muted focus-visible:bg-muted disabled:cursor-not-allowed disabled:opacity-50";
@@ -63,6 +68,7 @@ export function TiptapEditorActions({ editor, documentPath, onError, onPaste, sh
   shared?: () => SharedVisualSuggestions | null;
 }) {
   const t = useTranslations("tiptapEditorActions");
+  const tColor = useTranslations("lib.markdownColors.color");
   const [popup, setPopup] = useState<Popup | null>(null);
   const [prompt, setPrompt] = useState("");
   const [writePrompt, setWritePrompt] = useState("");
@@ -117,6 +123,13 @@ export function TiptapEditorActions({ editor, documentPath, onError, onPaste, sh
       const cellSelection = selection instanceof CellSelection && tableCell !== undefined
         ? { anchor: selection.$anchorCell.pos, head: selection.$headCell.pos }
         : undefined;
+      let cellColor: string | null | undefined;
+      if (tableCell !== undefined && canColorTableCells(editor)) {
+        const colors = new Set<string | null>();
+        if (cellSelection && selection instanceof CellSelection) selection.forEachCell((cell) => { colors.add(tableCellColor(cell.attrs.backgroundColor)); });
+        else colors.add(tableCellColor(editor.state.doc.resolve(tableCell).parent.attrs.backgroundColor));
+        cellColor = colors.size === 1 ? [...colors][0] : undefined;
+      }
       event.preventDefault();
       const point = event instanceof MouseEvent
         ? { left: event.clientX, top: event.clientY }
@@ -129,7 +142,7 @@ export function TiptapEditorActions({ editor, documentPath, onError, onPaste, sh
         const source = sharedTarget.sourceRange({ from, to });
         setSuggestText(sharedTarget.text().slice(source.start, source.end));
       } else setSuggestText("");
-      setPopup({ from, to, image, tableCell, cellSelection,
+      setPopup({ from, to, image, tableCell, cellSelection, cellColor,
         x: Math.max(8, Math.min(point.left, window.innerWidth - 296)),
         y: Math.max(8, Math.min(point.top, window.innerHeight - 480)),
       });
@@ -309,18 +322,28 @@ export function TiptapEditorActions({ editor, documentPath, onError, onPaste, sh
   const canUnindent = selectedHeadings.length > 0;
   const writeOnly = popup?.from === popup?.to;
   type TableAction = "addRowBefore" | "addRowAfter" | "addColumnBefore" | "addColumnAfter" | "deleteRow" | "deleteColumn";
-  function tableAction(action: TableAction) {
-    if (popup?.tableCell === undefined) return;
+  /** A chain that first selects the cells the menu was opened on. */
+  function tableChain(): ChainedCommands | null {
+    if (popup?.tableCell === undefined) return null;
     const { tableCell, cellSelection } = popup;
     // Restore a multi-cell selection so deleting removes every selected row/column,
-    // not only the one holding the first cell.
+    // not only the one holding the first cell (and coloring colors every selected cell).
     const isCell = (pos: number) => ["cell", "header_cell"].includes(editor.state.doc.nodeAt(pos)?.type.spec.tableRole);
     const chain = editor.chain().focus();
-    (cellSelection && isCell(cellSelection.anchor) && isCell(cellSelection.head)
+    return cellSelection && isCell(cellSelection.anchor) && isCell(cellSelection.head)
       ? chain.command(({ tr }) => { tr.setSelection(CellSelection.create(tr.doc, cellSelection.anchor, cellSelection.head)); return true; })
-      : chain.setTextSelection(tableCell))[action]().run();
+      : chain.setTextSelection(tableCell);
+  }
+  function tableAction(action: TableAction) {
+    tableChain()?.[action]().run();
     setPopup(null);
   }
+  function colorCells(color: string | null) {
+    tableChain()?.setTableCellColor(color).run();
+    setPopup(null);
+  }
+  const canColorCells = popup?.tableCell !== undefined && canColorTableCells(editor);
+  const swatchClass = "flex h-6 items-center justify-center rounded border text-muted-foreground hover:ring-2 hover:ring-ring/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-checked:ring-2 aria-checked:ring-primary";
   const writeForm = <form className={`${writeOnly ? "" : "mt-1 border-t border-border "}px-2 py-2`} onSubmit={(event) => { event.preventDefault(); void runAi("write"); }}>
     <label className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground" htmlFor="visual-ai-write"><PenLine aria-hidden className="h-3.5 w-3.5" />{t("writeWithAi")}</label>
     <div className="mt-1 flex items-start gap-2">
@@ -396,6 +419,16 @@ export function TiptapEditorActions({ editor, documentPath, onError, onPaste, sh
             <button type="button" role="menuitem" className={menuItemClass} disabled={!!working} onClick={() => tableAction("deleteRow")}><Rows3 aria-hidden className="h-4 w-4" />{t("deleteRow")}</button>
             <button type="button" role="menuitem" className={menuItemClass} disabled={!!working} onClick={() => tableAction("deleteColumn")}><Columns3 aria-hidden className="h-4 w-4" />{t("deleteColumn")}</button>
           </> : null}
+          {canColorCells ? <div role="group" aria-label={t("cellColor")} className="mt-1 border-t border-border px-2 py-2">
+            <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground"><PaintBucket aria-hidden className="h-3.5 w-3.5" />{t("cellColor")}</div>
+            <div className="mt-1.5 grid grid-cols-6 gap-1.5">
+              <button type="button" role="menuitemradio" aria-checked={popup.cellColor === null} aria-label={t("noCellColor")} title={t("noCellColor")} className={`${swatchClass} border-border bg-card`} disabled={!!working} onClick={() => colorCells(null)}><Ban aria-hidden className="h-3.5 w-3.5" /></button>
+              {MARKDOWN_CELL_COLORS.map((color) => (
+                <button key={color.value} type="button" role="menuitemradio" aria-checked={popup.cellColor === color.value} aria-label={tColor(color.label.toLowerCase())} title={tColor(color.label.toLowerCase())}
+                  className={swatchClass} style={{ backgroundColor: tableCellBackground(color.value), borderColor: color.value }} disabled={!!working} onClick={() => colorCells(color.value)} />
+              ))}
+            </div>
+          </div> : null}
           {popup.image ? <button type="button" role="menuitem" className={menuItemClass} disabled={!!working} onClick={() => void runAi("image")}><ImageIcon aria-hidden className="h-4 w-4" />{t("aiImageToMarkdown")}</button> : null}
         </>
       </div>, document.body,

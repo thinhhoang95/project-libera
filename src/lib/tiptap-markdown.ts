@@ -19,6 +19,8 @@ import { CitationNode, CITATION_NODE_NAME } from "./tiptap-citation";
 import { FrontMatterNode } from "./tiptap-front-matter";
 import { applyTableWidthsToJson, readTableWidths } from "./table-widths";
 import { TiptapTableWidths, tableColumnWidths } from "./tiptap-table-widths";
+import { applyTableColorsToJson, readTableColors } from "./table-colors";
+import { TiptapTableColors } from "./tiptap-table-colors";
 import { FootnoteDefinition, FootnoteReference } from "./tiptap-footnotes";
 import { Superscript, Subscript } from "./tiptap-scripts";
 import { mathMarkerPairs, matchMath, type MathMarkerPair } from "./math-markers";
@@ -100,9 +102,10 @@ export function guardLiteralBrackets(markdown: string, pairs: MathMarkerPair[]) 
   return out + markdown.slice(from);
 }
 
-/** A parsed document with the column widths its macro block names (table-widths.ts). */
-function withStatedTableWidths(json: JSONContent, markdown: string) {
-  return applyTableWidthsToJson(json, readTableWidths(markdown));
+/** A parsed document with the column widths (table-widths.ts) and, where the schema has them, the cell colors (table-colors.ts) its macro block names. */
+function withStatedTableWidths(json: JSONContent, markdown: string, schema: Schema | null) {
+  const widths = applyTableWidthsToJson(json, readTableWidths(markdown));
+  return schema?.nodes.tableCell?.spec.attrs && "backgroundColor" in schema.nodes.tableCell.spec.attrs ? applyTableColorsToJson(widths, readTableColors(markdown)) : widths;
 }
 
 const LiberaMarkdown = Markdown.extend({
@@ -113,10 +116,10 @@ const LiberaMarkdown = Markdown.extend({
     // Tables take their widths from the macro block wherever a whole document
     // is read: the initial content (already parsed above) and setContent.
     if (typeof initial === "string" && this.editor.options.content !== initial && typeof this.editor.options.content === "object" && this.editor.options.content) {
-      this.editor.options.content = withStatedTableWidths(this.editor.options.content as JSONContent, initial);
+      this.editor.options.content = withStatedTableWidths(this.editor.options.content as JSONContent, initial, this.editor.schema ?? null);
     }
     const parse = manager.parse.bind(manager);
-    manager.parse = (markdown) => withStatedTableWidths(parse(markdown), markdown);
+    manager.parse = (markdown) => withStatedTableWidths(parse(markdown), markdown, this.editor?.schema ?? null);
     const serialize = manager.serialize.bind(manager);
     // The math extensions publish the configured markers (tiptap-math.ts).
     const pairs = () => ((this.editor?.storage as unknown as Record<string, { markerPairs?: MathMarkerPair[] } | undefined> | undefined)?.inlineMath?.markerPairs) ?? mathMarkerPairs();
@@ -238,8 +241,13 @@ function tableHtml(table: TableJson, schema: Schema) {
     const dom = DOMSerializer.fromSchema(schema).serializeNode(node) as HTMLElement;
     dom.querySelector("colgroup")?.remove();
     dom.removeAttribute("style");
-    // Column widths live in the front matter (table-widths.ts), as for pipe tables.
+    // Column widths and cell colors live in the macro block (table-widths.ts, table-colors.ts), as for pipe tables.
     dom.querySelectorAll("[colwidth]").forEach((cell) => cell.removeAttribute("colwidth"));
+    dom.querySelectorAll<HTMLElement>("[data-background-color]").forEach((cell) => {
+      cell.removeAttribute("data-background-color");
+      cell.style.removeProperty("background-color");
+      if (!cell.getAttribute("style")) cell.removeAttribute("style");
+    });
     dom.querySelectorAll("span[data-type='inline-math']").forEach((span) => { span.textContent = `$${span.getAttribute("data-latex") ?? ""}$`; });
     return dom.outerHTML.replace(/\n/g, "&#10;");
   } catch {
@@ -412,7 +420,7 @@ export type MarkdownExtensionOptions = {
   imageNodeView?: NodeViewRenderer;
   /** The front matter block's tooltip, in the interface language (lib.tiptapFrontMatter.frontMatterTitle). */
   frontMatterTitle?: string;
-  /** Columns can be resized by dragging their borders; the widths are kept in the macro block (tiptap-table-widths.ts). Not for slide decks, whose slides each count their tables from the first. */
+  /** Columns can be resized by dragging their borders and cells colored; the widths and colors are kept in the macro block (tiptap-table-widths.ts, tiptap-table-colors.ts). Not for slide decks, whose slides each count their tables from the first. */
   resizableTables?: boolean;
 };
 
@@ -465,7 +473,7 @@ export function createMarkdownExtensions(documentPath: string, options: Markdown
     // the global one would grow by every tokenizer of every editor and slow every parse.
     LiberaMarkdown.configure({ marked: new Marked() as unknown as typeof marked }), LiberaHighlight, LiberaTextStyle, LiberaFontSize, LiberaLineHeight, Color,
     TableKit.configure({ table: false }), LiberaTable.configure({ resizable: options.resizableTables ?? false, View: LiberaTableView }),
-    ...(options.resizableTables ? [TiptapTableWidths] : []), LiberaTaskList, TaskItem.configure({ nested: true }),
+    ...(options.resizableTables ? [TiptapTableWidths, TiptapTableColors] : []), LiberaTaskList, TaskItem.configure({ nested: true }),
     Image.extend({
       addNodeView() {
         if (options.imageNodeView) return options.imageNodeView;

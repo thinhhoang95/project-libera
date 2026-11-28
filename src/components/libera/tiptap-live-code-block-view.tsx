@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { MACRO_BLOCK_LANGUAGE, isMacroBlockLanguage, parseMacroDefinitions } from "@/lib/markdown-macros";
 import { hasTableWidthsLine, readMacroBlockTableWidths } from "@/lib/table-widths";
+import { hasTableColorsLine, readMacroBlockTableColors } from "@/lib/table-colors";
 import { NotebookLiveBlock, isLiveCodeBlock } from "./slide-live-blocks";
 
 // The Visual editor's code blocks. A ```chart, ```mermaid or ```html live block keeps
@@ -37,8 +38,10 @@ function MacroBlockView({ node }: ReactNodeViewProps) {
   const count = definitions.macros.size;
   // Tables the `% !table-widths` line (table-widths.ts) gives widths to.
   const tableWidths = useMemo(() => (readMacroBlockTableWidths(code) ?? []).filter((table) => table.length).length, [code]);
-  // The table column widths line is content too: a block written for it starts folded.
-  const [open, setOpen] = useState(() => count === 0 && !hasTableWidthsLine(code));
+  // Tables the `% !table-colors` line (table-colors.ts) colors cells of.
+  const tableColors = useMemo(() => (readMacroBlockTableColors(code) ?? []).filter((table) => table.length).length, [code]);
+  // The table widths and colors lines are content too: a block written for them starts folded.
+  const [open, setOpen] = useState(() => count === 0 && !hasTableWidthsLine(code) && !hasTableColorsLine(code));
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
     <NodeViewWrapper className="libera-macro-block" data-open={open ? "true" : "false"}>
@@ -47,6 +50,7 @@ function MacroBlockView({ node }: ReactNodeViewProps) {
         <Chevron className="size-3.5" aria-hidden />
         <span>{t("macroDefinitions", { count })}</span>
         <span>{t("macroTableWidths", { count: tableWidths })}</span>
+        {tableColors ? <span>{t("macroTableColors", { count: tableColors })}</span> : null}
         {definitions.errors.length ? <span className="libera-macro-block-problems">{t("macroProblems", { count: definitions.errors.length })}</span> : null}
       </button>
       <pre hidden={!open}>

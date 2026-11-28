@@ -38,7 +38,7 @@ type Positioned = { node: ProseMirrorNode; pos: number };
 const isMacroBlock = (node: ProseMirrorNode) => !!node.type.spec.code && isMacroBlockLanguage(node.attrs.language);
 
 /** The document's tables and macro blocks, in order (tables do not nest). */
-function documentParts(doc: ProseMirrorNode) {
+export function documentParts(doc: ProseMirrorNode) {
   const tables: Positioned[] = [];
   const macroBlocks: Positioned[] = [];
   doc.descendants((node, pos) => {

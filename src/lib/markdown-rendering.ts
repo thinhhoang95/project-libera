@@ -12,6 +12,7 @@ import { remarkMarkdownBoxes } from "./remark-markdown-boxes";
 import { remarkCitations } from "./remark-citations";
 import { remarkHideFrontMatter } from "./remark-front-matter";
 import { remarkTableWidths } from "./table-widths";
+import { remarkTableColors } from "./table-colors";
 import { citationRehypeHandlers, remarkBibliography } from "./remark-bibliography";
 import { remarkMarkdownMacros, type MarkdownMacroScope } from "./markdown-macros";
 
@@ -22,14 +23,15 @@ import { remarkMarkdownMacros, type MarkdownMacroScope } from "./markdown-macros
 // adds first. remarkBibliography runs after the source map, whose positions
 // the citation and bibliography elements keep. YAML front matter (a
 // document's `citation-style`) is metadata and is not rendered; its
-// `table-widths` gives the tables their column widths. Markdown
+// `table-widths` gives the tables their column widths (and the macro
+// block's `table-colors` their cells' backgrounds). Markdown
 // macros come first: they expand the source before it is parsed and point
 // the tree back at the source (markdown-macros.ts).
 export function markdownRemarkPlugins(mathMarkers?: MathMarkerSettings, macroScope?: MarkdownMacroScope): PluggableList {
   return [[remarkMarkdownMacros, { mathMarkers, scope: macroScope }], remarkGfm, remarkMarkdownBoxes, remarkMarkdownHighlights, remarkMarkdownTextColors,
     remarkMarkdownUnderlines, remarkMarkdownTextStyles, remarkMarkdownSourceMap,
     ...(mathMarkers ? [[remarkMathMarkers, mathMarkers] as [typeof remarkMathMarkers, MathMarkerSettings]] : [remarkMath]),
-    remarkCitations, remarkHideFrontMatter, remarkTableWidths, remarkBibliography];
+    remarkCitations, remarkHideFrontMatter, remarkTableWidths, remarkTableColors, remarkBibliography];
 }
 
 /** remark-rehype options for markdownRemarkPlugins: raw HTML kept for the sanitizer, citation and bibliography elements. */
