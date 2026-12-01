@@ -149,6 +149,9 @@ export async function POST(request: NextRequest) {
     if (resolved && openFiles.includes(resolved) && !isSharedNotebookPath(resolved)) drafts.set(resolved, draft);
   }
 
+  // Which notebooks are shared now: the run refuses writes to one whose sharing changes meanwhile (its rules differ).
+  const sharedNotebooksAtStart = new Set(notebooks.filter((name) => isSharedNotebookPath(name)));
+
   const fileExists = new Map<string, boolean>();
   for (const message of body.messages) {
     for (const context of message.contexts ?? []) {
@@ -233,6 +236,7 @@ ${skillInstruction}` : ""}
           skillState: new Map(),
           notebook,
           notebooks,
+          sharedNotebooksAtStart,
           openFiles: new Set(openFiles),
           drafts,
           fileState: new Map(),

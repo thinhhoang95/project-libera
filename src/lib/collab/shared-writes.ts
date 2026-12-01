@@ -287,6 +287,10 @@ export interface SharedSuggestResult {
   withdrawnCount?: number;
   /** The document's text now (unchanged by suggesting). */
   text: string;
+  /** With `tolerateReadFailure`: false when the suggestion was made but reading the text afterwards failed; `text` is then `before`. */
+  textRead?: false;
+  /** The document's sync status as of the read after the request. */
+  status?: DocText["status"];
 }
 
 /**
@@ -306,7 +310,7 @@ export async function suggestSharedText(
   before: string,
   nextText: string,
   ai: AiActorHint & { title?: string; reason?: string },
-  options: SharedWriteOptions & { doc?: ResolvedDoc; replaceOwn?: boolean } = {},
+  options: SharedWriteOptions & { doc?: ResolvedDoc; replaceOwn?: boolean; tolerateReadFailure?: boolean } = {},
 ): Promise<SharedSuggestResult> {
   const config = hostConfig(liberaPath, options);
   const doc = options.doc ?? (await requireSharedDoc(liberaPath, { config }));
@@ -320,7 +324,7 @@ export async function suggestSharedText(
   const edits = sharedTextEdits(before, nextText);
   if (!edits.length) {
     const current = await host(liberaPath, () => getDocText(doc.docId, config));
-    return { doc, suggestionIds: [], staleCount: 0, text: current.text };
+    return { doc, suggestionIds: [], staleCount: 0, text: current.text, status: current.status };
   }
   const { title, reason, ...hint } = ai;
   const response = await host(liberaPath, () => createSuggestions(doc.docId, {
@@ -333,7 +337,13 @@ export async function suggestSharedText(
     ...(reason ? { reason } : {}),
     ...(options.replaceOwn ? { replaceOwn: true } : {}),
   }, config));
-  const current = await host(liberaPath, () => getDocText(doc.docId, config));
+  // The request is made: a failed read afterwards must not look like a failed suggestion (callers that clean up on failure rely on this).
+  let current: DocText | null = null;
+  try {
+    current = await host(liberaPath, () => getDocText(doc.docId, config));
+  } catch (error) {
+    if (!options.tolerateReadFailure) throw error;
+  }
   const repeated = new Set(response.repeatedIndexes ?? []);
   return {
     doc,
@@ -342,7 +352,8 @@ export async function suggestSharedText(
     staleCount: response.staleIndexes.length,
     ...(response.repeatedIndexes?.length ? { repeatedCount: response.repeatedIndexes.length } : {}),
     ...(response.withdrawnIds?.length ? { withdrawnCount: response.withdrawnIds.length } : {}),
-    text: current.text,
+    text: current ? current.text : before,
+    ...(current ? { status: current.status } : { textRead: false as const }),
   };
 }
 
@@ -426,7 +437,7 @@ function manifestTarget(liberaPath: string): { notebook: string; projectId: stri
 }
 
 /** Creates a new file in a shared notebook (a text document, or a blob for other types). Returns the Libera paths created. */
-export async function createSharedFile(liberaPath: string, content: string, options: SharedWriteOptions & { recordsChecked?: boolean } = {}): Promise<FileOpResult> {
+export async function createSharedFile(liberaPath: string, content: string, options: SharedWriteOptions & { recordsChecked?: boolean; operationId?: string } = {}): Promise<FileOpResult> {
   const target = manifestTarget(liberaPath);
   const config = hostConfig(liberaPath, options);
   // A new file never takes over the records of one that was there before (a copy has checked its own name).
@@ -434,7 +445,8 @@ export async function createSharedFile(liberaPath: string, content: string, opti
     const { notebook, pathParts } = splitFilePath(liberaPath);
     await assertSharedPathFree(notebook, pathParts, getFileType(pathParts.at(-1) ?? "") ?? "text", options, "create");
   }
-  return host(liberaPath, () => fileOp(target.projectId, { op: "create-file", path: target.path, content }, config));
+  // An operationId lets the caller repeat a create whose answer was lost: the host returns the first result instead of creating twice.
+  return host(liberaPath, () => fileOp(target.projectId, { op: "create-file", path: target.path, content, ...(options.operationId ? { operationId: options.operationId } : {}) }, config));
 }
 
 /** How long awaitSharedDoc waits for a follower's host to index a document created a moment ago. */
@@ -442,22 +454,109 @@ const NEW_DOC_WAIT_MS = 10_000;
 // Only runs right after an agent create (never in the background), for at most NEW_DOC_WAIT_MS.
 const NEW_DOC_CHECK_MS = 200;
 
+/** Rejects when `ms` pass or `signal` aborts, so one slow host request cannot outlast the caller's deadline. The request itself ends on the host client's own timeout. */
+function boundedHost<T>(work: Promise<T>, ms: number, signal: AbortSignal | undefined, onTimeout: () => Error): Promise<T> {
+  signal?.throwIfAborted();
+  work.catch(() => undefined);
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => finish(() => reject(onTimeout())), Math.max(0, ms));
+    const aborted = () => finish(() => reject(signal!.reason));
+    const finish = (settle: () => void) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", aborted);
+      settle();
+    };
+    signal?.addEventListener("abort", aborted, { once: true });
+    work.then((value) => finish(() => resolve(value)), (error: unknown) => finish(() => reject(error)));
+  });
+}
+
+function abortableSleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => { signal?.removeEventListener("abort", aborted); resolve(); }, ms);
+    const aborted = () => { clearTimeout(timer); reject(signal!.reason); };
+    signal?.addEventListener("abort", aborted, { once: true });
+  });
+}
+
 /**
- * The shared document at a path the host has just created. The writer's host
- * indexes it before answering the create; a follower's host does once the
- * manifest change reaches it, so this waits briefly for that.
+ * The shared document a host has just created. The writer's host indexes it
+ * before answering the create; a follower's host does once the manifest
+ * change reaches it, so this waits briefly for that.
+ *
+ * With `expectedFileId` the document is found by identity: the one the create
+ * returned, wherever it is now (a collaborator may have moved it, or put
+ * another file at its path). Without it, the first document at the path.
+ * The wait is bounded by `timeoutMs` and `signal`, each host request included.
  */
-export async function awaitSharedDoc(liberaPath: string, options: SharedWriteOptions & { timeoutMs?: number } = {}): Promise<ResolvedDoc> {
+export async function awaitSharedDoc(liberaPath: string, options: SharedWriteOptions & { timeoutMs?: number; expectedFileId?: string; signal?: AbortSignal } = {}): Promise<ResolvedDoc> {
   const config = hostConfig(liberaPath, options);
+  const { expectedFileId, signal } = options;
+  const target = manifestTarget(liberaPath);
   const deadline = Date.now() + (options.timeoutMs ?? NEW_DOC_WAIT_MS);
+  const late = () => new SharedWriteError(504, "not-shared-document", `${liberaPath} was created in the shared notebook, but this computer has not received it yet. Try again in a moment.`);
+  const remaining = () => deadline - Date.now();
+  let wait = NEW_DOC_CHECK_MS;
+  let other = false;
   for (;;) {
-    const doc = await host(liberaPath, () => resolveSharedPath(liberaPath, config));
-    if (doc) return doc;
-    if (Date.now() >= deadline) {
-      throw new SharedWriteError(504, "not-shared-document", `${liberaPath} was created in the shared notebook, but this computer has not received it yet. Try again in a moment.`);
+    const doc = await boundedHost(host(liberaPath, () => resolveSharedPath(liberaPath, config)), remaining(), signal, late);
+    if (doc && (!expectedFileId || doc.fileId === expectedFileId)) return doc;
+    if (doc) other = true;
+    if (expectedFileId) {
+      // Not at its path: find the file the create returned in the manifest, by id.
+      const listed = await boundedHost(host(liberaPath, () => listProjectEntries(target.projectId, config)), remaining(), signal, late);
+      const entry = listed?.entries?.find((item) => item.fileId === expectedFileId && item.kind === "doc" && item.docId);
+      if (entry) {
+        const found = await boundedHost(sharedDocById(liberaPath, entry.docId!, { config }), remaining(), signal, late);
+        if (found?.fileId === expectedFileId) return found;
+      }
     }
-    await sleep(NEW_DOC_CHECK_MS);
+    if (remaining() <= 0) {
+      if (other) throw new SharedWriteError(409, "not-shared-document", `${liberaPath} was created in the shared notebook, but another file is at that path now and the new file could not be found, so nothing was added to it.`);
+      throw late();
+    }
+    await abortableSleep(Math.min(wait, remaining()), signal);
+    wait = Math.min(wait * 2, 1_000);
   }
+}
+
+/**
+ * What the host's manifest holds at a path of a shared notebook, for deciding
+ * between "a new file" and "an existing one": a follower's disk can be ahead
+ * of or behind the manifest, so the disk does not decide.
+ * "doc": a shared text document; "blob" / "folder": something else is there;
+ * "syncing": the manifest lists a document the host has not indexed yet;
+ * "vacant": nothing at the path. Throws when the host cannot answer.
+ */
+export type SharedPathState =
+  | { kind: "doc"; doc: ResolvedDoc }
+  | { kind: "blob" | "folder" | "syncing" | "vacant" };
+
+export async function sharedPathState(liberaPath: string, options: SharedWriteOptions = {}): Promise<SharedPathState> {
+  const config = hostConfig(liberaPath, options);
+  const doc = await host(liberaPath, () => resolveSharedPath(liberaPath, config));
+  if (doc) return { kind: "doc", doc };
+  const { notebook } = manifestTarget(liberaPath);
+  const key = manifestPathKey(liberaPath);
+  const entry = (await listSharedEntries(notebook, { config })).find((item) => manifestPathKey(item.path) === key);
+  if (!entry) return { kind: "vacant" };
+  return { kind: entry.kind === "doc" ? "syncing" : entry.kind };
+}
+
+/** The leftover-records check of a new file's name (as createSharedFile makes before creating), for a path the host chose. */
+export async function assertSharedPlacedPathFree(liberaPath: string, options: SharedWriteOptions = {}): Promise<void> {
+  const { notebook, pathParts } = splitFilePath(liberaPath);
+  await assertSharedPathFree(notebook, pathParts, getFileType(pathParts.at(-1) ?? "") ?? "text", options, "create");
+}
+
+/**
+ * Whether a failed shared request surely did not take effect: the host
+ * answered and refused (4xx). A timeout, a dropped connection or a 5xx may
+ * have applied it.
+ */
+export function sharedRequestRefused(error: unknown): boolean {
+  return error instanceof StorageError && error.status >= 400 && error.status < 500;
 }
 
 /** The user's project for the shared notebook holding a path (role, revoked), or null when the host does not list it. */

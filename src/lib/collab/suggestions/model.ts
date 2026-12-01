@@ -418,6 +418,11 @@ export interface SupersedeOptions {
   createdBy: string;
   /** Only suggestions from this AI feature are replaced. */
   feature: string;
+  /**
+   * With a run id, only suggestions of that AI run are replaced: another run's
+   * proposal is its own (and its Undo's), not a stale copy of this one.
+   */
+  runId?: string;
   now?: number;
   makeGroupId?: () => string;
   origin?: unknown;
@@ -468,7 +473,8 @@ export function supersedeOwnAiSuggestions(target: SuggestionsTarget, ytext: Y.Te
   const duplicateOf: (string | null)[] = incoming.map(() => null);
   const text = memoizedText(ytext);
   const all = listSuggestions(map);
-  const own = (record: SuggestionRecord) => record.createdBy === options.createdBy && record.actor.kind === "ai" && record.actor.feature === options.feature;
+  const own = (record: SuggestionRecord) => record.createdBy === options.createdBy && record.actor.kind === "ai" && record.actor.feature === options.feature &&
+    (options.runId === undefined || record.actor.runId === options.runId);
   const earlier = all.filter((record) => own(record) && record.status === "pending").map((record) => resolveSuggestion(ytext, record, text)).filter((item) => !item.isStale);
   const fresh = incoming.map((record, index) => ({ index, item: resolveSuggestion(ytext, record, text) })).filter(({ item }) => item.record.status === "pending" && !item.isStale);
   if (!earlier.length || !fresh.length) return { duplicateOf, withdrawn: [] };
