@@ -245,7 +245,7 @@ export function registerDocRoutes(router: Router, runtime: CollabRuntime, option
               ...extra,
             });
             const replaced = replaceOwn
-              ? supersedeOwnAiSuggestions(doc, ytext, created.suggestions, { createdBy: account.id, feature: hint!.feature })
+              ? supersedeOwnAiSuggestions(doc, ytext, created.suggestions, { createdBy: account.id, feature: hint!.feature, ...(hint!.runId ? { runId: hint!.runId } : {}) })
               : null;
             withdrawnIds = replaced?.withdrawn ?? [];
             const map = suggestionsMap(doc);
