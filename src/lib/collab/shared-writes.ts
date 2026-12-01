@@ -64,7 +64,7 @@ import { readSharedAuthorityBytes, readSharedSourceSnapshot, sharedSourceGone } 
 import { getMarkdownImageAssetBySource, markdownAssetSourceTarget, markdownImageSources, migratePythonSidecar } from "@/lib/storage/markdown-assets";
 import type { ReferenceMoveResult } from "@/lib/references/moves";
 import { isTextFileType, type LiberaFileMovePayload, type LiberaFileNode, type LiberaFilePayload, type LiberaMoveStep, type LiberaTree, type MarkdownImageAssetPayload } from "@/lib/types";
-import { CollabHostError, resolveSharedPdf, livePdfSnapshot, readProjectBlob, listProjectEntries, applyEdits, collabHostConfig, createSuggestions, createThreadAtRange, createThreadMessage, enqueueCommand, fileOp, getDocText, getSharedDoc, listAnchoredThreads, listDocSuggestions, listProjects, resolveSharedPath, withdrawSuggestions, type HostClientConfig } from "./host-client";
+import { CollabHostError, resolveSharedPdf, livePdfSnapshot, readProjectBlob, listProjectEntries, applyEdits, collabHostConfig, createSuggestions, createThreadAtRange, createThreadMessage, enqueueCommand, fileOp, getDocText, getSharedDoc, listAnchoredThreads, listDocSuggestions, listProjects, lookupFileOperation, resolveSharedPath, withdrawSuggestions, type HostClientConfig } from "./host-client";
 import type { AnchoredThreadsResponse, CreateThreadAtRangeResponse, DocText, FileOpResult, LocalProject, ResolvedDoc, TextEdit, WithdrawSuggestionsResponse } from "./local-api";
 import type { SuggestionInfo } from "./protocol/api";
 import type { AiActorHint, Provenance } from "./protocol/actor";
@@ -1323,4 +1323,16 @@ export async function saveSharedEditedImageCopy(relativePath: string, edits: Pho
   await copyInkThroughEdit(relativeFilePath(notebook, pathParts), liberaPath, edits);
   notifySearchChanges([liberaPath]);
   return { file: await savedNode(liberaPath, body.byteLength), tree: await getTree() };
+}
+
+/**
+ * What an earlier create-file with this operation id produced in a shared notebook, or null when none finished.
+ * Never creates: agent Undo uses it to learn the identity of a file whose creation response was lost.
+ */
+export async function lookupSharedOperation(notebook: string, projectId: string, operationId: string, options: SharedWriteOptions = {}): Promise<{ paths: string[]; fileId?: string } | null> {
+  const config = hostConfig(notebook, options);
+  const result = await host(notebook, () => lookupFileOperation(projectId, operationId, config));
+  if (!result) return null;
+  // The host answers with Libera paths already, like every file operation.
+  return { paths: result.paths, ...(result.fileId ? { fileId: result.fileId } : {}) };
 }

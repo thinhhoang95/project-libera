@@ -4189,6 +4189,12 @@ export class SharedProject {
       }
       if (request.op === "rename" || request.op === "delete") this.assertReviewedDescendants(relative, selected, request.expectedDescendantIds);
       if (request.op === "write-blob" || request.op === "create-file") this.assertCompanionOwner(relative, request.ownerFileId);
+      // A repeat of a create-file the host already finished answers with that file, without creating anything.
+      const operationId = request.op === "create-file" ? this.validOperationId(request.operationId) : undefined;
+      if (operationId) {
+        const done = this.receiptResult(operationId);
+        if (done) return done;
+      }
       const paths: string[] = [];
       // The exact committed change per manifest entry, for a rename or delete.
       const moves: FileOpMove[] = [];
@@ -4208,6 +4214,9 @@ export class SharedProject {
             } else {
               created = await this.createFileEntry(fileId, relative, encodeText(request.content ?? ""), accountId, now);
             }
+            // The receipt is saved before the manifest entry, never after: a crash in between leaves a receipt naming a
+            // file that does not exist (ignored, see receiptResult), never a created file without its receipt.
+            if (operationId) this.ctx.host.store.putFileOpReceipt(this.info.projectId, operationId, { fileId, paths: [this.liberaPath(created.path)] });
             paths.push(await this.publishCreated(created));
             resultFileId = fileId;
             break;
@@ -4384,6 +4393,37 @@ export class SharedProject {
    * merge and be placed with a suffix; the caller gets that path, never the
    * requested one, which would open the other file.
    */
+  /** A create-file idempotency key: a short string of safe characters, or undefined when none was sent. */
+  private validOperationId(value: unknown): string | undefined {
+    if (value === undefined) return undefined;
+    if (typeof value !== "string" || value.length === 0 || value.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(value)) {
+      throw new ControlError(400, "bad-request", "operationId must be 1 to 128 letters, digits, dots, colons, dashes or underscores.");
+    }
+    return value;
+  }
+
+  /**
+   * What a finished create-file with this id produced, or null. The receipt only counts while its file is still
+   * in the manifest: a receipt whose create never committed (a crash between the two, or a refused write) or whose
+   * file was deleted since is ignored, and the repeat creates anew. The path is the layout's current one.
+   */
+  private receiptResult(operationId: string): FileOpResult | null {
+    const receipt = this.ctx.host.store.fileOpReceipt(this.info.projectId, operationId);
+    if (!receipt) return null;
+    const entries = this.readEntries();
+    const entry = entries.get(receipt.fileId);
+    if (!entry) return null;
+    return { paths: [this.liberaPath(computeLayout(entries.values()).paths.get(entry.fileId) ?? entry.path)], fileId: entry.fileId };
+  }
+
+  /** Looks up a create-file by its operation id; never creates. */
+  fileOperation(operationId: unknown): FileOpResult | null {
+    const id = this.validOperationId(operationId);
+    if (!id) throw new ControlError(400, "bad-request", "An operation id is required.");
+    if (!this.manifestReady()) throw new ControlError(503, "offline", "The notebook's file list has not loaded yet.");
+    return this.receiptResult(id);
+  }
+
   /**
    * Publishes a created entry and answers with the path the layout gives it.
    * A name another member took while the document or blob was being created
@@ -4479,13 +4519,36 @@ export class SharedProject {
       size: stats.size,
       mtimeMs: stats.mtimeMs,
     });
-    if (created.docId && classified.kind === "doc") {
-      await writeBase(this.info.root, created.docId, classified.text, this.diskGuard());
-      this.ctx.host.store.upsertDoc({ docId: created.docId, projectId: this.info.projectId, fileId, path: relative, materializedHash: hash });
-    } else {
-      this.ctx.host.store.putBlob({ hash, localPath: target, size: bytes.byteLength });
+    try {
+      if (created.docId && classified.kind === "doc") {
+        await writeBase(this.info.root, created.docId, classified.text, this.diskGuard());
+        this.ctx.host.store.upsertDoc({ docId: created.docId, projectId: this.info.projectId, fileId, path: relative, materializedHash: hash });
+      } else {
+        this.ctx.host.store.putBlob({ hash, localPath: target, size: bytes.byteLength });
+      }
+    } catch (error) {
+      // publishCreated will not run: take back what this operation wrote, or the scanner would later import the
+      // unlisted file as an external addition under another identity.
+      this.pendingLayout.delete(fileId);
+      await this.takeBackCreate(target, hash, stats, created.docId).catch(() => undefined);
+      throw error;
     }
     return created;
+  }
+
+  /**
+   * Removes the working copy a failed create wrote, only while its bytes are still exactly what it wrote (a
+   * newer edit or arrival is never touched), under the usual disk guard; and the base it may have written.
+   */
+  private async takeBackCreate(target: string, hash: string, written: Stats, docId: string | undefined): Promise<void> {
+    const guard = this.diskGuard();
+    if (!(await guard.canCommit())) return;
+    const current = await readIfExists(target);
+    const after = current ? await fs.stat(target).catch(() => null) : null;
+    if (current && after && sha256(current) === hash && after.mtimeMs === written.mtimeMs && after.size === written.size && await guard.canCommit()) {
+      await fs.rm(target, { force: true });
+    }
+    if (docId) await deleteBase(this.info.root, docId, guard);
   }
 
   private assertFree(relative: string, except: string[]): void {

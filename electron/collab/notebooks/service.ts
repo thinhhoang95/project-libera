@@ -2453,6 +2453,15 @@ export class NotebookServiceImpl implements NotebookService {
     }
   }
 
+  /** The result of an earlier create-file with this operation id, or null; never creates. */
+  async fileOperation(projectId: string, operationId: string): Promise<import("../../../src/lib/collab/local-api").FileOpResult | null> {
+    try {
+      return this.runningProject(projectId).fileOperation(operationId);
+    } catch (error) {
+      throw toControlError(error);
+    }
+  }
+
   async reconciliations(): Promise<Reconciliation[]> {
     const result: Reconciliation[] = [];
     for (const handle of this.projects.values()) if (handle.runtime) result.push(...(await handle.runtime.reconciliations()));
@@ -2569,6 +2578,7 @@ export class NotebookServiceImpl implements NotebookService {
       ControlRoutes.files(":projectId").replace(encodeURIComponent(":projectId"), ":projectId"),
       wrap(async (request) => ({ body: await this.fileOp(request.params.projectId, request.body as FileOpRequest) })),
     );
+    router.add("GET", decodeURIComponent(ControlRoutes.fileOperation(":projectId", ":operationId")), wrap(async (request) => ({ body: await this.fileOperation(request.params.projectId, request.params.operationId) })));
     router.add("GET", ControlRoutes.reconciliations, wrap(async () => ({ body: await this.reconciliations() })));
     router.add("GET", "/reconciliations/:id", wrap(async (request) => ({ body: await this.reconciliation(request.params.id) })));
     router.add(

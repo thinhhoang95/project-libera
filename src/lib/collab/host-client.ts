@@ -292,6 +292,11 @@ export function fileOp(projectId: string, request: FileOpRequest, config?: HostC
   return hostJson(ControlRoutes.files(projectId), { method: "POST", body: request, config, ...(upload ? { timeoutMs: HOST_UPLOAD_TIMEOUT_MS } : {}) });
 }
 
+/** What an earlier create-file with this operation id produced, or null when none finished. Never creates. */
+export function lookupFileOperation(projectId: string, operationId: string, config?: HostClientConfig | null): Promise<import("./local-api").FileOpResult | null> {
+  return hostJson(ControlRoutes.fileOperation(projectId, operationId), { config });
+}
+
 /** The shared albums on this device (empty when collaboration is off). */
 export async function listSharedAlbums(config?: HostClientConfig | null): Promise<LocalAlbum[]> {
   if (!(config ?? collabHostConfig())) return [];

@@ -374,6 +374,18 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX IF NOT EXISTS manifest_transitions_by_project ON manifest_transitions (project_id, seq);
   `,
+  `
+  -- What a create-file with an operation id produced, so that a repeat (a lost
+  -- response, a restart) returns the same file instead of creating another.
+  CREATE TABLE IF NOT EXISTS file_op_receipts (
+    project_id TEXT NOT NULL,
+    operation_id TEXT NOT NULL,
+    file_id TEXT NOT NULL,
+    paths TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, operation_id)
+  );
+  `,
 ];
 
 export const STORE_SCHEMA_VERSION = MIGRATIONS.length;
@@ -1488,7 +1500,35 @@ export class HostStore {
       this.run(`DELETE FROM retired_paths WHERE project_id = ?`, projectId);
       this.run(`DELETE FROM manifest_paths WHERE project_id = ?`, projectId);
       this.run(`DELETE FROM manifest_transitions WHERE project_id = ?`, projectId);
+      this.run(`DELETE FROM file_op_receipts WHERE project_id = ?`, projectId);
     });
+  }
+
+  /** How long a create-file receipt answers a repeat of its operation id. */
+  static readonly FILE_OP_RECEIPT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+  /**
+   * Remembers what a create-file produced. Expired receipts of every project are
+   * pruned here, on the write: no timer or sweep of its own.
+   */
+  putFileOpReceipt(projectId: string, operationId: string, receipt: { fileId: string; paths: string[] }): void {
+    const now = this.now();
+    this.transaction(() => {
+      this.run(`DELETE FROM file_op_receipts WHERE created_at < ?`, now - HostStore.FILE_OP_RECEIPT_TTL_MS);
+      this.run(
+        `INSERT INTO file_op_receipts (project_id, operation_id, file_id, paths, created_at) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (project_id, operation_id) DO UPDATE SET file_id = excluded.file_id, paths = excluded.paths, created_at = excluded.created_at`,
+        projectId, operationId, receipt.fileId, JSON.stringify(receipt.paths), now,
+      );
+    });
+  }
+
+  fileOpReceipt(projectId: string, operationId: string): { fileId: string; paths: string[] } | null {
+    const row = this.get(`SELECT file_id, paths, created_at FROM file_op_receipts WHERE project_id = ? AND operation_id = ?`, projectId, operationId);
+    if (!row || asNumber(row.created_at) < this.now() - HostStore.FILE_OP_RECEIPT_TTL_MS) return null;
+    let paths: string[] = [];
+    try { const parsed: unknown = JSON.parse(String(row.paths)); if (Array.isArray(parsed)) paths = parsed.filter((item): item is string => typeof item === "string"); } catch { /* an unreadable list is just empty */ }
+    return { fileId: String(row.file_id), paths };
   }
 
   deleteProject(projectId: string): void {
