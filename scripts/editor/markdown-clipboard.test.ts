@@ -4,7 +4,8 @@ import { JSDOM } from "jsdom";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MarkdownRenderer } from "../../src/components/markdown-renderer";
-import { convertClipboardHtmlToMarkdown, copyRenderedMarkdownSelection, getRenderedSelectionMarkdown, isSourceWrapperHtml } from "../../src/lib/markdown-clipboard";
+import { clipboardHtmlToConvert, convertClipboardHtmlToMarkdown, copyRenderedMarkdownSelection, getRenderedSelectionMarkdown, isSourceWrapperHtml } from "../../src/lib/markdown-clipboard";
+import { sourcePasteEdit } from "../../src/lib/markdown-source";
 
 const dom = new JSDOM("<!doctype html><body></body>");
 for (const key of ["window", "document", "Node", "Element", "HTMLElement", "DOMParser"] as const) {
@@ -47,8 +48,9 @@ test("rich clipboard HTML converts through the visual editor schema", () => {
   assert.match(markdown, /\*\*Bold\*\* and \*italic\*/);
   assert.match(markdown, /unsafe link/);
   assert.match(markdown, /\[color=#123456\]/);
-  assert.match(markdown, /data-font-size="20"/);
-  assert.match(markdown, /data-line-height="1.5"/);
+  // Inline size and spacing from other apps are page styling, not document
+  // formatting: only Libera's data attributes carry them (see below).
+  assert.doesNotMatch(markdown, /data-font-size|data-line-height|<span/);
   assert.match(markdown, /<u>Styled<\/u>/);
   assert.match(markdown, /- First\n- Second/);
   assert.doesNotMatch(markdown, /alert|onclick|javascript:/);
@@ -119,4 +121,33 @@ test("code editors' styled source counts as plain text, rich HTML does not", () 
   assert.equal(isSourceWrapperHtml(vscode), true);
   assert.equal(isSourceWrapperHtml("<meta charset='utf-8'><h1>Title</h1><ul><li>one</li></ul>"), false);
   assert.equal(isSourceWrapperHtml("<span>plain <b>bold</b></span>"), false);
+});
+
+test("other apps' inline font size and line height are not kept as Libera spans", () => {
+  const html = `<p><span style="line-height: 1.15; font-size: 14px">Critical size</span> is <strong>reached</strong>.</p>`;
+  assert.equal(convertClipboardHtmlToMarkdown(html), "Critical size is **reached**.");
+  // Libera's own spans still round-trip.
+  assert.equal(convertClipboardHtmlToMarkdown(`<p><span data-font-size="18" data-line-height="1.5">big</span></p>`), `<span data-font-size="18" data-line-height="1.5">big</span>`);
+});
+
+test("HTML that shows Markdown literally pastes its plain-text Markdown", () => {
+  const plain = "## Scaling\n\nThe critical size ($N_{crit}$) is **reached** early.";
+  const html = `<meta charset="utf-8"><p style="line-height: 1.15"><span>## Scaling</span></p><p style="line-height: 1.15"><span>The critical size ($N_{crit}$) is **reached** early.</span></p>`;
+  assert.equal(clipboardHtmlToConvert(html, plain), "");
+  for (const mathOnly of ["($N_{crit}$)", "see \\(x_1\\)"]) {
+    assert.equal(clipboardHtmlToConvert(`<p><span>${mathOnly}</span></p>`, mathOnly), "");
+  }
+  const edit = sourcePasteEdit("", { start: 0, end: 0 }, { html, markdown: "", plain }, { insertPlain: true });
+  assert.equal(edit?.replacement, plain);
+});
+
+test("rendered rich text still converts from HTML", () => {
+  const rich = `<h2>Scaling</h2><p>The size is <strong>reached</strong>.</p>`;
+  assert.equal(clipboardHtmlToConvert(rich, "Scaling\n\nThe size is reached."), rich);
+  // Dollar amounts are not math, so formatting around them is kept.
+  const prices = `<p>It costs $5 and $10, <em>roughly</em>.</p>`;
+  assert.equal(clipboardHtmlToConvert(prices, "It costs $5 and $10, roughly."), prices);
+  // Styled source from a code editor: the Source editor now reads text/plain too.
+  const vscode = `<div><span style="color: #569cd6;"># Title</span></div>`;
+  assert.equal(sourcePasteEdit("", { start: 0, end: 0 }, { html: vscode, markdown: "", plain: "# Title" }, { insertPlain: true })?.replacement, "# Title");
 });

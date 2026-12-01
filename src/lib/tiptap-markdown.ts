@@ -282,15 +282,18 @@ const LiberaTable = Table.extend({
   },
 });
 
+// Size and spacing are read only from Libera's own data attributes. Other
+// apps put an inline font-size or line-height on nearly every span, which
+// would turn a pasted paragraph into `<span data-line-height>` source.
 const LiberaFontSize = FontSize.extend({
   addGlobalAttributes() {
     return [{ types: ["textStyle"], attributes: { fontSize: {
       default: null,
       parseHTML: (element: HTMLElement) => {
-        const size = Number.parseFloat(element.getAttribute("data-font-size") ?? element.style.fontSize);
+        const size = Number.parseFloat(element.getAttribute("data-font-size") ?? "");
         return size >= 8 && size <= 96 ? `${size}px` : null;
       },
-      renderHTML: (attrs: Record<string, string>) => attrs.fontSize ? { style: `font-size: ${attrs.fontSize}` } : {},
+      renderHTML: (attrs: Record<string, string>) => attrs.fontSize ? { "data-font-size": String(Number.parseFloat(attrs.fontSize)), style: `font-size: ${attrs.fontSize}` } : {},
     } } }];
   },
 });
@@ -300,7 +303,7 @@ const LiberaLineHeight = LineHeight.extend({
     return [{ types: ["textStyle"], attributes: { lineHeight: {
       default: null,
       parseHTML: (element: HTMLElement) => {
-        const line = Number(element.getAttribute("data-line-height") ?? element.style.lineHeight);
+        const line = Number(element.getAttribute("data-line-height") ?? "");
         return line >= 1 && line <= 3 ? String(line) : null;
       },
       renderHTML: (attrs: Record<string, string>) => attrs.lineHeight ? { "data-line-height": attrs.lineHeight, style: `line-height: ${attrs.lineHeight}` } : {},

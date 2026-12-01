@@ -43,8 +43,39 @@ const SOURCE_WRAPPER_TAGS = new Set(["HTML", "HEAD", "BODY", "META", "STYLE", "D
 /** Clipboard HTML that only wraps plain source text, so its text/plain is the
  * thing to read as Markdown. */
 export function isSourceWrapperHtml(html: string): boolean {
-  const body = new DOMParser().parseFromString(html, "text/html").documentElement;
+  const body = new window.DOMParser().parseFromString(html, "text/html").documentElement;
   return Array.from(body.querySelectorAll("*")).every((element) => SOURCE_WRAPPER_TAGS.has(element.tagName));
+}
+
+// Markdown that only shows as literal characters when an app displays the
+// source rather than rendering it. Inline math needs no space inside its
+// dollars, so prices such as "$5 and $10" do not count.
+const LITERAL_MARKDOWN = [
+  /\$[^\s$][^$\n]*?(?<=\S)\$/,
+  /\\\(|\\\[/,
+  /\*\*\S|__\S|`[^`\n]+`/,
+  /\[[^\]\n]+\]\([^)\s]+\)/,
+  /^\s{0,3}(?:#{1,6}\s|>\s|[-*+]\s+\S|\d+[.)]\s+\S|\|.*\|)/m,
+];
+
+const compact = (text: string) => text.replace(/[\s ​]+/g, "");
+
+/** Clipboard HTML that displays Markdown source as styled text (an editor
+ * showing `$N_{crit}$` or `**bold**` literally), beside the same source as
+ * text/plain. Converting that HTML would escape the syntax into
+ * `$N\_{crit}$`, so the plain text is the paste. */
+export function isLiteralMarkdownHtml(html: string, plain: string | undefined): boolean {
+  if (!plain || !LITERAL_MARKDOWN.some((pattern) => pattern.test(plain))) return false;
+  const shown = new window.DOMParser().parseFromString(html, "text/html").body.textContent ?? "";
+  return compact(shown) === compact(plain);
+}
+
+/** The clipboard HTML to convert to Markdown, or "" when the plain text is
+ * the Markdown to paste (source wrapped in styling, or shown literally). */
+export function clipboardHtmlToConvert(html: string | undefined, plain: string | undefined): string {
+  if (!html?.trim()) return "";
+  if (!plain?.trim()) return html;
+  return isSourceWrapperHtml(html) || isLiteralMarkdownHtml(html, plain) ? "" : html;
 }
 
 /** Rendered citations, copied back as their source tokens. The Markdown

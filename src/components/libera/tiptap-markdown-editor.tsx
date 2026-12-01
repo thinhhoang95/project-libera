@@ -9,7 +9,7 @@ import { useTiptapReview } from "./use-editor-review";
 import { useTiptapAgentReview } from "./use-tiptap-agent-review";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { MarkdownSelectionLinkOption, MarkdownTabViewState, PendingVisualInsertion } from "@/components/libera/types";
-import { convertClipboardHtmlToMarkdown, isSourceWrapperHtml, writeMarkdownClipboard } from "@/lib/markdown-clipboard";
+import { clipboardHtmlToConvert, convertClipboardHtmlToMarkdown, writeMarkdownClipboard } from "@/lib/markdown-clipboard";
 import { changeTiptapHeadingLevels, getTiptapBlockInsertionRange, pasteMarkdownTableIntoCells, replaceTiptapRangeWithMarkdown, smartPasteTiptapMarkdown } from "@/lib/tiptap-editor-actions";
 import { EditorContent, useEditor, useEditorState } from "@tiptap/react";
 import type { Editor } from "@tiptap/core";
@@ -117,9 +117,10 @@ type Props = {
 function smartPasteClipboard(editor: Editor, range: { from: number; to: number }, clipboard: DataTransfer | null, markdown: string | undefined, mathMarkers?: MathMarkerSettings, mode: SmartPasteMode = "child") {
   let text = markdown;
   if (!text) {
-    const html = clipboard?.getData("text/html");
+    const plain = clipboard?.getData("text/plain");
+    const html = clipboardHtmlToConvert(clipboard?.getData("text/html"), plain);
     try {
-      text = html && !isSourceWrapperHtml(html) ? convertClipboardHtmlToMarkdown(html, mathMarkers) : clipboard?.getData("text/plain");
+      text = html ? convertClipboardHtmlToMarkdown(html, mathMarkers) : plain;
     } catch {
       return false;
     }
@@ -412,11 +413,11 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
             return true;
           }
           // Keep native rich-text paste, while plain source (including Libera's
-          // Copy as Markdown, and code editors' styled source) is parsed into
-          // editable document content.
-          const html = event.clipboardData?.getData("text/html");
-          if (!markdown && html && !isSourceWrapperHtml(html)) return false;
-          const text = markdown || event.clipboardData?.getData("text/plain");
+          // Copy as Markdown, code editors' styled source, and apps that show
+          // Markdown literally) is parsed into editable document content.
+          const plain = event.clipboardData?.getData("text/plain");
+          if (!markdown && clipboardHtmlToConvert(event.clipboardData?.getData("text/html"), plain)) return false;
+          const text = markdown || plain;
           if (!text?.trim()) return false;
           if (pasteMarkdownTableIntoCells(editor, text)) { event.preventDefault(); return true; }
           const inserted = replaceTiptapRangeWithMarkdown(editor, view.state.selection, text);
@@ -589,9 +590,10 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
       return;
     }
     let text = clipboard.markdown;
-    if (!text && clipboard.html && !isSourceWrapperHtml(clipboard.html)) {
+    const html = clipboardHtmlToConvert(clipboard.html, clipboard.plain);
+    if (!text && html) {
       try {
-        text = convertClipboardHtmlToMarkdown(clipboard.html, mathMarkers);
+        text = convertClipboardHtmlToMarkdown(html, mathMarkers);
       } catch {
         text = "";
       }

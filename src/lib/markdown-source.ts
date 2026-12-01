@@ -1,7 +1,7 @@
 import type { MarkdownImageSelection } from "@/components/libera/types";
 import { getMarkdownEditorLineHighlight, initialMarkdownEditorHighlightState } from "./markdown-editor-highlighting";
 import type { MarkdownEditorHighlightState } from "./markdown-editor-highlighting";
-import { convertClipboardHtmlToMarkdown } from "./markdown-clipboard";
+import { clipboardHtmlToConvert, convertClipboardHtmlToMarkdown } from "./markdown-clipboard";
 import { smartPasteMarkdown, type SmartPasteMode } from "./markdown-smart-paste";
 import type { MathMarkerSettings } from "./math-markers";
 import type { TextareaLikeEdit } from "./markdown-codemirror/textarea-adapter";
@@ -525,9 +525,10 @@ export function sourcePasteEdit(
   options: { insertPlain?: boolean; mathMarkers?: MathMarkerSettings; smartPaste?: SmartPasteMode | false } = {},
 ): TextareaLikeEdit | null {
   let replacement = clipboard.markdown;
-  if (!replacement && clipboard.html) {
+  const html = replacement ? "" : clipboardHtmlToConvert(clipboard.html, clipboard.plain);
+  if (html) {
     try {
-      replacement = convertClipboardHtmlToMarkdown(clipboard.html, options.mathMarkers);
+      replacement = convertClipboardHtmlToMarkdown(html, options.mathMarkers);
     } catch {
       // Preserve the plain-text fallback for malformed clipboard HTML.
       if (!options.smartPaste && !options.insertPlain) return null;
