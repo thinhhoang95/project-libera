@@ -246,6 +246,29 @@ function hashText(text: string) {
   return (hash >>> 0).toString(36);
 }
 
+/**
+ * Previews for a document with no text yet (a shared file the agent added
+ * empty, its content suggested): there is no block to re-parse, so each
+ * suggestion is shown as one block replacing the whole blank document.
+ */
+function blankDocumentChanges(editor: Editor, source: string, suggestions: { id: string; label: string; edits: ReviewEdit[] }[], parse: (text: string) => Fragment): TrackedChange[] {
+  const changes: TrackedChange[] = [];
+  const size = editor.state.doc.content.size;
+  for (const suggestion of suggestions) {
+    const edits = [...suggestion.edits].sort((a, b) => a.start - b.start);
+    if (edits.some((edit) => edit.end > source.length || source.slice(edit.start, edit.end) !== edit.before)) continue;
+    const proposed = edits.reduceRight((text, edit) => text.slice(0, edit.start) + edit.after + text.slice(edit.end), source);
+    let next: Fragment;
+    try { next = parse(proposed); } catch { continue; }
+    if (!next.childCount) continue;
+    changes.push({
+      id: `${suggestion.id}:0:${hashText(JSON.stringify(next.toJSON()))}`, group: suggestion.id, source: "review", label: suggestion.label,
+      mode: "preview", block: true, from: 0, to: size, other: next, showActions: true,
+    });
+  }
+  return changes;
+}
+
 /** Preview pending review suggestions as inline changes without editing the
  * document: each edited run of blocks is re-parsed with its replacement and
  * diffed against the live nodes. Suggestions that cannot be mapped exactly are
@@ -254,8 +277,9 @@ export function tiptapReviewChanges(editor: Editor, source: string, suggestions:
   if (!suggestions.length) return [];
   const markdown = editor.markdown;
   const blocks = markdown ? tiptapReviewBlocks(editor, source) : [];
-  if (!markdown || !blocks.length) return [];
+  if (!markdown) return [];
   const parse = (text: string) => editor.schema.nodeFromJSON(markdown.parse(text)).content;
+  if (!blocks.length) return source.trim() ? [] : blankDocumentChanges(editor, source, suggestions, parse);
   const nodes = (fragment: Fragment) => { const list: ProseMirrorNode[] = []; fragment.forEach((node) => list.push(node)); return list; };
   const changes: TrackedChange[] = [];
   for (const suggestion of suggestions) {

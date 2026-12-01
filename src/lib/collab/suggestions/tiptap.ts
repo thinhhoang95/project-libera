@@ -34,7 +34,9 @@ export function suggestionEdit(source: string, item: ResolvedSuggestion): Review
   if (start < end) return { start, end, before: record.baseQuote, after: record.replacement };
   if (start > 0) return { start: start - 1, end, before: source[start - 1], after: source[start - 1] + record.replacement };
   if (source.length) return { start, end: start + 1, before: source[start], after: record.replacement + source[start] };
-  return null;
+  // An empty document (a file just added with its content suggested) has no block to widen into;
+  // tiptapReviewChanges previews a blank document as one region.
+  return { start: 0, end: 0, before: "", after: record.replacement };
 }
 
 /**

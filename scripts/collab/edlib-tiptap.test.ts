@@ -64,6 +64,33 @@ test("overlay suggestions become preview TrackedChanges carrying their authors",
   } finally { editor.destroy(); }
 });
 
+test("a suggestion that fills an empty document (a file added with its content suggested) is previewed in it", () => {
+  const doc = new Y.Doc();
+  const ytext = doc.getText("source");
+  const annotations = new Y.Doc();
+  const content = "# Plan\n\nStep one.\n\n- a\n- b";
+  createSuggestion(annotations, { ytext, start: 0, end: 0, replacement: content, actor: aiForBob, id: "fill", now: 5 });
+  assert.deepEqual(suggestionEdit("", resolveSuggestions(ytext, listSuggestions(annotations))[0]), { start: 0, end: 0, before: "", after: content });
+  const editor = mount("");
+  try {
+    const changes = tiptapSuggestionPreview(editor, ytext, annotations, { author });
+    assert.equal(changes.length, 1);
+    assert.deepEqual([changes[0].group, changes[0].mode, changes[0].block, changes[0].showActions, changes[0].author?.kind], ["fill", "preview", true, true, "ai"]);
+    const decided: [string[], string][] = [];
+    editor.view.dispatch(editor.state.tr.setMeta(tiptapChangesKey, { type: "preview", changes, decide: (groups: string[], decision: string) => decided.push([groups, decision]) }));
+    assert.equal(editor.getMarkdown().trim(), "", "the preview leaves the document empty");
+    const inserted = [...editor.view.dom.querySelectorAll(".libera-change-inserted-block")].map((element) => element.textContent).join("|");
+    assert.match(inserted, /Plan/);
+    assert.match(inserted, /Step one\./);
+    assert.match(inserted, /b/);
+    assert.deepEqual([...editor.view.dom.querySelectorAll(".libera-change-author")].map((element) => element.textContent), ["AI · on behalf of Bob"]);
+    decideTiptapChanges(editor.view, changes.map((change) => change.id), "accept");
+    assert.deepEqual(decided, [[["fill"], "accept"]]);
+    // Whitespace-only text counts as blank too; real text keeps the block-based path.
+    assert.equal(overlaySuggestionsToTrackedChanges(editor, "", resolveSuggestions(ytext, listSuggestions(annotations)), { author }).length, 1);
+  } finally { editor.destroy(); }
+});
+
 test("insertions are widened into their block and suggestions that do not match the source are skipped", () => {
   const source = "Para one.\n\nPara two.";
   const doc = new Y.Doc();
