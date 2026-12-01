@@ -816,6 +816,8 @@ export const ControlRoutes = {
   /** POST AcknowledgeTransitionsRequest → { removed }: trims the log. */
   transitionsAck: (projectId: string) => `/projects/${encodeURIComponent(projectId)}/transitions/ack`,
   files: (projectId: string) => `/projects/${encodeURIComponent(projectId)}/files`,
+  /** GET → FileOpResult | null: what an earlier create-file with this operation id produced; never creates. */
+  fileOperation: (projectId: string, operationId: string) => `/projects/${encodeURIComponent(projectId)}/file-ops/${encodeURIComponent(operationId)}`,
   reconciliations: "/reconciliations",
   reconciliation: (id: string) => `/reconciliations/${encodeURIComponent(id)}`,
   /** GET → ResolvedDoc: the reverse of `resolve`, so a notification about a docId can open its file. */
