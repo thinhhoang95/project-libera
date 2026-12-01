@@ -1,6 +1,6 @@
 import { notifySearchChanges } from "@/lib/storage/search-updates";
 import { isSharedNotebookPath } from "@/lib/collab/shared-notebook";
-import { readSharedText, withdrawSharedRun, writeSharedText } from "@/lib/collab/shared-writes";
+import { deleteSharedFile, listSharedSuggestions, readSharedThreads, readSharedText, sharedDocById, withdrawSharedRun, writeSharedText } from "@/lib/collab/shared-writes";
 import { createHash } from "node:crypto";
 import { readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -37,9 +37,11 @@ type SnapshotFile = {
   /**
    * Set when the file is a shared document: undo goes through the collab
    * host. "suggest": the run made suggestions (`suggestions` lists them);
-   * without a mode, an older run's direct edits.
+   * without a mode, an older run's direct edits. `created`: the run added
+   * the file (empty, its content suggested); undo removes it while it is
+   * still empty, by its manifest file id.
    */
-  shared?: { docId: string; mode?: "suggest"; suggestions?: string[] };
+  shared?: { docId: string; mode?: "suggest"; suggestions?: string[]; created?: { fileId: string } };
 };
 
 type Manifest = { version: 1; runId: string; createdAt: string; files: Record<string, SnapshotFile> };
@@ -122,14 +124,14 @@ export class RunSnapshots {
   }
 
   /** Call before the first write to a file in this run. */
-  async recordOriginal(filePath: string, original: string | null, draft?: string, shared?: { docId: string; mode?: "suggest" }) {
+  async recordOriginal(filePath: string, original: string | null, draft?: string, shared?: { docId: string; mode?: "suggest"; created?: { fileId: string } }) {
     if (this.has(filePath)) return;
     this.manifest.files[filePath] = {
       existed: original !== null,
       original,
       ...(draft !== undefined && draft !== original ? { draft } : {}),
       written: "",
-      ...(shared ? { shared: { docId: shared.docId, ...(shared.mode ? { mode: shared.mode, suggestions: [] } : {}) } } : {}),
+      ...(shared ? { shared: { docId: shared.docId, ...(shared.mode ? { mode: shared.mode, suggestions: [] } : {}), ...(shared.created ? { created: { fileId: shared.created.fileId } } : {}) } } : {}),
     };
     await this.flush();
     if (Object.keys(this.manifest.files).length === 1) void pruneManifests(this.runId).catch(() => undefined);
@@ -191,6 +193,48 @@ async function withdrawSharedSuggestions(runId: string, filePath: string, file: 
   }
 }
 
+/**
+ * Undo of a file the run added to a shared notebook: its pending suggestions
+ * are withdrawn, then the file is removed through the host (an explicit
+ * manifest delete, as the user's own Delete, so collaborators, Finder and
+ * sync clients see one deletion) while it is still the file the run made and
+ * still empty: no text, no pending suggestions and no comments from anyone.
+ * Otherwise it is kept and reported.
+ */
+async function undoSharedCreation(runId: string, filePath: string, file: SnapshotFile): Promise<UndoResult> {
+  const withdrawn = await withdrawSharedSuggestions(runId, filePath, file);
+  if (withdrawn.status !== "restored") return withdrawn;
+  const { docId, created } = file.shared!;
+  const kept = (where: string, why: string): UndoResult => ({
+    path: filePath,
+    ...(where !== filePath ? { currentPath: where } : {}),
+    status: "conflict",
+    shared: true,
+    withdrawn: withdrawn.withdrawn,
+    message: `${withdrawn.withdrawn ? "The agent's pending suggestions were withdrawn, but " : ""}${where} was kept because ${why}.`,
+  });
+  try {
+    const doc = await sharedDocById(filePath, docId);
+    // Someone already removed it: nothing is left to undo.
+    if (!doc) return { path: filePath, status: "deleted", shared: true, withdrawn: withdrawn.withdrawn };
+    if (doc.fileId !== created!.fileId) return kept(doc.path, "it is no longer the file the agent created");
+    const { text } = await readSharedText(doc.path, { doc });
+    if (text !== "") return kept(doc.path, "it has text now");
+    // The run's own suggestions were just withdrawn; the server's mirror can list them as pending for a moment.
+    const own = new Set(file.shared!.suggestions ?? []);
+    const pending = (await listSharedSuggestions(doc.path, docId)).filter((item) => item.status === "pending" && !own.has(item.id) &&
+      !(item.actor.kind === "ai" && item.actor.runId === runId));
+    if (pending.length) return kept(doc.path, "collaborators have suggestions pending in it");
+    const { threads } = await readSharedThreads(doc.path, { doc });
+    if (threads.length) return kept(doc.path, "it has comments");
+    await deleteSharedFile(doc.path, { expectedFileId: created!.fileId, deferRefresh: true });
+    notifySearchChanges([doc.path]);
+    return { path: filePath, ...(doc.path !== filePath ? { currentPath: doc.path } : {}), status: "deleted", shared: true, withdrawn: withdrawn.withdrawn };
+  } catch (error) {
+    return { path: filePath, status: "conflict", shared: true, withdrawn: withdrawn.withdrawn, message: error instanceof Error ? error.message : `${filePath} could not be removed from the shared notebook.` };
+  }
+}
+
 /** Undo of an older run's direct edits to one shared document: inverse edits through the host, only while it still holds exactly what the agent wrote. */
 async function undoSharedFile(runId: string, filePath: string, file: SnapshotFile): Promise<UndoResult> {
   if (!isSharedNotebookPath(filePath)) {
@@ -227,9 +271,11 @@ async function undoFiles(runId: string, manifest: Manifest, targets: string[]): 
     const file = manifest.files[filePath];
     if (file.reverted) { results.push({ path: filePath, status: "already-reverted" }); continue; }
     if (file.shared) {
-      const result = file.shared.mode === "suggest" ? await withdrawSharedSuggestions(runId, filePath, file) : await undoSharedFile(runId, filePath, file);
+      const result = file.shared.mode !== "suggest" ? await undoSharedFile(runId, filePath, file)
+        : file.shared.created ? await undoSharedCreation(runId, filePath, file)
+        : await withdrawSharedSuggestions(runId, filePath, file);
       results.push(result);
-      if (result.status === "restored") file.reverted = true;
+      if (result.status === "restored" || result.status === "deleted") file.reverted = true;
       continue;
     }
     // A file migrated to another notebook after the run is undone where it is now.

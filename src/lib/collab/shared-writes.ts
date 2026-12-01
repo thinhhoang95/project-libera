@@ -64,8 +64,9 @@ import { readSharedAuthorityBytes, readSharedSourceSnapshot, sharedSourceGone } 
 import { getMarkdownImageAssetBySource, markdownAssetSourceTarget, markdownImageSources, migratePythonSidecar } from "@/lib/storage/markdown-assets";
 import type { ReferenceMoveResult } from "@/lib/references/moves";
 import { isTextFileType, type LiberaFileMovePayload, type LiberaFileNode, type LiberaFilePayload, type LiberaMoveStep, type LiberaTree, type MarkdownImageAssetPayload } from "@/lib/types";
-import { CollabHostError, resolveSharedPdf, livePdfSnapshot, readProjectBlob, listProjectEntries, applyEdits, collabHostConfig, createSuggestions, createThreadAtRange, createThreadMessage, enqueueCommand, fileOp, getDocText, listAnchoredThreads, listProjects, resolveSharedPath, withdrawSuggestions, type HostClientConfig } from "./host-client";
-import type { AnchoredThreadsResponse, CreateThreadAtRangeResponse, DocText, FileOpResult, ResolvedDoc, TextEdit, WithdrawSuggestionsResponse } from "./local-api";
+import { CollabHostError, resolveSharedPdf, livePdfSnapshot, readProjectBlob, listProjectEntries, applyEdits, collabHostConfig, createSuggestions, createThreadAtRange, createThreadMessage, enqueueCommand, fileOp, getDocText, getSharedDoc, listAnchoredThreads, listDocSuggestions, listProjects, resolveSharedPath, withdrawSuggestions, type HostClientConfig } from "./host-client";
+import type { AnchoredThreadsResponse, CreateThreadAtRangeResponse, DocText, FileOpResult, LocalProject, ResolvedDoc, TextEdit, WithdrawSuggestionsResponse } from "./local-api";
+import type { SuggestionInfo } from "./protocol/api";
 import type { AiActorHint, Provenance } from "./protocol/actor";
 import { SharedOperationUnfinishedError, type SharedCommittedChange } from "./shared-outcomes";
 import { canWriteSubdoc } from "./protocol/roles";
@@ -434,6 +435,54 @@ export async function createSharedFile(liberaPath: string, content: string, opti
     await assertSharedPathFree(notebook, pathParts, getFileType(pathParts.at(-1) ?? "") ?? "text", options, "create");
   }
   return host(liberaPath, () => fileOp(target.projectId, { op: "create-file", path: target.path, content }, config));
+}
+
+/** How long awaitSharedDoc waits for a follower's host to index a document created a moment ago. */
+const NEW_DOC_WAIT_MS = 10_000;
+// Only runs right after an agent create (never in the background), for at most NEW_DOC_WAIT_MS.
+const NEW_DOC_CHECK_MS = 200;
+
+/**
+ * The shared document at a path the host has just created. The writer's host
+ * indexes it before answering the create; a follower's host does once the
+ * manifest change reaches it, so this waits briefly for that.
+ */
+export async function awaitSharedDoc(liberaPath: string, options: SharedWriteOptions & { timeoutMs?: number } = {}): Promise<ResolvedDoc> {
+  const config = hostConfig(liberaPath, options);
+  const deadline = Date.now() + (options.timeoutMs ?? NEW_DOC_WAIT_MS);
+  for (;;) {
+    const doc = await host(liberaPath, () => resolveSharedPath(liberaPath, config));
+    if (doc) return doc;
+    if (Date.now() >= deadline) {
+      throw new SharedWriteError(504, "not-shared-document", `${liberaPath} was created in the shared notebook, but this computer has not received it yet. Try again in a moment.`);
+    }
+    await sleep(NEW_DOC_CHECK_MS);
+  }
+}
+
+/** The user's project for the shared notebook holding a path (role, revoked), or null when the host does not list it. */
+export async function sharedProjectFor(liberaPath: string, options: SharedWriteOptions = {}): Promise<LocalProject | null> {
+  const target = manifestTarget(liberaPath);
+  const config = hostConfig(liberaPath, options);
+  const projects = await host(liberaPath, () => listProjects(config));
+  return projects.find((project) => project.projectId === target.projectId) ?? null;
+}
+
+/** A shared document by id, where it is now (a collaborator may have renamed it). Null when this computer no longer has it. */
+export async function sharedDocById(liberaPath: string, docId: string, options: SharedWriteOptions = {}): Promise<ResolvedDoc | null> {
+  const config = hostConfig(liberaPath, options);
+  try {
+    return await getSharedDoc(docId, config);
+  } catch (error) {
+    if (error instanceof CollabHostError && error.status === 404) return null;
+    return asSharedWriteError(liberaPath, error);
+  }
+}
+
+/** A shared document's suggestions as the server mirrors them, decided ones included. */
+export async function listSharedSuggestions(liberaPath: string, docId: string, options: SharedWriteOptions = {}): Promise<SuggestionInfo[]> {
+  const config = hostConfig(liberaPath, options);
+  return host(liberaPath, () => listDocSuggestions(docId, config));
 }
 
 /**

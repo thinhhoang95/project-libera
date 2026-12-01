@@ -232,6 +232,11 @@ export function createSuggestions(docId: string, request: CreateSuggestionsReque
   return hostJson(ControlRoutes.docSuggestions(docId), { method: "POST", body: request, config });
 }
 
+/** A document's suggestions as the server mirrors them, decided history included. */
+export function listDocSuggestions(docId: string, config?: HostClientConfig | null): Promise<import("./protocol/api").SuggestionInfo[]> {
+  return hostJson(ControlRoutes.docSuggestions(docId), { config });
+}
+
 /** Withdraws the account's own pending suggestions (an agent run's, on undo). */
 export function withdrawSuggestions(docId: string, request: WithdrawSuggestionsRequest, config?: HostClientConfig | null): Promise<WithdrawSuggestionsResponse> {
   return hostJson(ControlRoutes.docSuggestionsWithdraw(docId), { method: "POST", body: request, config });

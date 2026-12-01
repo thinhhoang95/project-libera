@@ -1,6 +1,8 @@
 import { notifySearchChanges } from "@/lib/storage/search-updates";
 import { assertNotSharedItem, isSharedNotebookPath } from "@/lib/collab/shared-notebook";
-import { canSuggestShared, readSharedText, requireSharedDoc, SharedWriteError, suggestSharedText } from "@/lib/collab/shared-writes";
+import { awaitSharedDoc, canSuggestShared, createSharedFile, deleteSharedFile, readSharedText, requireSharedDoc, sharedProjectFor, SharedWriteError, suggestSharedText } from "@/lib/collab/shared-writes";
+import { canWriteSubdoc } from "@/lib/collab/protocol/roles";
+import { docKindForPath } from "@/lib/collab/protocol/schema";
 import type { ResolvedDoc } from "@/lib/collab/local-api";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -262,6 +264,9 @@ function hasNul(text: string) {
  * text only once someone who may decide accepts it.
  */
 export const SHARED_SUGGEST_NOTE = "This file is in a shared notebook, so the change is a suggestion, pending review: collaborators see it at once as “AI on behalf of you”, and the file's text stays as it was until someone who can decide accepts it. Keep working from the current text; do not repeat the change.";
+
+/** A new file in a shared notebook (Write of a new path): it appears empty to everyone, with its content as a suggestion. */
+export const SHARED_CREATE_NOTE = "Collaborators see the new file at once, with its content as a suggestion from “AI on behalf of you”. Keep working from the file as it is (empty until accepted); to change the content, Read the file and Write it again, which replaces your pending suggestion. Do not create the file again.";
 
 function sharedToolError(error: unknown): never {
   if (error instanceof SharedWriteError) throw new ToolError(error.message);
@@ -999,10 +1004,9 @@ export function assertWritable(context: ToolContext, resolved: ResolvedPath, { c
     throw new ToolError(`${resolved.path} cannot be written: only Markdown (.md), LaTeX (.tex, .bib) and plain-text files can be edited.`);
   }
   if (resolved.pathParts[0] === ARCHIVE_DIR) throw new ToolError("Files in the _archive folder cannot be changed.");
-  if (isSharedNotebookPath(resolved.path) && creating) {
-    // Changes to shared files are suggestions on existing documents; a new
-    // file would need a manifest suggestion, which does not exist yet.
-    throw new ToolError(`${resolved.path} would be a new file in a shared notebook, and the agent cannot create files there: its changes to shared files are suggestions others review. Suggest the content in an existing file, or give it to the user in your reply.`);
+  if (isSharedNotebookPath(resolved.path) && creating && !docKindForPath(resolved.path)) {
+    // A new shared file is created empty and its content suggested, so it must be a type the host shares as a text document.
+    throw new ToolError(`${resolved.path} cannot be created in a shared notebook: the agent can only add Markdown, LaTeX and plain-text files there. Give the content to the user in your reply instead.`);
   }
   // A note's Python sidecar belongs to the note: whoever may change the note may write it.
   const sidecarOfOpenNote = [...context.openFiles].some((open) => getFileType(open) === "markdown" && pythonSidecarPath(open) === resolved.path);
@@ -1034,8 +1038,65 @@ async function assertSharedWritable(context: ToolContext, resolved: ResolvedPath
   return doc;
 }
 
-/** What suggesting a change to a shared file produced, for the tool's result text. */
-export type SharedSuggestion = { suggestionIds: string[]; staleCount: number; repeatedCount?: number; withdrawnCount?: number };
+/**
+ * What suggesting a change to a shared file produced, for the tool's result
+ * text. `created`: the run added the file (empty) and this is its path, which
+ * the host may have changed when another create took the name first.
+ */
+export type SharedSuggestion = { suggestionIds: string[]; staleCount: number; repeatedCount?: number; withdrawnCount?: number; created?: string };
+
+/** How the agent appears on its shared suggestions: "AI on behalf of" the user. */
+function agentAiHint(context: ToolContext) {
+  return { feature: "agent" as const, ...(context.model ? { model: context.model } : {}), runId: context.snapshots.runId, title: "AI Agent" };
+}
+
+/**
+ * A new file in a shared notebook: the host adds it empty through the
+ * manifest, as the user's own "New file" would (so Finder, sync clients and
+ * collaborators see one explicit create), and its content is one pending
+ * suggestion, attributed to "AI on behalf of" the user. The text is there only
+ * when someone accepts it; undo withdraws it and removes the file while it is
+ * still empty. Only editors and owners may add files, as in the app.
+ */
+async function createSharedAgentFile(context: ToolContext, resolved: ResolvedPath, content: string): Promise<SharedSuggestion> {
+  if (!docKindForPath(resolved.path)) {
+    throw new ToolError(`${resolved.path} cannot be created in a shared notebook: the agent can only add Markdown, LaTeX and plain-text files there. Give the content to the user in your reply instead.`);
+  }
+  const project = await sharedProjectFor(resolved.path).catch(sharedToolError);
+  if (!project) throw new ToolError(`${resolved.path} is in a shared notebook this computer's collaboration host does not list right now, so the agent cannot add files there. Give the content to the user in your reply instead.`);
+  if (project.revoked) throw new ToolError(`${resolved.path} is read-only: access to its shared notebook was revoked. Give the content to the user in your reply instead.`);
+  if (!canWriteSubdoc(project.role, "manifest")) {
+    throw new ToolError(`Your role in this shared notebook (${project.role}) cannot add files, so the agent cannot create ${resolved.path}. Suggest the content in an existing file, or give it to the user in your reply.`);
+  }
+  const created = await createSharedFile(resolved.path, "").catch(sharedToolError);
+  const placed = created.paths[0] ?? resolved.path;
+  notifySearchChanges([placed]);
+  let doc: ResolvedDoc;
+  try {
+    doc = await awaitSharedDoc(placed);
+  } catch (error) {
+    if (created.fileId) await deleteSharedFile(placed, { expectedFileId: created.fileId, deferRefresh: true }).catch(() => undefined);
+    sharedToolError(error);
+  }
+  context.sharedDocs ??= new Map();
+  context.sharedDocs.set(placed, doc);
+  // Recorded before suggesting, so undo can remove the empty file even if the suggestion fails below.
+  if (!context.snapshots.has(placed)) await context.snapshots.recordOriginal(placed, null, undefined, { docId: doc.docId, mode: "suggest", created: { fileId: doc.fileId } });
+  let result: Awaited<ReturnType<typeof suggestSharedText>>;
+  try {
+    result = await suggestSharedText(placed, "", content, agentAiHint(context), { doc });
+  } catch (error) {
+    // The content never reached the file: take back the empty file this run just added.
+    await deleteSharedFile(placed, { expectedFileId: doc.fileId, deferRefresh: true }).catch(() => undefined);
+    sharedToolError(error);
+  }
+  await context.snapshots.recordSuggestions(placed, result.suggestionIds);
+  if (result.staleCount) context.fileState.delete(placed);
+  else context.fileState.set(placed, { hash: hashContent(result.text), partial: false });
+  context.changed.set(placed, { created: true });
+  context.emit({ type: "file_changed", path: placed, created: true, shared: true, suggested: true });
+  return { suggestionIds: result.suggestionIds, staleCount: result.staleCount, created: placed };
+}
 
 /**
  * A change to a shared document: overlay suggestions through the host,
@@ -1046,26 +1107,34 @@ export type SharedSuggestion = { suggestionIds: string[]; staleCount: number; re
  */
 async function suggestSharedAgentFile(context: ToolContext, resolved: ResolvedPath, doc: ResolvedDoc, content: string, previous: { content: string | null }): Promise<SharedSuggestion> {
   const before = previous.content ?? "";
-  const result = await suggestSharedText(resolved.path, before, content, {
-    feature: "agent",
-    ...(context.model ? { model: context.model } : {}),
-    runId: context.snapshots.runId,
-    title: "AI Agent",
-  }, { doc, replaceOwn: true }).catch(sharedToolError);
+  const result = await suggestSharedText(resolved.path, before, content, agentAiHint(context), { doc, replaceOwn: true }).catch(sharedToolError);
   if (!context.snapshots.has(resolved.path)) await context.snapshots.recordOriginal(resolved.path, before, undefined, { docId: doc.docId, mode: "suggest" });
   await context.snapshots.recordSuggestions(resolved.path, result.suggestionIds);
   // The text is what it was: the next Edit works on it without a new Read,
   // unless a collaborator's edit made part of this one stale.
   if (result.staleCount) context.fileState.delete(resolved.path);
   else context.fileState.set(resolved.path, { hash: hashContent(result.text), partial: false });
-  context.changed.set(resolved.path, { created: false });
-  context.emit({ type: "file_changed", path: resolved.path, created: false, shared: true, suggested: true });
+  // A file this run added stays "created" in the run's changes (undo removes it while it is empty).
+  const created = context.changed.get(resolved.path)?.created === true;
+  context.changed.set(resolved.path, { created });
+  context.emit({ type: "file_changed", path: resolved.path, created, shared: true, suggested: true });
   return {
     suggestionIds: result.suggestionIds,
     staleCount: result.staleCount,
     ...(result.repeatedCount ? { repeatedCount: result.repeatedCount } : {}),
     ...(result.withdrawnCount ? { withdrawnCount: result.withdrawnCount } : {}),
   };
+}
+
+/** The tool result's lines about a new file in a shared notebook, whose content is a suggestion. */
+function creationNote(resolved: ResolvedPath, suggestion: SharedSuggestion): string {
+  const placed = suggestion.created ?? resolved.path;
+  const moved = placed !== resolved.path ? ` (another file took ${resolved.path} first, so it is at ${placed}; use that path from now on)` : "";
+  const ids = suggestion.suggestionIds;
+  const body = ids.length
+    ? `Its content is suggested, pending review (${plural(ids.length, "suggestion")}: ${ids.join(", ")}): the file stays empty until someone accepts it.`
+    : "It is empty.";
+  return `Created ${placed} in the shared notebook${moved}. ${body}\n${SHARED_CREATE_NOTE}`;
 }
 
 /** The tool result's lines about a suggestion on a shared file. */
@@ -1078,6 +1147,8 @@ function suggestionNote(resolved: ResolvedPath, suggestion: SharedSuggestion): s
 }
 
 export async function writeAgentFile(context: ToolContext, resolved: ResolvedPath, content: string, previous: { content: string | null; fromDraft: boolean; shared?: ResolvedDoc }, verifyUnchanged = false): Promise<SharedSuggestion | null> {
+  // Nothing at this path yet: in a shared notebook the host adds the file.
+  if (!previous.shared && previous.content === null && isSharedNotebookPath(resolved.path)) return createSharedAgentFile(context, resolved, content);
   const shared = previous.shared ?? await assertSharedWritable(context, resolved);
   if (shared) return suggestSharedAgentFile(context, resolved, shared, content, previous);
   // A notebook shared since the check: writing here would bypass the host
@@ -1300,7 +1371,8 @@ Usage:
     const exists = !!stats || context.drafts.has(resolved.path);
     assertWritable(context, resolved, { creating: !exists });
     if (!exists && !path.extname(resolved.path)) throw new ToolError(`Add a file extension to ${resolved.path}, e.g. "${resolved.path}.md".`);
-    const sharedDoc = await assertSharedWritable(context, resolved);
+    // A new shared file has no document yet: writeAgentFile checks the role and has the host add it.
+    const sharedDoc = exists ? await assertSharedWritable(context, resolved) : null;
     let previous: { content: string | null; fromDraft: boolean; shared?: ResolvedDoc } = { content: null, fromDraft: false };
     if (exists) {
       const current = await readCurrentText(context, resolved);
@@ -1314,6 +1386,7 @@ Usage:
     }
     const suggested = await writeAgentFile(context, resolved, content, previous);
     const lineCount = splitLines(content).length;
+    if (suggested?.created) return ok(creationNote(resolved, suggested), t("tools.write.suggested"), preview(content));
     if (suggested) return ok(suggestionNote(resolved, suggested), t("tools.write.suggested"), preview(content));
     return ok(`${exists ? "Overwrote" : "Created"} ${resolved.path} (${plural(lineCount, "line")}).`, t(exists ? "tools.write.overwrote" : "tools.write.created", { count: lineCount }), preview(content));
   },
