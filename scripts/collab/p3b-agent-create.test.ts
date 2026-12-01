@@ -67,7 +67,7 @@ test("an editor's agent adds shared files empty, with their content suggested; u
     await t.test("Write of a new path adds the file empty and suggests its content", async () => {
       const written = await tool("Write").run({ file_path: `${notebook}/plan.md`, content: "# Plan\n\nStep one.\n" }, context);
       assert.equal(written.isError, false, written.text);
-      assert.match(written.text, /Created .*plan\.md in the shared notebook\. Its content is suggested, pending review \(1 suggestion/);
+      assert.match(written.text, /Added .*plan\.md to the shared notebook\. Its content is submitted as a suggestion, pending review \(1 suggestion/);
       assert.ok(events.some((event) => event.type === "file_changed" && event.created && event.shared && event.suggested));
       assert.deepEqual(context.changed.get(`${notebook}/plan.md`), { created: true });
       plan = await resolvePath(alice, "Shared/plan.md");
@@ -83,8 +83,11 @@ test("an editor's agent adds shared files empty, with their content suggested; u
       const rewritten = await tool("Write").run({ file_path: `${notebook}/plan.md`, content: "# Plan\n\nStep one.\nStep two.\n" }, context);
       assert.equal(rewritten.isError, false, rewritten.text);
       assert.match(rewritten.text, /suggested, pending review/);
-      await until(async () => (await overlay(plan.docId)).filter((info) => info.status === "pending").length === 1 &&
-        (await overlay(plan.docId)).some((info) => info.status === "pending" && info.replacement === "# Plan\n\nStep one.\nStep two.\n"), "one pending suggestion with the new content");
+      await until(async () => {
+        // One overlay response per check, so both conditions describe the same moment.
+        const pending = (await overlay(plan.docId)).filter((info) => info.status === "pending");
+        return pending.length === 1 && pending[0].replacement === "# Plan\n\nStep one.\nStep two.\n";
+      }, "one pending suggestion with the new content");
       assert.deepEqual(context.changed.get(`${notebook}/plan.md`), { created: true }, "still a created file");
     });
 
@@ -110,7 +113,8 @@ test("an editor's agent adds shared files empty, with their content suggested; u
       assert.equal(result.withdrawn, 1);
       await until(async () => !(await resolvedAt(alice, "Shared/draft.md")) && !(await resolvedAt(bob, `${notebook}/draft.md`)), "the file to leave both hosts");
       const [again] = await undoRun(run.snapshots.runId);
-      assert.equal(again.status, "already-reverted");
+      // A deletion the server has not acknowledged yet is not final (unconfirmed): a repeat looks again and finds it gone.
+      assert.equal(again.status, result.unconfirmed ? "deleted" : "already-reverted");
     });
 
     await t.test("undo keeps a file a collaborator has suggested in", async () => {
@@ -122,7 +126,7 @@ test("an editor's agent adds shared files empty, with their content suggested; u
       await until(async () => (await overlay(idea.docId)).filter((info) => info.status === "pending").length === 2, "both suggestions");
       const [result] = await undoRun(run.snapshots.runId);
       assert.equal(result.status, "conflict");
-      assert.match(result.message ?? "", /withdrawn, but .*shared-idea\.md was kept because collaborators have suggestions pending/);
+      assert.match(result.message ?? "", /withdrawn, but .*shared-idea\.md was kept because .*suggestion that has not been accepted or rejected/);
       assert.ok(await resolvedAt(alice, "Shared/shared-idea.md"));
     });
 

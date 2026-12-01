@@ -1109,11 +1109,14 @@ function agentAiHint(context: ToolContext) {
  */
 const MAX_SHARED_CREATE_BYTES = Math.floor(SyncLimits.maxUpdateBytes / 2);
 
+/** Idempotency keys of creates that did not finish, by run and path. */
+const PENDING_CREATES = new WeakMap<RunSnapshots, Map<string, string>>();
+
 /** Takes back a file this run just added, only while the host finds it untouched. False when it was kept or the outcome is unknown. */
 async function removeUntouchedNewFile(context: ToolContext, doc: ResolvedDoc, fileId: string): Promise<boolean> {
   try {
     const result = await deleteSharedFileIfUntouched(doc.path, { expectedFileId: fileId, docId: doc.docId });
-    if (result.unfinished) return false;
+    if (result.unfinished.length) return false;
   } catch {
     // Refused (someone added to it meanwhile) or not answered: never delete on a guess.
     return false;
@@ -1178,11 +1181,16 @@ async function createSharedAgentFile(context: ToolContext, resolved: ResolvedPat
     throw new ToolError(`Your role in this shared notebook (${project.role}) cannot add files, so the agent cannot create ${requested}. Suggest the content in an existing file, or give it to the user in your reply.`);
   }
   context.signal.throwIfAborted();
-  const operationId = randomUUID();
+  // A path whose earlier create was refused or unconfirmed keeps its key, so the record made then still stands for this attempt.
+  const operations = PENDING_CREATES.get(context.snapshots) ?? new Map<string, string>();
+  PENDING_CREATES.set(context.snapshots, operations);
+  const operationId = operations.get(requested) ?? randomUUID();
+  operations.set(requested, operationId);
   // Before the request: if its answer is lost, undo still knows what to look for.
   await context.snapshots.recordSharedCreation(requested, { projectId: project.projectId, operationId })
     .catch((error: unknown) => { throw new ToolError(error instanceof Error ? error.message : `${requested} cannot be created again in this run.`); });
   const created = await createEmptySharedFile(context, requested, operationId);
+  operations.delete(requested);
   const placed = created.paths[0] ?? requested;
   notifySearchChanges([placed]);
 
