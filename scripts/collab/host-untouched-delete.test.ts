@@ -67,7 +67,19 @@ test("the host deletes a created file only while it is untouched", { timeout: 24
 
     await t.test("the Next helper deletes through the follower's host and reports the host's acknowledgement", async () => {
       const made = await create("helper.md");
-      const result = await deleteSharedFileIfUntouched(`${notebook}/helper.md`, { expectedFileId: made.fileId, docId: made.doc.docId });
+      // Under load Bob's hub can lag the create; the host then fails closed ("cannot confirm"), which is a retryable answer.
+      const outcome: { result?: Awaited<ReturnType<typeof deleteSharedFileIfUntouched>> } = {};
+      await until(async () => {
+        try {
+          outcome.result = await deleteSharedFileIfUntouched(`${notebook}/helper.md`, { expectedFileId: made.fileId, docId: made.doc.docId });
+          return true;
+        } catch (error) {
+          if (error instanceof SharedWriteError && error.code === "not-untouched" && /cannot confirm/.test(error.message)) return false;
+          throw error;
+        }
+      }, "Bob's host to confirm the new file is untouched");
+      const result = outcome.result;
+      assert.ok(result);
       assert.equal(result.path, `${notebook}/helper.md`);
       assert.equal(typeof result.acknowledged, "boolean");
       assert.deepEqual(result.unfinished, []);

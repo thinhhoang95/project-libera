@@ -399,7 +399,7 @@ test("a name the host changes is reported, and the content goes to the placed fi
     host.placeWithSuffix = true;
     host.extraEntries.push(pythonSidecarPath("Shared/plan (2).md"));
     const { context, events } = makeContext();
-    await assert.rejects(write(context, "Shared/plan.md", "# Plan\n"), /still has the Python code of a file that was there before.*removed again/s);
+    await assert.rejects(write(context, "Shared/plan.md", "# Plan\n"), /still has the Python code of a file that was there before[\s\S]*removed again/);
     assert.equal(host.docs.has("Shared/plan (2).md"), false);
     assert.equal(host.suggestions.length, 0);
     assert.equal(events.some((event) => event.type === "file_changed"), false);

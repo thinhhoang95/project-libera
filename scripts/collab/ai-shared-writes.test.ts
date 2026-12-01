@@ -583,8 +583,8 @@ test("\"Suggest in notebook\" works in shared notebooks; Read Only is unchanged"
     const edited = await tool("Edit").run({ file_path: "Shared/notes.md", old_string: "world", new_string: "x" }, context);
     assert.match(edited.text, /suggested, pending review/, "a file that is not open, in notebook mode");
     const created = await tool("Write").run({ file_path: "Shared/new.md", content: "x" }, context);
-    assert.match(created.text, /Created Shared\/new\.md in the shared notebook\. Its content is suggested, pending review/, "notebook mode adds the file and suggests its content");
-    assert.deepEqual(host.fileOps.filter((op) => op.op === "create-file"), [{ op: "create-file", path: "new.md", content: "" }], "created empty, through the manifest");
+    assert.match(created.text, /Added Shared\/new\.md to the shared notebook\. Its content is submitted as a suggestion, pending review/, "notebook mode adds the file and suggests its content");
+    assert.deepEqual(host.fileOps.filter((op) => op.op === "create-file").map(({ operationId, ...op }) => (assert.match(operationId ?? "", /^[\w-]{8,}$/), op)), [{ op: "create-file", path: "new.md", content: "" }], "created empty, through the manifest");
     assert.equal(host.doc("Shared/notes.md").text, "Hello world\n");
 
     const readOnly = makeContext("read-only").context;
