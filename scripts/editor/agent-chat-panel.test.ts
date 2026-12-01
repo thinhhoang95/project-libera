@@ -172,3 +172,65 @@ test("Agent mode sends open drafts and scope, shows activity, syncs tabs, and un
     dom.window.close();
   }
 });
+
+test("Undo of an agent-created shared file asks the bridge to close its tab, and leaves other results alone", async () => {
+  const dom = new JSDOM('<!doctype html><body><div id="root"></div></body>', { url: "http://localhost", pretendToBeVisual: true });
+  for (const key of ["window", "document", "navigator", "HTMLElement", "HTMLTextAreaElement", "HTMLInputElement", "HTMLSelectElement", "Element", "Node", "KeyboardEvent", "FileReader", "File", "localStorage"] as const) Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window), cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window) });
+  const { createRoot } = await import("react-dom/client");
+  const originalFetch = globalThis.fetch;
+  let savedHistory: ChatStore | null = null;
+  const events: AgentEvent[] = [
+    { type: "run_started", runId: "run-0002-abcd", model: "test/provider-model" },
+    { type: "file_changed", path: "Team/new.md", created: true },
+    { type: "done", outcome: "completed" },
+  ];
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/state")) {
+      if (init?.method === "PUT") { const body = JSON.parse(String(init.body)); if (body.kind === "history") savedHistory = body.value; return Response.json({ saved: true }); }
+      return Response.json({ history: savedHistory, panel: null, fontSize: null, model: "test/provider-model", alternativeModels: [], defaultReasoningEffort: "medium" });
+    }
+    if (url === "/api/agent") return new Response(events.map((event) => `${JSON.stringify(event)}\n`).join(""), { headers: { "Content-Type": "application/x-ndjson" } });
+    if (url === "/api/agent/undo") return Response.json({ results: [{ path: "Team/new.md", currentPath: "Team/moved.md", status: "deleted", shared: true }] });
+    throw new Error(`Unexpected request ${url}`);
+  };
+  const tab = { id: "Team/new.md", file: { name: "new.md", path: "Team/new.md", notebook: "Team", fileType: "markdown" }, draft: "", saved: "", status: "clean" } as OpenTab;
+  const closed: string[] = [];
+  const restored: string[] = [];
+  const bridge: AgentWorkspaceBridge = {
+    notebook: "Team",
+    readTabDraft: () => null,
+    syncTabFromDisk: async () => null,
+    restoreTabAfterUndo: (path) => { restored.push(path); },
+    closeTabAfterSharedDelete: (path) => { closed.push(path); },
+    replaceTabFromDisk: () => undefined,
+    refreshAfterChanges: async () => undefined,
+    openFile: () => undefined,
+  };
+  const host = document.getElementById("root")!;
+  const root = createRoot(host);
+  const { DocumentChatPanel } = await import("../../src/components/libera/document-chat-panel");
+  async function settle() { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 40)); }); await act(flushPendingState); }
+  try {
+    await act(async () => root.render(createElement(DocumentChatPanel, { activeTab: tab, tabs: [tab], readOpenTabs: () => [tab], files: [tab.file], collapsed: false, mathMarkers: {}, onCollapsedChange: () => undefined, onCreateDraft: () => undefined, agentWorkspace: bridge })));
+    await settle();
+    await act(async () => { [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Assistant mode"] button')].find((button) => button.textContent === "Agent")!.click(); });
+    await settle();
+    const composer = host.querySelector<HTMLTextAreaElement>('[aria-label="Chat prompt"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, "value")!.set!.call(composer, "Add a file");
+      composer.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.click(); });
+    await settle();
+    await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Undo changes to Team/new.md"]')!.click(); });
+    await settle();
+    assert.deepEqual(closed, ["Team/moved.md"], "a confirmed shared deletion closes the tab at its current path");
+    assert.deepEqual(restored, [], "shared results never go through the disk-based restore");
+  } finally {
+    await act(async () => root.unmount());
+    globalThis.fetch = originalFetch;
+    dom.window.close();
+  }
+});

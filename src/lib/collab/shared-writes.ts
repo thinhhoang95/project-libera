@@ -64,7 +64,7 @@ import { readSharedAuthorityBytes, readSharedSourceSnapshot, sharedSourceGone } 
 import { getMarkdownImageAssetBySource, markdownAssetSourceTarget, markdownImageSources, migratePythonSidecar } from "@/lib/storage/markdown-assets";
 import type { ReferenceMoveResult } from "@/lib/references/moves";
 import { isTextFileType, type LiberaFileMovePayload, type LiberaFileNode, type LiberaFilePayload, type LiberaMoveStep, type LiberaTree, type MarkdownImageAssetPayload } from "@/lib/types";
-import { CollabHostError, resolveSharedPdf, livePdfSnapshot, readProjectBlob, listProjectEntries, applyEdits, collabHostConfig, createSuggestions, createThreadAtRange, createThreadMessage, enqueueCommand, fileOp, getDocText, getSharedDoc, listAnchoredThreads, listDocSuggestions, listProjects, resolveSharedPath, withdrawSuggestions, type HostClientConfig } from "./host-client";
+import { CollabHostError, resolveSharedPdf, livePdfSnapshot, readProjectBlob, listProjectEntries, applyEdits, collabHostConfig, createSuggestions, createThreadAtRange, createThreadMessage, enqueueCommand, fileOp, getDocText, getSharedDoc, listAnchoredThreads, listDocSuggestions, listProjects, lookupFileOperation, resolveSharedPath, withdrawSuggestions, type HostClientConfig } from "./host-client";
 import type { AnchoredThreadsResponse, CreateThreadAtRangeResponse, DocText, FileOpResult, LocalProject, ResolvedDoc, TextEdit, WithdrawSuggestionsResponse } from "./local-api";
 import type { SuggestionInfo } from "./protocol/api";
 import type { AiActorHint, Provenance } from "./protocol/actor";
@@ -987,6 +987,40 @@ export async function deleteSharedFile(relativePath: string, options: SharedIden
   return getTree();
 }
 
+/**
+ * Deletes a file only while it is untouched, decided by the host right before it commits the removal (no text, no
+ * pending or stale suggestion, no comments, no companions, no unimported bytes on disk; see FileOpRequest.untouched).
+ * Used by agent Undo of a file the agent created. A file that is no longer untouched is a 409
+ * `SharedWriteError(409, "not-untouched", <the host's reason>)` and nothing is removed.
+ *
+ * Unlike deleteSharedFile it does not read the tree or wait for the disk, and it never throws once the host has
+ * deleted: the records it could not clean up come back in `unfinished` so the caller can report them (the file is gone).
+ * `acknowledged` is the host's: false means the server may still roll the removal back, so the caller must not treat
+ * the file as finally gone (the host announces the change when the server confirms it).
+ *
+ * Callers must NOT hold the agent review lock (`withReviewFiles`) while calling it: following the committed change
+ * runs `discardReviewsAt`, which takes that lock.
+ *
+ * Residual window: an edit made on another device that has not reached this host yet cannot be seen by the host's
+ * check, and the server does not judge document content when it takes a manifest removal. Such an edit survives only
+ * in the document's history.
+ */
+export async function deleteSharedFileIfUntouched(liberaPath: string, options: SharedWriteOptions & { expectedFileId: string; docId: string }): Promise<{ path: string; acknowledged: boolean; unfinished: string[] }> {
+  await ensureAdminRoot();
+  const current = splitFilePath(liberaPath);
+  const normalized = relativeFilePath(current.notebook, current.pathParts);
+  const target = manifestTarget(normalized);
+  const config = hostConfig(normalized, options);
+  const result = await host(normalized, () => fileOp(target.projectId, { op: "delete", path: target.path, expectedFileId: options.expectedFileId, untouched: { docId: options.docId } }, config)).catch((error: unknown) => {
+    // The host's reason is what the person should read, not a wrapper around it.
+    if (error instanceof SharedWriteError && error.code === "not-untouched") throw new SharedWriteError(409, "not-untouched", error.message.replace(/^Could not change .*? in the shared notebook: /, ""));
+    throw error;
+  });
+  const committed = committedChanges([{ from: normalized, to: null, fileId: options.expectedFileId }], result);
+  const followed = await followCommittedChange(current.notebook, committed, { config });
+  return { path: normalized, acknowledged: result.acknowledged === true, unfinished: followed.unfinished };
+}
+
 /** Folder operations apply to all descendant manifest entries, preserving their document IDs. */
 export async function renameSharedFolder(relativePath: string, name: string, options: SharedWriteOptions = {}): Promise<LiberaTree> {
   await ensureAdminRoot();
@@ -1422,4 +1456,16 @@ export async function saveSharedEditedImageCopy(relativePath: string, edits: Pho
   await copyInkThroughEdit(relativeFilePath(notebook, pathParts), liberaPath, edits);
   notifySearchChanges([liberaPath]);
   return { file: await savedNode(liberaPath, body.byteLength), tree: await getTree() };
+}
+
+/**
+ * What an earlier create-file with this operation id produced in a shared notebook, or null when none finished.
+ * Never creates: agent Undo uses it to learn the identity of a file whose creation response was lost.
+ */
+export async function lookupSharedOperation(notebook: string, projectId: string, operationId: string, options: SharedWriteOptions = {}): Promise<{ paths: string[]; fileId?: string } | null> {
+  const config = hostConfig(notebook, options);
+  const result = await host(notebook, () => lookupFileOperation(projectId, operationId, config));
+  if (!result) return null;
+  // The host answers with Libera paths already, like every file operation.
+  return { paths: result.paths, ...(result.fileId ? { fileId: result.fileId } : {}) };
 }

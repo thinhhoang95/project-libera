@@ -345,6 +345,7 @@ export function LiberaApp({
     readTabDraft: workspace.readOpenTabDraft,
     syncTabFromDisk: workspace.syncTabFromDisk,
     restoreTabAfterUndo: workspace.restoreTabAfterUndo,
+    closeTabAfterSharedDelete: workspace.closeTabAfterSharedDelete,
     replaceTabFromDisk: workspace.replaceTabFromDisk,
     refreshAfterChanges: workspace.refreshAfterAgentChanges,
   });

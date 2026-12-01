@@ -105,6 +105,12 @@ export type UndoResult = {
   shared?: boolean;
   /** Shared notebooks: how many of the run's pending suggestions were withdrawn. */
   withdrawn?: number;
+  /**
+   * Shared notebooks, a created file: the host deleted it but the collaboration
+   * server has not confirmed yet, so it may come back. The run keeps its undo
+   * entry; Undo again later re-checks.
+   */
+  unconfirmed?: boolean;
 };
 
 export type AgentEvent =
