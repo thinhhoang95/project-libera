@@ -22,6 +22,7 @@ import {
   ContentKeys,
   MAX_ALBUM_CAPTION_LENGTH,
   ManifestKeys,
+  AnnotationKeys,
   albumImageType,
   albumPathError,
   docKindForPath,
@@ -4154,6 +4155,56 @@ export class SharedProject {
     if (ownerFileId !== undefined && found.fileId !== ownerFileId) throw new ControlError(409, "conflict", `${owner} is a different file now, so its ${what} was not saved. Reopen the file and try again.`);
   }
 
+  /**
+   * Why a document's working copy is not untouched, or null. The copy must be absent or zero bytes (the
+   * content is empty, so that is what this host materialized or would materialize): anything else is an edit
+   * the scanner has not imported yet (Finder, a sync client), and removing the entry would archive it away.
+   * Read-only: the working copy is never written or removed here.
+   */
+  private async untouchedDiskProblem(entry: ManifestEntry): Promise<string | null> {
+    const record = this.state.layout[entry.fileId];
+    const displayed = computeLayout(this.entries.values()).paths.get(entry.fileId) ?? entry.path;
+    for (const relative of new Set([record?.path ?? displayed, displayed])) {
+      let stats;
+      try { stats = await statIfExists(await resolveInside(this.info.root, relative)); }
+      catch { return "cannot check its file on disk right now"; }
+      if (!stats) continue;
+      if (isDataless(stats)) return "its file on disk is not downloaded, so it cannot be checked";
+      if (!stats.isFile() || stats.size > 0) return "its file on disk has changes that have not been imported yet";
+    }
+    return null;
+  }
+
+  /**
+   * The host's side of an "untouched" delete (the agent undoing a file it created): refuses with 409
+   * "not-untouched" unless the document is provably still what the agent's create made, judged here,
+   * synchronously, right before the manifest removal commits, so nothing a separate read could miss slips
+   * through. It covers this host's state, including a suggestion or comment queued here and not yet uploaded.
+   * An edit made on another device that has not reached this host yet cannot be seen from here: the server
+   * accepts the removal, the edit stays only in the document's history, and its author can restore the file.
+   * The window is the sync delay.
+   */
+  private assertUntouched(request: FileOpRequest, removing: ManifestEntry[], extra: Map<string, ManifestEntry>, diskProblem: string | null): void {
+    const refuse = (reason: string): never => { throw new ControlError(409, "not-untouched", reason); };
+    const docId = request.untouched!.docId;
+    const entry = removing[0];
+    if (!request.expectedFileId) refuse("The file's identity was not given, so it cannot be checked.");
+    if (removing.length !== 1 || entry.kind !== "doc" || entry.fileId !== request.expectedFileId || entry.docId !== docId) refuse("This is not the file that was created, so it was left in place.");
+    if (extra.size > 0) refuse("It has files attached to it (drawings, code or a transcript), so it was left in place.");
+    const runtime = this.docs.get(docId);
+    if (!runtime || !this.docReady(runtime) || !this.manifestCaughtUp() || !this.hubCaughtUp(runtime.hub)) refuse("Libera cannot confirm it is empty right now, so it was left in place.");
+    const hub = runtime!.hub;
+    if (hub.getText("content") !== "") refuse("It now has text in it, so it was left in place.");
+    if (diskProblem) refuse(`${diskProblem[0].toUpperCase()}${diskProblem.slice(1)}, so it was left in place.`);
+    const annotations = hub.getDoc("annotations");
+    for (const record of annotations.getMap<{ status?: string }>(AnnotationKeys.suggestions).values()) {
+      if (record?.status === "pending" || record?.status === "stale") refuse("It has a suggestion that has not been accepted or rejected, so it was left in place.");
+    }
+    // Every comment thread has an anchor in the annotations, written before the thread is queued or sent.
+    if (annotations.getMap(AnnotationKeys.anchors).size > 0) refuse("It has comments, so it was left in place.");
+    if (this.ctx.host.commands.list().some((row) => "docId" in row.command && row.command.docId === docId)) refuse("It has comments or decisions waiting to be sent, so it was left in place.");
+  }
+
   /** A name being created or renamed must leave room for its sidecar files (existing names are not re-judged). */
   private assertNewName(relative: string): void {
     const problem = manifestNewNameError(relative);
@@ -4329,6 +4380,8 @@ export class SharedProject {
               if (this.retired.has(manifestPathKey(relative))) return { paths: [] };
               throw new ControlError(404, "not-found", `${relative} is not in this notebook.`);
             }
+            // A conditional delete (the agent undoing a file it created): the disk read comes first, the rest is judged synchronously just before the commit.
+            const diskProblem = request.untouched ? await this.untouchedDiskProblem(removing[0]) : null;
             const displayed = computeLayout(this.entries.values()).paths;
             // The Python code of every note being deleted (the file itself, or each note under
             // a folder) lives under `_assets/<note path>`, outside the folder's prefix: it goes
@@ -4346,6 +4399,7 @@ export class SharedProject {
             this.transcriptCompanion(planEntries, relative).forEach(addExtra);
             // Someone deleted it on purpose, so its ink goes too (archived on disk like the file).
             this.inkCompanions(planDoc, relative).forEach(addExtra);
+            if (request.untouched) this.assertUntouched(request, removing, extra, diskProblem);
             for (const entry of removing) moves.push({ fileId: entry.fileId, from: this.liberaPath(displayed.get(entry.fileId)!), to: null });
             for (const entry of extra.values()) {
               paths.push(entry.path);

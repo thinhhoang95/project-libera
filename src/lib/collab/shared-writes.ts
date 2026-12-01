@@ -888,6 +888,40 @@ export async function deleteSharedFile(relativePath: string, options: SharedIden
   return getTree();
 }
 
+/**
+ * Deletes a file only while it is untouched, decided by the host right before it commits the removal (no text, no
+ * pending or stale suggestion, no comments, no companions, no unimported bytes on disk; see FileOpRequest.untouched).
+ * Used by agent Undo of a file the agent created. A file that is no longer untouched is a 409
+ * `SharedWriteError(409, "not-untouched", <the host's reason>)` and nothing is removed.
+ *
+ * Unlike deleteSharedFile it does not read the tree or wait for the disk, and it never throws once the host has
+ * deleted: the records it could not clean up come back in `unfinished` so the caller can report them (the file is gone).
+ * `acknowledged` is the host's: false means the server may still roll the removal back, so the caller must not treat
+ * the file as finally gone (the host announces the change when the server confirms it).
+ *
+ * Callers must NOT hold the agent review lock (`withReviewFiles`) while calling it: following the committed change
+ * runs `discardReviewsAt`, which takes that lock.
+ *
+ * Residual window: an edit made on another device that has not reached this host yet cannot be seen by the host's
+ * check, and the server does not judge document content when it takes a manifest removal. Such an edit survives only
+ * in the document's history.
+ */
+export async function deleteSharedFileIfUntouched(liberaPath: string, options: SharedWriteOptions & { expectedFileId: string; docId: string }): Promise<{ path: string; acknowledged: boolean; unfinished: string[] }> {
+  await ensureAdminRoot();
+  const current = splitFilePath(liberaPath);
+  const normalized = relativeFilePath(current.notebook, current.pathParts);
+  const target = manifestTarget(normalized);
+  const config = hostConfig(normalized, options);
+  const result = await host(normalized, () => fileOp(target.projectId, { op: "delete", path: target.path, expectedFileId: options.expectedFileId, untouched: { docId: options.docId } }, config)).catch((error: unknown) => {
+    // The host's reason is what the person should read, not a wrapper around it.
+    if (error instanceof SharedWriteError && error.code === "not-untouched") throw new SharedWriteError(409, "not-untouched", error.message.replace(/^Could not change .*? in the shared notebook: /, ""));
+    throw error;
+  });
+  const committed = committedChanges([{ from: normalized, to: null, fileId: options.expectedFileId }], result);
+  const followed = await followCommittedChange(current.notebook, committed, { config });
+  return { path: normalized, acknowledged: result.acknowledged === true, unfinished: followed.unfinished };
+}
+
 /** Folder operations apply to all descendant manifest entries, preserving their document IDs. */
 export async function renameSharedFolder(relativePath: string, name: string, options: SharedWriteOptions = {}): Promise<LiberaTree> {
   await ensureAdminRoot();
