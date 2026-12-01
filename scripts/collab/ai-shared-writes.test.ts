@@ -74,6 +74,16 @@ class FakeHost {
   beforeEdits: ((doc: FakeDoc) => void) | null = null;
   /** Runs before suggestions are created, likewise. */
   beforeSuggest: ((doc: FakeDoc) => void) | null = null;
+  /** The collaboration account the host is signed in as (GET /status). */
+  accountId: string | null = "acc_me";
+  /** Every request fails with 503: the host is not available. */
+  unavailable = false;
+  /** Deletes report the server has not confirmed them yet. */
+  acknowledged = true;
+  /** Withdrawals skip the run's suggestions as another account's. */
+  withdrawNotOwner = false;
+  /** Receipts of create-file requests by operation id. */
+  readonly operations = new Map<string, { paths: string[]; fileId: string }>();
   url = "";
   private server: Server | null = null;
   private next = 1;
@@ -90,6 +100,23 @@ class FakeHost {
     const doc: FakeDoc = { docId, projectId: PROJECT, fileId: `fil_${docId}`, path: liberaPath, kind: "markdown", role, readOnly, text, log: [], suggestions: [], threads: [], comments: [] };
     this.docs.set(liberaPath, doc);
     return doc;
+  }
+
+  /** What the host's create-file does: an empty document, its working copy and the operation's receipt. */
+  makeFile(liberaPath: string, content = "", operationId?: string): FakeDoc {
+    const doc = this.addDoc(liberaPath, content);
+    const target = path.join(this.library, ...liberaPath.split("/"));
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
+    if (operationId) this.operations.set(operationId, { paths: [liberaPath], fileId: doc.fileId });
+    return doc;
+  }
+
+  /** A pending suggestion from an agent run, as a withdraw by run id finds it. */
+  suggestAs(doc: FakeDoc, runId: string, status: FakeSuggestion["status"] = "pending"): FakeSuggestion {
+    const suggestion: FakeSuggestion = { id: `sg_fake_${doc.suggestions.length + 1}`, request: { edits: [{ start: 0, end: 0, text: "x" }], ai: { feature: "agent", runId } } as unknown as CreateSuggestionsRequest, status };
+    doc.suggestions.push(suggestion);
+    return suggestion;
   }
 
   doc(liberaPath: string): FakeDoc {
@@ -117,6 +144,7 @@ class FakeHost {
 
   private async handle(request: IncomingMessage, response: ServerResponse) {
     if (request.headers.authorization !== `Bearer ${this.token}`) return this.send(response, 401, { error: { code: "unauthorized", message: "Bad token." } });
+    if (this.unavailable) return this.send(response, 503, { error: { code: "collab-unavailable", message: "The collaboration service is not running." } });
     const url = new URL(request.url ?? "/", this.url);
     this.requests.push(`${request.method} ${url.pathname}`);
     const chunks: Buffer[] = [];
@@ -128,6 +156,9 @@ class FakeHost {
     if (request.method === "GET" && url.pathname === ControlRoutes.resolve) {
       const doc = this.docs.get(url.searchParams.get("path") ?? "");
       return this.send(response, 200, doc ? publicDoc(doc) : null);
+    }
+    if (request.method === "GET" && url.pathname === ControlRoutes.status) {
+      return this.send(response, 200, { hostVersion: 1, connection: "online", account: this.accountId ? { id: this.accountId, email: "me@example.com", displayName: "Me", color: "#000", serverUrl: "https://collab.example" } : null, projects: [], pendingCommands: 0 });
     }
     if (request.method === "GET" && url.pathname === ControlRoutes.projects) {
       return this.send(response, 200, [{ projectId: PROJECT, name: "Shared", role: "editor", notebook: "Shared", revoked: false, reconcilePending: 0 }]);
@@ -157,6 +188,7 @@ class FakeHost {
         const withdrawn: string[] = [];
         const skipped: { suggestionId: string; status: string; reason: string }[] = [];
         for (const suggestion of doc.suggestions.filter((item) => item.request.ai?.runId === runId)) {
+          if (this.withdrawNotOwner) { skipped.push({ suggestionId: suggestion.id, status: suggestion.status, reason: "not-owner" }); continue; }
           if (suggestion.status === "pending" || suggestion.status === "stale") { suggestion.status = "withdrawn"; withdrawn.push(suggestion.id); }
           else skipped.push({ suggestionId: suggestion.id, status: suggestion.status, reason: "decided" });
         }
@@ -218,6 +250,11 @@ class FakeHost {
       const op = body as FileOpRequest;
       this.beforeFileOp?.(op);
       this.fileOps.push(op);
+      if ((op as { op: string }).op === "lookup-operation") {
+        // Stand-in for the host's receipt lookup (the real route is P5's): the paths of an earlier create-file, none when never performed.
+        const receipt = this.operations.get(op.operationId ?? "");
+        return this.send(response, 200, receipt ?? { paths: [] });
+      }
       const liberaPath = `Shared/${op.path}`;
       const target = path.join(this.library, "Shared", ...op.path.split("/"));
       if (op.op === "rename") {
@@ -235,6 +272,14 @@ class FakeHost {
         return this.send(response, 200, { paths: [liberaPath, nextPath] });
       }
       if (op.op === "delete") {
+        const doc = this.docs.get(liberaPath);
+        if (op.untouched && doc) {
+          if (doc.fileId !== op.expectedFileId || doc.docId !== op.untouched.docId) return this.send(response, 409, { error: { code: "conflict", message: "The path now belongs to another file." } });
+          const reason = doc.text !== "" ? "it has text now"
+            : doc.suggestions.some((item) => item.status === "pending" || item.status === "stale") ? "collaborators have suggestions pending in it"
+            : doc.comments.length || doc.threads.length ? "it has comments" : null;
+          if (reason) return this.send(response, 409, { error: { code: "not-untouched", message: reason } });
+        }
         if (!existsSync(target)) return this.send(response, 404, { error: { code: "not-found", message: "File not found." } });
         const archiveTarget = path.join(this.library, "Shared", "_archive", ...op.path.split("/"));
         this.byWriter(() => {
@@ -244,7 +289,7 @@ class FakeHost {
         for (const docPath of this.docs.keys()) {
           if (docPath === liberaPath || docPath.startsWith(`${liberaPath}/`)) this.docs.delete(docPath);
         }
-        return this.send(response, 200, { paths: [liberaPath] });
+        return this.send(response, 200, { paths: [liberaPath], acknowledged: this.acknowledged });
       }
       if (op.op === "create-folder") {
         if (existsSync(target)) return this.send(response, 409, { error: { code: "conflict", message: `${op.path} already exists.` } });
@@ -252,13 +297,16 @@ class FakeHost {
         return this.send(response, 200, { paths: [liberaPath] });
       }
       if (op.op === "create-file") {
+        const earlier = op.operationId ? this.operations.get(op.operationId) : undefined;
+        if (earlier) return this.send(response, 200, earlier);
         if (this.docs.has(liberaPath) || existsSync(target)) return this.send(response, 409, { error: { code: "conflict", message: `${op.path} already exists.` } });
-        this.addDoc(liberaPath, op.content ?? "");
+        const created = this.addDoc(liberaPath, op.content ?? "");
         this.byWriter(() => {
           mkdirSync(path.dirname(target), { recursive: true });
           writeFileSync(target, op.content ?? "");
         });
-        return this.send(response, 200, { paths: [liberaPath] });
+        if (op.operationId) this.operations.set(op.operationId, { paths: [liberaPath], fileId: created.fileId });
+        return this.send(response, 200, { paths: [liberaPath], fileId: created.fileId });
       }
       if (op.op === "write-blob") {
         if (op.createOnly && existsSync(target)) return this.send(response, 409, { error: { code: "conflict", message: "Destination already exists." } });
@@ -1270,5 +1318,205 @@ test("a .bib tethered in a shared notebook syncs through the host, never the wor
     } finally {
       resetBibTethers();
     }
+  });
+});
+
+// ------------------------------------------------------------ Undo of files the agent created
+
+/** A file the run added: recorded before the create, completed after it, the way createSharedAgentFile does. */
+async function runCreated(host: FakeHost, snapshots: RunSnapshots, name: string, options: { suggest?: boolean; accountId?: string } = {}) {
+  const key = `Shared/${name}`;
+  const operationId = `op-${name}`;
+  await snapshots.recordSharedCreation(key, { projectId: PROJECT, operationId, accountId: options.accountId ?? "acc_me" });
+  const doc = host.makeFile(key, "", operationId);
+  await snapshots.completeSharedCreation(key, { fileId: doc.fileId });
+  await snapshots.setSharedDoc(key, doc.docId);
+  if (options.suggest !== false) {
+    const suggestion = host.suggestAs(doc, snapshots.runId);
+    await snapshots.recordSuggestions(key, [suggestion.id]);
+  }
+  return { key, doc, operationId };
+}
+
+function newRun() {
+  return new RunSnapshots(`run-${Math.random().toString(36).slice(2, 12)}`);
+}
+
+function savedManifest(runId: string) {
+  const file = path.join(process.env.LIBERA_DATA_DIR!, "users", "admin", ".libera", "agent-runs", `${runId}.json`);
+  return { file, read: () => JSON.parse(readFileSync(file, "utf8")) as { files: Record<string, { reverted?: boolean; shared?: { docId: string } }> } };
+}
+
+test("undo of a created file: untouched is deleted through the host, the suggestion withdrawn", async () => {
+  await withFixture(async ({ host }) => {
+    const run = newRun();
+    const { key, doc } = await runCreated(host, run, "made.md");
+    const [result] = await undoRun(run.runId);
+    assert.deepEqual(result, { path: key, status: "deleted", shared: true, withdrawn: 1 });
+    assert.equal(host.docs.has(key), false);
+    assert.equal(doc.suggestions[0].status, "withdrawn");
+    assert.equal(host.fileOps.some((op) => op.op === "delete" && op.untouched?.docId === doc.docId && op.expectedFileId === doc.fileId), true);
+    assert.equal((await undoRun(run.runId))[0].status, "already-reverted");
+  });
+});
+
+test("undo keeps a created file the host finds touched, and says why; a later Undo can still delete it", async () => {
+  await withFixture(async ({ host }) => {
+    const run = newRun();
+    const { key, doc } = await runCreated(host, run, "idea.md");
+    host.suggestAs(doc, "someone-elses-run");
+    const [kept] = await undoRun(run.runId);
+    assert.equal(kept.status, "conflict");
+    assert.match(kept.message ?? "", /withdrawn, but Shared\/idea\.md was kept because collaborators have suggestions pending in it/);
+    assert.equal(host.docs.has(key), true);
+    doc.suggestions.at(-1)!.status = "withdrawn";
+    assert.equal((await undoRun(run.runId))[0].status, "deleted");
+  });
+});
+
+test("undo of a created file that is already gone is a plain deleted, also with no suggestions", async () => {
+  await withFixture(async ({ host }) => {
+    const run = newRun();
+    const { key } = await runCreated(host, run, "gone.md", { suggest: false });
+    host.docs.delete(key);
+    const [result] = await undoRun(run.runId);
+    assert.equal(result.status, "deleted");
+    assert.equal(host.fileOps.some((op) => op.op === "delete"), false, "nothing is deleted twice");
+    assert.equal((await undoRun(run.runId))[0].status, "already-reverted");
+  });
+});
+
+test("undo under a different collaboration account is a conflict that keeps the snapshot", async () => {
+  await withFixture(async ({ host }) => {
+    const run = newRun();
+    const { key, doc } = await runCreated(host, run, "mine.md");
+    host.accountId = "acc_other";
+    const [result] = await undoRun(run.runId);
+    assert.equal(result.status, "conflict");
+    assert.match(result.message ?? "", /different account/);
+    assert.equal(host.docs.has(key), true);
+    assert.equal(doc.suggestions[0].status, "pending");
+    host.accountId = null;
+    assert.equal((await undoRun(run.runId))[0].status, "conflict", "signed out is not the same account either");
+    host.accountId = "acc_me";
+    assert.equal((await undoRun(run.runId))[0].status, "deleted");
+  });
+});
+
+test("a withdrawal that skips suggestions as not-owner is a failed precondition, not a success", async () => {
+  await withFixture(async ({ host }) => {
+    const run = newRun();
+    const { key } = await runCreated(host, run, "owned.md");
+    host.withdrawNotOwner = true;
+    const [result] = await undoRun(run.runId);
+    assert.equal(result.status, "conflict");
+    assert.match(result.message ?? "", /another account/);
+    assert.equal(host.docs.has(key), true);
+    host.withdrawNotOwner = false;
+    assert.equal((await undoRun(run.runId))[0].status, "deleted");
+  });
+});
+
+test("an unconfirmed delete is reported but not final: the next Undo finds the file again if the server rolled it back", async () => {
+  await withFixture(async ({ host, root }) => {
+    const run = newRun();
+    const { key, doc } = await runCreated(host, run, "maybe.md");
+    host.acknowledged = false;
+    const [first] = await undoRun(run.runId);
+    assert.equal(first.status, "deleted");
+    assert.equal(first.unconfirmed, true);
+    assert.match(first.message ?? "", /not confirmed/);
+    // The server rolled the deletion back.
+    host.docs.set(key, doc);
+    writeFileSync(path.join(root, ...key.split("/")), "");
+    host.acknowledged = true;
+    const [second] = await undoRun(run.runId);
+    assert.equal(second.status, "deleted");
+    assert.equal(second.unconfirmed, undefined);
+    assert.equal(host.docs.has(key), false);
+    assert.equal((await undoRun(run.runId))[0].status, "already-reverted");
+  });
+});
+
+test("with the host down, undo of a created file is a retryable conflict", async () => {
+  await withFixture(async ({ host }) => {
+    const run = newRun();
+    const { key } = await runCreated(host, run, "later.md");
+    host.unavailable = true;
+    const [result] = await undoRun(run.runId);
+    assert.equal(result.status, "conflict");
+    assert.ok(result.message);
+    host.unavailable = false;
+    assert.equal(host.docs.has(key), true);
+    assert.equal((await undoRun(run.runId))[0].status, "deleted");
+  });
+});
+
+test("a create whose answer was lost: the receipt finds the file, no receipt means it was never created", async () => {
+  await withFixture(async ({ host }) => {
+    const run = newRun();
+    // Recorded before the request; the response never came back.
+    await run.recordSharedCreation("Shared/lost.md", { projectId: PROJECT, operationId: "op-lost", accountId: "acc_me" });
+    await run.recordSharedCreation("Shared/never.md", { projectId: PROJECT, operationId: "op-never", accountId: "acc_me" });
+    const doc = host.makeFile("Shared/lost.md", "", "op-lost");
+    const results = await undoRun(run.runId);
+    assert.equal(results.find((item) => item.path === "Shared/lost.md")?.status, "deleted", JSON.stringify(results));
+    assert.equal(host.docs.has("Shared/lost.md"), false);
+    assert.equal(host.fileOps.some((op) => op.op === "delete" && op.expectedFileId === doc.fileId), true);
+    const never = results.find((item) => item.path === "Shared/never.md")!;
+    assert.equal(never.status, "deleted");
+    assert.match(never.message ?? "", /never created/);
+  });
+});
+
+test("concurrent undo of two files in one run keeps both reverted", async () => {
+  await withFixture(async ({ host }) => {
+    const run = newRun();
+    const first = await runCreated(host, run, "one.md");
+    const second = await runCreated(host, run, "two.md");
+    const [a, b] = await Promise.all([undoRun(run.runId, [first.key]), undoRun(run.runId, [second.key])]);
+    assert.equal(a[0].status, "deleted");
+    assert.equal(b[0].status, "deleted");
+    const again = await undoRun(run.runId);
+    assert.deepEqual(again.map((item) => item.status), ["already-reverted", "already-reverted"]);
+    assert.deepEqual(Object.values(savedManifest(run.runId).read().files).map((file) => file.reverted), [true, true]);
+  });
+});
+
+test("completeSharedCreation re-keys the entry to the placed path, or keeps the key with movedTo when that is taken; keyForDoc finds it", async () => {
+  await withFixture(async () => {
+    const run = newRun();
+    await run.recordSharedCreation("Shared/a.md", { projectId: PROJECT, operationId: "op-a" });
+    assert.equal(await run.completeSharedCreation("Shared/a.md", { fileId: "fil_a", placedPath: "Shared/a (2).md" }), "Shared/a (2).md");
+    assert.equal(run.has("Shared/a.md"), false);
+    assert.equal(run.has("Shared/a (2).md"), true);
+    await run.setSharedDoc("Shared/a (2).md", "doc_a");
+    assert.equal(run.keyForDoc("doc_a"), "Shared/a (2).md");
+    assert.equal(run.keyForDoc("doc_unknown"), undefined);
+    assert.equal(run.keyForDoc(""), undefined);
+
+    await run.recordSharedCreation("Shared/b.md", { projectId: PROJECT, operationId: "op-b" });
+    await run.recordSharedCreation("Shared/c.md", { projectId: PROJECT, operationId: "op-c" });
+    assert.equal(await run.completeSharedCreation("Shared/b.md", { fileId: "fil_b", placedPath: "Shared/c.md" }), "Shared/b.md", "the taken key stays with its own entry");
+    assert.equal(run.has("Shared/b.md"), true);
+
+    // The same operation again is a no-op; another file at a used path is refused.
+    await run.recordSharedCreation("Shared/b.md", { projectId: PROJECT, operationId: "op-b" });
+    await assert.rejects(run.recordSharedCreation("Shared/b.md", { projectId: PROJECT, operationId: "op-b2" }), /already used by this run/);
+  });
+});
+
+test("a failed manifest save does not wedge the run's later saves", async () => {
+  await withFixture(async () => {
+    const run = newRun();
+    await run.recordSharedCreation("Shared/s.md", { projectId: PROJECT, operationId: "op-s" });
+    const saved = savedManifest(run.runId);
+    // A directory where the manifest goes makes the next save fail; the caller still hears about it.
+    rmSync(saved.file);
+    mkdirSync(saved.file);
+    await assert.rejects(run.setSharedDoc("Shared/s.md", "doc_s"));
+    rmSync(saved.file, { recursive: true });
+    await run.setSharedDoc("Shared/s.md", "doc_s2");
+    assert.equal(saved.read().files["Shared/s.md"].shared?.docId, "doc_s2");
   });
 });

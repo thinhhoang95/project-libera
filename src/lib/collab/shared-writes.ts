@@ -1324,3 +1324,17 @@ export async function saveSharedEditedImageCopy(relativePath: string, edits: Pho
   notifySearchChanges([liberaPath]);
   return { file: await savedNode(liberaPath, body.byteLength), tree: await getTree() };
 }
+
+// TEMP P2 STUB: P1 provides deleteSharedFileIfUntouched and P5 lookupSharedOperation; drop these at merge.
+export async function deleteSharedFileIfUntouched(liberaPath: string, options: { expectedFileId: string; docId: string; config?: HostClientConfig | null }): Promise<{ path: string; acknowledged: boolean; unfinished: string[] }> {
+  const target = manifestTarget(liberaPath);
+  const config = hostConfig(liberaPath, options);
+  const result = await host(liberaPath, () => fileOp(target.projectId, { op: "delete", path: target.path, expectedFileId: options.expectedFileId, untouched: { docId: options.docId } }, config));
+  return { path: liberaPath, acknowledged: result.acknowledged !== false, unfinished: [] };
+}
+
+export async function lookupSharedOperation(notebook: string, projectId: string, operationId: string, options: SharedWriteOptions = {}): Promise<{ paths: string[]; fileId?: string } | null> {
+  const config = hostConfig(notebook, options);
+  const result = await host(notebook, () => fileOp(projectId, { op: "lookup-operation" as never, operationId } as never, config));
+  return result.paths.length ? result : null;
+}
