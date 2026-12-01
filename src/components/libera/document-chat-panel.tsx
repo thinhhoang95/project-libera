@@ -366,6 +366,8 @@ export type AgentWorkspaceBridge = {
   readTabDraft: (path: string) => string | null;
   syncTabFromDisk: (path: string, baseline?: string) => Promise<{ content: string; keptDraft: boolean } | null>;
   restoreTabAfterUndo: (path: string, result: { status: "restored" | "deleted"; content?: string; draft?: string }) => void;
+  /** A shared file the agent created was deleted by Undo (host-confirmed): close its tab unless it holds unconfirmed local work. */
+  closeTabAfterSharedDelete?: (path: string) => void;
   /** Manual review put a file's text back on disk: the open tab shows it, saved. */
   replaceTabFromDisk: (path: string, content: string, expectedDraft?: string | null) => void;
   refreshAfterChanges: (createdPaths: string[]) => Promise<void>;
@@ -1378,6 +1380,7 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
       const { results } = await apiRequest<{ results: UndoResult[] }>("/api/agent/undo", { method: "POST", body: JSON.stringify({ runId: run.runId, paths }) });
       const bridge = agentWorkspaceRef.current;
       for (const result of results) {
+        if (result.status === "deleted" && result.shared) bridge?.closeTabAfterSharedDelete?.(result.currentPath ?? result.path);
         if ((result.status === "restored" || result.status === "deleted") && !result.shared) bridge?.restoreTabAfterUndo(result.currentPath ?? result.path, { status: result.status, content: result.content, draft: result.draft });
       }
       const undone = new Set(results.filter((result) => result.status === "restored" || result.status === "deleted" || result.status === "already-reverted").map((result) => result.path));

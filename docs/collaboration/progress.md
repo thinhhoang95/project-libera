@@ -30,7 +30,7 @@ What is left needs a person or a production environment (👤 items below):
 Known limitations still open:
 - Free-typing suggest mode in Visual (Visual has "Suggest edit" on a selection instead)
 - Follow mode only in CodeMirror editors
-- The agent cannot create new files in shared notebooks
+- Files the agent adds to a shared notebook appear empty, with their content as a suggestion; adding the file itself is not a suggestion (no manifest suggestions), and rejecting the content leaves an empty file. Undo's untouched check runs on this computer's host, so an edit from another computer still in transit is not seen
 - Deleting or pruning images in shared notebooks still returns 409
 - Blobs through the host are capped at 11 MB
 - A local-only deletion the server never received is not recovered by the divergence re-open

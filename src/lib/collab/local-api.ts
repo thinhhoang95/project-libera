@@ -531,6 +531,21 @@ export interface FileOpRequest {
   ownerFileId?: string;
   /** Seed a new live PDF before publishing its manifest entry. */
   pdfSeed?: import("./protocol/pdf").PdfImportRequest;
+  /**
+   * For create-file: an idempotency key the caller saved before sending. A
+   * repeat with the same key in the same project returns the first request's
+   * FileOpResult instead of creating again (a lost response can be recovered).
+   */
+  operationId?: string;
+  /**
+   * For delete of one document (needs `expectedFileId`): remove it only while
+   * it is untouched, checked by the host right before it commits: no text, no
+   * pending or stale suggestions, no comment threads (queued ones included),
+   * no companion entries, and no working-copy bytes it has not imported.
+   * Otherwise 409 "not-untouched", with the reason in the message. Used by
+   * agent Undo of a file the agent created.
+   */
+  untouched?: { docId: string };
 }
 
 export interface Reconciliation {
@@ -801,6 +816,8 @@ export const ControlRoutes = {
   /** POST AcknowledgeTransitionsRequest → { removed }: trims the log. */
   transitionsAck: (projectId: string) => `/projects/${encodeURIComponent(projectId)}/transitions/ack`,
   files: (projectId: string) => `/projects/${encodeURIComponent(projectId)}/files`,
+  /** GET → FileOpResult | null: what an earlier create-file with this operation id produced; never creates. */
+  fileOperation: (projectId: string, operationId: string) => `/projects/${encodeURIComponent(projectId)}/file-ops/${encodeURIComponent(operationId)}`,
   reconciliations: "/reconciliations",
   reconciliation: (id: string) => `/reconciliations/${encodeURIComponent(id)}`,
   /** GET → ResolvedDoc: the reverse of `resolve`, so a notification about a docId can open its file. */

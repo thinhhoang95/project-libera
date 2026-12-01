@@ -93,14 +93,14 @@ test("a commenter's agent suggests in shared notebooks; text changes only on acc
       await until(async () => (await tool("Read").run({ file_path: `${notebook}/notes.md` }, context)).text.includes("Hello, team."), "Bob's agent to read the accepted text");
     });
 
-    await t.test("Suggest in notebook reaches files that are not open; creating files is refused", async () => {
+    await t.test("Suggest in notebook reaches files that are not open; a commenter's agent cannot add files", async () => {
       const wide = agentContext("notebook", notebook, []).context;
       wide.snapshots = context.snapshots;
       await tool("Read").run({ file_path: `${notebook}/other.md` }, wide);
       const edited = await tool("Edit").run({ file_path: `${notebook}/other.md`, old_string: "Other note.", new_string: "Another note." }, wide);
       assert.match(edited.text, /suggested, pending review/);
       await until(async () => (await overlay(other.docId)).some((info) => info.status === "pending"), "the suggestion on the closed file");
-      await assert.rejects(tool("Write").run({ file_path: `${notebook}/new.md`, content: "x" }, wide), /cannot create files there/);
+      await assert.rejects(tool("Write").run({ file_path: `${notebook}/new.md`, content: "x" }, wide), /role in this shared notebook \(commenter\) cannot add files/);
       // Open-files mode still refuses files that are not open.
       await assert.rejects(tool("Edit").run({ file_path: `${notebook}/other.md`, old_string: "Other note.", new_string: "x" }, context), /only modify files that are open/);
     });

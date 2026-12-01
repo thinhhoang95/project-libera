@@ -232,6 +232,11 @@ export function createSuggestions(docId: string, request: CreateSuggestionsReque
   return hostJson(ControlRoutes.docSuggestions(docId), { method: "POST", body: request, config });
 }
 
+/** A document's suggestions as the server mirrors them, decided history included. */
+export function listDocSuggestions(docId: string, config?: HostClientConfig | null): Promise<import("./protocol/api").SuggestionInfo[]> {
+  return hostJson(ControlRoutes.docSuggestions(docId), { config });
+}
+
 /** Withdraws the account's own pending suggestions (an agent run's, on undo). */
 export function withdrawSuggestions(docId: string, request: WithdrawSuggestionsRequest, config?: HostClientConfig | null): Promise<WithdrawSuggestionsResponse> {
   return hostJson(ControlRoutes.docSuggestionsWithdraw(docId), { method: "POST", body: request, config });
@@ -285,6 +290,11 @@ export function acknowledgeManifestTransitions(projectId: string, request: impor
 export function fileOp(projectId: string, request: FileOpRequest, config?: HostClientConfig | null): Promise<import("./local-api").FileOpResult> {
   const upload = "stagedFile" in request || "contentBase64" in request;
   return hostJson(ControlRoutes.files(projectId), { method: "POST", body: request, config, ...(upload ? { timeoutMs: HOST_UPLOAD_TIMEOUT_MS } : {}) });
+}
+
+/** What an earlier create-file with this operation id produced, or null when none finished. Never creates. */
+export function lookupFileOperation(projectId: string, operationId: string, config?: HostClientConfig | null): Promise<import("./local-api").FileOpResult | null> {
+  return hostJson(ControlRoutes.fileOperation(projectId, operationId), { config });
 }
 
 /** The shared albums on this device (empty when collaboration is off). */

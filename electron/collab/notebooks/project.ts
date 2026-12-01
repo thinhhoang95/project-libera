@@ -22,6 +22,7 @@ import {
   ContentKeys,
   MAX_ALBUM_CAPTION_LENGTH,
   ManifestKeys,
+  AnnotationKeys,
   albumImageType,
   albumPathError,
   docKindForPath,
@@ -4154,6 +4155,56 @@ export class SharedProject {
     if (ownerFileId !== undefined && found.fileId !== ownerFileId) throw new ControlError(409, "conflict", `${owner} is a different file now, so its ${what} was not saved. Reopen the file and try again.`);
   }
 
+  /**
+   * Why a document's working copy is not untouched, or null. The copy must be absent or zero bytes (the
+   * content is empty, so that is what this host materialized or would materialize): anything else is an edit
+   * the scanner has not imported yet (Finder, a sync client), and removing the entry would archive it away.
+   * Read-only: the working copy is never written or removed here.
+   */
+  private async untouchedDiskProblem(entry: ManifestEntry): Promise<string | null> {
+    const record = this.state.layout[entry.fileId];
+    const displayed = computeLayout(this.entries.values()).paths.get(entry.fileId) ?? entry.path;
+    for (const relative of new Set([record?.path ?? displayed, displayed])) {
+      let stats;
+      try { stats = await statIfExists(await resolveInside(this.info.root, relative)); }
+      catch { return "cannot check its file on disk right now"; }
+      if (!stats) continue;
+      if (isDataless(stats)) return "its file on disk is not downloaded, so it cannot be checked";
+      if (!stats.isFile() || stats.size > 0) return "its file on disk has changes that have not been imported yet";
+    }
+    return null;
+  }
+
+  /**
+   * The host's side of an "untouched" delete (the agent undoing a file it created): refuses with 409
+   * "not-untouched" unless the document is provably still what the agent's create made, judged here,
+   * synchronously, right before the manifest removal commits, so nothing a separate read could miss slips
+   * through. It covers this host's state, including a suggestion or comment queued here and not yet uploaded.
+   * An edit made on another device that has not reached this host yet cannot be seen from here: the server
+   * accepts the removal, the edit stays only in the document's history, and its author can restore the file.
+   * The window is the sync delay.
+   */
+  private assertUntouched(request: FileOpRequest, removing: ManifestEntry[], extra: Map<string, ManifestEntry>, diskProblem: string | null): void {
+    const refuse = (reason: string): never => { throw new ControlError(409, "not-untouched", reason); };
+    const docId = request.untouched!.docId;
+    const entry = removing[0];
+    if (!request.expectedFileId) refuse("The file's identity was not given, so it cannot be checked.");
+    if (removing.length !== 1 || entry.kind !== "doc" || entry.fileId !== request.expectedFileId || entry.docId !== docId) refuse("This is not the file that was created, so it was left in place.");
+    if (extra.size > 0) refuse("It has files attached to it (drawings, code or a transcript), so it was left in place.");
+    const runtime = this.docs.get(docId);
+    if (!runtime || !this.docReady(runtime) || !this.manifestCaughtUp() || !this.hubCaughtUp(runtime.hub)) refuse("Libera cannot confirm it is empty right now, so it was left in place.");
+    const hub = runtime!.hub;
+    if (hub.getText("content") !== "") refuse("It now has text in it, so it was left in place.");
+    if (diskProblem) refuse(`${diskProblem[0].toUpperCase()}${diskProblem.slice(1)}, so it was left in place.`);
+    const annotations = hub.getDoc("annotations");
+    for (const record of annotations.getMap<{ status?: string }>(AnnotationKeys.suggestions).values()) {
+      if (record?.status === "pending" || record?.status === "stale") refuse("It has a suggestion that has not been accepted or rejected, so it was left in place.");
+    }
+    // Every comment thread has an anchor in the annotations, written before the thread is queued or sent.
+    if (annotations.getMap(AnnotationKeys.anchors).size > 0) refuse("It has comments, so it was left in place.");
+    if (this.ctx.host.commands.list().some((row) => "docId" in row.command && row.command.docId === docId)) refuse("It has comments or decisions waiting to be sent, so it was left in place.");
+  }
+
   /** A name being created or renamed must leave room for its sidecar files (existing names are not re-judged). */
   private assertNewName(relative: string): void {
     const problem = manifestNewNameError(relative);
@@ -4189,6 +4240,12 @@ export class SharedProject {
       }
       if (request.op === "rename" || request.op === "delete") this.assertReviewedDescendants(relative, selected, request.expectedDescendantIds);
       if (request.op === "write-blob" || request.op === "create-file") this.assertCompanionOwner(relative, request.ownerFileId);
+      // A repeat of a create-file the host already finished answers with that file, without creating anything.
+      const operationId = request.op === "create-file" ? this.validOperationId(request.operationId) : undefined;
+      if (operationId) {
+        const done = this.receiptResult(operationId);
+        if (done) return done;
+      }
       const paths: string[] = [];
       // The exact committed change per manifest entry, for a rename or delete.
       const moves: FileOpMove[] = [];
@@ -4208,6 +4265,9 @@ export class SharedProject {
             } else {
               created = await this.createFileEntry(fileId, relative, encodeText(request.content ?? ""), accountId, now);
             }
+            // The receipt is saved before the manifest entry, never after: a crash in between leaves a receipt naming a
+            // file that does not exist (ignored, see receiptResult), never a created file without its receipt.
+            if (operationId) this.ctx.host.store.putFileOpReceipt(this.info.projectId, operationId, { fileId, paths: [this.liberaPath(created.path)] });
             paths.push(await this.publishCreated(created));
             resultFileId = fileId;
             break;
@@ -4320,6 +4380,8 @@ export class SharedProject {
               if (this.retired.has(manifestPathKey(relative))) return { paths: [] };
               throw new ControlError(404, "not-found", `${relative} is not in this notebook.`);
             }
+            // A conditional delete (the agent undoing a file it created): the disk read comes first, the rest is judged synchronously just before the commit.
+            const diskProblem = request.untouched ? await this.untouchedDiskProblem(removing[0]) : null;
             const displayed = computeLayout(this.entries.values()).paths;
             // The Python code of every note being deleted (the file itself, or each note under
             // a folder) lives under `_assets/<note path>`, outside the folder's prefix: it goes
@@ -4337,6 +4399,7 @@ export class SharedProject {
             this.transcriptCompanion(planEntries, relative).forEach(addExtra);
             // Someone deleted it on purpose, so its ink goes too (archived on disk like the file).
             this.inkCompanions(planDoc, relative).forEach(addExtra);
+            if (request.untouched) this.assertUntouched(request, removing, extra, diskProblem);
             for (const entry of removing) moves.push({ fileId: entry.fileId, from: this.liberaPath(displayed.get(entry.fileId)!), to: null });
             for (const entry of extra.values()) {
               paths.push(entry.path);
@@ -4384,6 +4447,37 @@ export class SharedProject {
    * merge and be placed with a suffix; the caller gets that path, never the
    * requested one, which would open the other file.
    */
+  /** A create-file idempotency key: a short string of safe characters, or undefined when none was sent. */
+  private validOperationId(value: unknown): string | undefined {
+    if (value === undefined) return undefined;
+    if (typeof value !== "string" || value.length === 0 || value.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(value)) {
+      throw new ControlError(400, "bad-request", "operationId must be 1 to 128 letters, digits, dots, colons, dashes or underscores.");
+    }
+    return value;
+  }
+
+  /**
+   * What a finished create-file with this id produced, or null. The receipt only counts while its file is still
+   * in the manifest: a receipt whose create never committed (a crash between the two, or a refused write) or whose
+   * file was deleted since is ignored, and the repeat creates anew. The path is the layout's current one.
+   */
+  private receiptResult(operationId: string): FileOpResult | null {
+    const receipt = this.ctx.host.store.fileOpReceipt(this.info.projectId, operationId);
+    if (!receipt) return null;
+    const entries = this.readEntries();
+    const entry = entries.get(receipt.fileId);
+    if (!entry) return null;
+    return { paths: [this.liberaPath(computeLayout(entries.values()).paths.get(entry.fileId) ?? entry.path)], fileId: entry.fileId };
+  }
+
+  /** Looks up a create-file by its operation id; never creates. */
+  fileOperation(operationId: unknown): FileOpResult | null {
+    const id = this.validOperationId(operationId);
+    if (!id) throw new ControlError(400, "bad-request", "An operation id is required.");
+    if (!this.manifestReady()) throw new ControlError(503, "offline", "The notebook's file list has not loaded yet.");
+    return this.receiptResult(id);
+  }
+
   /**
    * Publishes a created entry and answers with the path the layout gives it.
    * A name another member took while the document or blob was being created
@@ -4479,13 +4573,36 @@ export class SharedProject {
       size: stats.size,
       mtimeMs: stats.mtimeMs,
     });
-    if (created.docId && classified.kind === "doc") {
-      await writeBase(this.info.root, created.docId, classified.text, this.diskGuard());
-      this.ctx.host.store.upsertDoc({ docId: created.docId, projectId: this.info.projectId, fileId, path: relative, materializedHash: hash });
-    } else {
-      this.ctx.host.store.putBlob({ hash, localPath: target, size: bytes.byteLength });
+    try {
+      if (created.docId && classified.kind === "doc") {
+        await writeBase(this.info.root, created.docId, classified.text, this.diskGuard());
+        this.ctx.host.store.upsertDoc({ docId: created.docId, projectId: this.info.projectId, fileId, path: relative, materializedHash: hash });
+      } else {
+        this.ctx.host.store.putBlob({ hash, localPath: target, size: bytes.byteLength });
+      }
+    } catch (error) {
+      // publishCreated will not run: take back what this operation wrote, or the scanner would later import the
+      // unlisted file as an external addition under another identity.
+      this.pendingLayout.delete(fileId);
+      await this.takeBackCreate(target, hash, stats, created.docId).catch(() => undefined);
+      throw error;
     }
     return created;
+  }
+
+  /**
+   * Removes the working copy a failed create wrote, only while its bytes are still exactly what it wrote (a
+   * newer edit or arrival is never touched), under the usual disk guard; and the base it may have written.
+   */
+  private async takeBackCreate(target: string, hash: string, written: Stats, docId: string | undefined): Promise<void> {
+    const guard = this.diskGuard();
+    if (!(await guard.canCommit())) return;
+    const current = await readIfExists(target);
+    const after = current ? await fs.stat(target).catch(() => null) : null;
+    if (current && after && sha256(current) === hash && after.mtimeMs === written.mtimeMs && after.size === written.size && await guard.canCommit()) {
+      await fs.rm(target, { force: true });
+    }
+    if (docId) await deleteBase(this.info.root, docId, guard);
   }
 
   private assertFree(relative: string, except: string[]): void {

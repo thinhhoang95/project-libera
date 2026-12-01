@@ -1648,6 +1648,20 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
   }
 
   /**
+   * Undo deleted a file the agent created in a shared notebook, and the host
+   * confirmed it. Regular deletion closes the tab, so this does too, but only
+   * when this window holds no edits the host has not confirmed; otherwise the
+   * tab stays as the recovery view for them.
+   */
+  function closeTabAfterSharedDelete(path: string) {
+    const tab = tabs.find((item) => item.id === path && !item.untitled);
+    if (!tab || !isSharedTab(tab.id)) return;
+    const session = sharedRegistry.sessionForTab(tab.id);
+    if (session?.replica.hasUnconfirmedWork()) return;
+    closeTabsWithoutConfirm([path]);
+  }
+
+  /**
    * Manual review rejected the agent's changes and wrote the file's baseline
    * to disk. The baseline already holds the user's own edits made while
    * reviewing, so the tab takes it as both draft and saved copy.
@@ -5639,6 +5653,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
       readOpenTabDraft,
       syncTabFromDisk,
       restoreTabAfterUndo,
+      closeTabAfterSharedDelete,
       replaceTabFromDisk,
       refreshAfterAgentChanges,
       setActiveTabViewState,
