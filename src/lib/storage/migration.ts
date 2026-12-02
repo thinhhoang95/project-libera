@@ -21,6 +21,7 @@ import { ARCHIVE_DIR, IGNORED_DOWNLOAD_ENTRIES, INK_DIR, MARKDOWN_ASSETS_DIR } f
 import { DestinationTakenError, movePathExclusive } from "../../../electron/collab/notebooks/fs-ops";
 import { StorageError } from "@/lib/storage/errors";
 import { getFileType } from "@/lib/storage/file-types";
+import { localFileIdentity } from "@/lib/storage/file-identity";
 import { writeJsonAtomically } from "@/lib/storage/fs-utils";
 import { cleanupMarkdownImageAssets, copyMarkdownImageAssets, markdownImageTargets, readMarkdownAssetDocuments, type MarkdownAssetBatch } from "@/lib/storage/markdown-assets";
 import { moveReviewPaths } from "@/lib/storage/markdown-reviews";
@@ -119,6 +120,12 @@ export type MigrationRequest = {
   /** Library paths of the selected files and folders. A folder means all of it. */
   paths: string[];
   destination: MigrationDestination;
+  /**
+   * The identity (localFileIdentity of the tree node) of selected files, by library path, as the person's screen
+   * showed them. A selected file whose path holds another file by now refuses the plan and the run (409), as an
+   * identity-bound move does. Folders, and files without an entry, are taken as they are.
+   */
+  expectedFileIds?: Record<string, string>;
 };
 
 export type MigrationItem = {
@@ -589,7 +596,7 @@ async function summarize(directory: string): Promise<{ bytes: number; count: num
 /** `base`: how many leading parts of `fromParts` are the folders the selected item was in (left out by a flat move). */
 type Candidate = { fromParts: string[]; base: number; kind: "file" | "other"; fileType: string | null; identity: Identity; bytes: number; count?: number };
 
-async function expandSelection(source: string, paths: string[]) {
+async function expandSelection(source: string, paths: string[], expectedFileIds: Record<string, string> = {}) {
   const linked = !!getLinkedFolder(source);
   const candidates = new Map<string, Candidate>();
   const folders: { parts: string[]; base: number }[] = [];
@@ -633,6 +640,11 @@ async function expandSelection(source: string, paths: string[]) {
     const stats = await lstatOrNull(itemPath(source, parts));
     if (!stats) throw new StorageError(`${selected} no longer exists. Review the selection again.`, 409);
     if (stats.isSymbolicLink()) throw new StorageError(`${selected} is a link, which can't be migrated.`, 400);
+    // The file the person chose, not whatever took its path since (a moved file's name reused by another).
+    const expected = Object.hasOwn(expectedFileIds, selected) ? expectedFileIds[selected] : undefined;
+    if (expected !== undefined && stats.isFile() && localFileIdentity({ createdAt: stats.birthtime.toISOString(), size: stats.size }) !== expected) {
+      throw new StorageError(`${selected} changed since it was selected: another file or another version is at that path now, so nothing was moved. Refresh the notebook and select it again.`, 409);
+    }
     // Inside a folder this selection already walked (parent and child both selected): its content is in, once.
     if (walked.has(parts.join("/")) || candidates.has(parts.join("/"))) continue;
     base = parts.length - 1;
@@ -735,7 +747,11 @@ async function buildPlan(request: MigrationRequest, { readOnly = false }: { read
   if (journals.some((journal) => journal.state !== "done")) blockers.push("An earlier migration did not finish. Resume or stop it first.");
   if (unreadable.length) blockers.push(`An earlier migration's journal can't be read (${unreadable.join(", ")}). Set it aside in this dialog before migrating again.`);
 
-  const { candidates, folders, problems } = await expandSelection(source, request.paths);
+  const expectedFileIds = request.expectedFileIds;
+  if (expectedFileIds !== undefined && (!expectedFileIds || typeof expectedFileIds !== "object" || Array.isArray(expectedFileIds) || Object.values(expectedFileIds).some((value) => typeof value !== "string"))) {
+    throw new StorageError("File identities must be a map of library path to identity.", 400);
+  }
+  const { candidates, folders, problems } = await expandSelection(source, request.paths, expectedFileIds);
   blockers.push(...problems);
   if (!candidates.length && !folders.length) throw new StorageError("The selection has nothing to migrate.", 400);
 
