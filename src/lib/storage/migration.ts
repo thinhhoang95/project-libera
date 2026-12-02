@@ -54,6 +54,7 @@ import type { LiberaLinkRewrites, LiberaNotebookMetadata } from "@/lib/types";
 import { applyMovedLinks, followLinkRewrites, planMovedLinks, replanMovedNote, type AppliedLinkRewrite, type PathMove, type PlannedLinkRewrite } from "@/lib/storage/move-links";
 import { movedPathEdits, rewriteMovedPaths } from "@/lib/move-rewrites";
 import { foldedFileName } from "@/lib/storage/file-names";
+import { listedSpelling } from "@/lib/storage/listed-spelling";
 import { entryForKey, libraryEntriesByKey } from "@/lib/references/format";
 import type { ReviewDocument } from "@/lib/markdown-review";
 import { inspectReviewDocuments } from "@/lib/storage/review-files";
@@ -475,6 +476,13 @@ const SPACED_NAME = (part: string) => part !== part.trim();
 /** A library path as the one name rule compares it (NFC plus case folding, per segment: file-names.ts). */
 const foldedPath = (libraryPath: string) => libraryPath.split("/").map(foldedFileName).join("/");
 
+/** The folders at `parts` in a notebook as the directory listing spells them (a name that exists keeps its listed spelling); throws when two listed names fit one. */
+async function listedParts(notebook: string, parts: string[]) {
+  const { parts: listed, ambiguous } = await listedSpelling(notebookPath(notebook), parts);
+  if (ambiguous) throw new StorageError(`${[notebook, ...parts].join("/")} matches more than one folder that differs only in case: ${ambiguous}. Rename one of them first.`, 409);
+  return listed;
+}
+
 /** The suffix of a recording's companion transcript (storage/transcripts.ts), left beside it by a shared notebook's takedown. */
 const COMPANION_SUFFIX = ".transcript";
 
@@ -677,7 +685,7 @@ async function buildPlan(request: MigrationRequest, { readOnly = false }: { read
   const destinationName = assertSafeSegment(typeof request.destination?.notebook === "string" ? request.destination.notebook : "", "Destination notebook");
   const create = !!request.destination?.create;
   if (request.destination?.folder !== undefined && typeof request.destination.folder !== "string") throw new StorageError("Destination folder is invalid.", 400);
-  const folderParts = (request.destination?.folder ?? "").split("/").filter(Boolean).map((part) => {
+  let folderParts = (request.destination?.folder ?? "").split("/").filter(Boolean).map((part) => {
     if (SPACED_NAME(part)) throw new StorageError("Destination folder is invalid.", 400);
     return assertSafeUserSegment(part, "Destination folder");
   });
@@ -706,6 +714,8 @@ async function buildPlan(request: MigrationRequest, { readOnly = false }: { read
     else if (to.startsWith(`${from}${path.sep}`) || from.startsWith(`${to}${path.sep}`)) blockers.push(`${source} and ${destinationName} are folders inside one another, which migration can't move between.`);
     if (folderParts.length) {
       try {
+        // The destination folder as the disk lists it: the mapping, records and links are made from it.
+        folderParts = await listedParts(destinationName, folderParts);
         await assertRealFolders(destinationName, folderParts, "the migration");
         if (!(await lstatOrNull(itemPath(destinationName, folderParts)))?.isDirectory()) blockers.push("The destination folder was not found.");
       } catch (error) { blockers.push(error instanceof Error ? error.message : "The destination folder can't be used."); }
@@ -791,9 +801,17 @@ async function buildPlan(request: MigrationRequest, { readOnly = false }: { read
 
   const folderTargets: string[] = [];
   const flat = !!request.destination?.flat;
-  const placed = (parts: string[], partsBase: number) => [...folderParts, ...(flat ? parts.slice(partsBase) : parts)];
+  // Existing folders keep the spelling the destination lists, whatever the source's: the mapping, records and links all follow it.
+  const placed = async (parts: string[], partsBase: number) => {
+    const requested = [...folderParts, ...(flat ? parts.slice(partsBase) : parts)];
+    if (create) return requested;
+    try { return await listedParts(destinationName, requested); } catch (error) {
+      blockers.push(error instanceof Error ? error.message : "The destination folder can't be used.");
+      return requested;
+    }
+  };
   for (const { parts, base } of folders) {
-    const target = placed(parts, base);
+    const target = await placed(parts, base);
     await reserveFolder(target);
     folderTargets.push([destinationName, ...target].join("/"));
   }
@@ -813,7 +831,7 @@ async function buildPlan(request: MigrationRequest, { readOnly = false }: { read
   const takenAssets = new Set<string>();
   const ordered = [...candidates].sort((a, b) => a.fromParts.join("/").localeCompare(b.fromParts.join("/")));
   for (const candidate of ordered) {
-    const parent = placed(candidate.fromParts, candidate.base).slice(0, -1);
+    const parent = await placed(candidate.fromParts.slice(0, -1), candidate.base);
     const name = candidate.fromParts.at(-1)!;
     await reserveFolder(parent);
     let next = name;
@@ -874,9 +892,10 @@ async function buildPlan(request: MigrationRequest, { readOnly = false }: { read
     });
   }
 
-  const fullFolders = folders
-    .filter(({ parts }) => request.paths.includes([source, ...parts].join("/")))
-    .map(({ parts, base }) => ({ from: [source, ...parts].join("/"), to: [destinationName, ...placed(parts, base)].join("/") }));
+  const fullFolders: { from: string; to: string }[] = [];
+  for (const { parts, base } of folders) {
+    if (request.paths.includes([source, ...parts].join("/"))) fullFolders.push({ from: [source, ...parts].join("/"), to: [destinationName, ...await placed(parts, base)].join("/") });
+  }
 
   const destinationDevice = destinationRoot?.dev ?? (await stat(path.dirname(notebookPath(destinationName)))).dev;
   const core: PlanCore = {

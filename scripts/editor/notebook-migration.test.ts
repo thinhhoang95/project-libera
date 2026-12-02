@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { assertNotebookSound, SEEDED_INK, seeded, seedNotebook, splitLibraryPath, withTemporaryLibrary, writeAt, writeLibraryFile } from "./notebook-test-helpers";
+import { assertNotebookSound, SEEDED_INK, seeded, seedNotebook, splitLibraryPath, withTemporaryLibrary, writeAt, writeLibraryFile, writeReferenceLibrary } from "./notebook-test-helpers";
+import { readReferenceLibrary } from "../../src/lib/storage/references";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -453,4 +454,38 @@ test("a flat move puts each selected item directly in the destination folder (Mo
   assert.match(await read(pdfAnnotationsPath("Dst", ["inbox", "a.pdf"])), /m1/);
   await assertNotebookSound("Src", { allow: ["Shows Src/papers/fig.png"] });
   await assertNotebookSound("Dst");
+}));
+
+async function ignoresCase(notebook: string) {
+  const original = notebookPath(notebook);
+  const alias = await stat(path.join(path.dirname(original), path.basename(original).toLowerCase())).catch(() => null);
+  const real = await stat(original);
+  return alias !== null && alias.dev === real.dev && alias.ino === real.ino;
+}
+
+test("a folder into a destination folder spelled differently lands under the spelling on disk, with its records and links", (context) => withTemporaryLibrary(["Src", "Dst", "Third"], async () => {
+  if (!(await ignoresCase("Dst"))) { context.skip("The fixture requires a case-insensitive volume."); return; }
+  await file("Src/docs/Paper.pdf", "%PDF-1.4 A");
+  await file("Dst/Docs/keep.md", "# Keep\n");
+  await file("Third/note.md", "[Paper](Src/docs/Paper.pdf)\n");
+  await setStarredFilePath("Src/docs/Paper.pdf", true);
+  await writeReferenceLibrary("Third", [{ key: "Paper", attachments: ["Src/docs/Paper.pdf"] }]);
+  const { plan, result } = await migrate({ source: "Src", paths: ["Src/docs"], destination: { notebook: "Dst" } });
+  assert.equal(plan.items[0].to, "Dst/Docs/Paper.pdf");
+  assert.equal(result.moved[0]?.to, "Dst/Docs/Paper.pdf");
+  assert.deepEqual((await readWorkspaceMetadata()).starredFilePaths, ["Dst/Docs/Paper.pdf"]);
+  assert.match(await read(filePathFromParts("Third", ["note.md"])), /Dst\/Docs\/Paper\.pdf/);
+  const attachments = Object.values((await readReferenceLibrary("Third")).entries).flatMap((entry) => entry.attachments.flatMap((attachment) => attachment.kind === "url" ? [] : [attachment.path]));
+  assert.deepEqual(attachments, ["Dst/Docs/Paper.pdf"]);
+  await assertNotebookSound("Dst");
+  await assertNotebookSound("Third");
+}));
+
+test("a typed destination folder spelled differently from the disk's resolves to the disk's spelling in the plan", (context) => withTemporaryLibrary(["Src", "Dst"], async () => {
+  if (!(await ignoresCase("Dst"))) { context.skip("The fixture requires a case-insensitive volume."); return; }
+  await file("Src/a.md", "# A\n");
+  await file("Dst/Docs/Deep/keep.md", "# Keep\n");
+  const plan = await planMigration({ source: "Src", paths: ["Src/a.md"], destination: { notebook: "Dst", folder: "docs/deep" } });
+  assert.deepEqual(plan.blockers, []);
+  assert.equal(plan.items[0].to, "Dst/Docs/Deep/a.md");
 }));
