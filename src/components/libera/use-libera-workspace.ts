@@ -29,6 +29,7 @@ import { monitorSessionExpiration } from "./session-expiration";
 import { pendingSaves } from "@/components/libera/pending-saves";
 import { createSaveQueue, linkRewriteByPath, pathsUnderMovedFolder, planRetargets, reconcileMovedText, rewriteOpenText, saveBase } from "./tab-retarget";
 import { moveTextRewrite } from "@/lib/move-rewrites";
+import { localFileIdentity } from "@/lib/storage/file-identity";
 import { pythonSidecarHref } from "@/lib/python/sidecar";
 import { latestPdfAnnotations } from "@/components/libera/pdf-annotation-events";
 import type {
@@ -3499,13 +3500,17 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
         updateExpanded((current) => new Set(current).add(nextName));
       } else {
         const previousName = notebookDialog.notebook.name;
-        const nextTree = await workspaceFileRequest<LiberaTree>("/api/notebooks", {
+        const nextTree = await workspaceFileRequest<LiberaFolderMovePayload>("/api/notebooks", {
           method: "PATCH",
           body: JSON.stringify({
             path: previousName,
             ...notebookValues,
           }),
-        }, () => ({ moved: { from: previousName, to: nextName }, notebookGroup }));
+        }, (result) => {
+          // Notes that wrote the old address (in any notebook) were rewritten on disk: saved workspaces get the same rewrite.
+          const rewrite = linkRewriteByPath(result.links);
+          return { moved: { from: previousName, to: nextName }, notebookGroup, ...(rewrite ? { rewrite } : {}) };
+        });
         if (previousName !== nextName) {
           // The open files follow through the one retarget path (collisions, drafts, ink, active tab, split panes), from the tabs as they are now.
           const renamed = prefixRetargets(
@@ -3526,6 +3531,12 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
           setClosedViewStates((current) => remapClosedViewStates(current, (path) => renamePathPrefix(path, previousName, nextName)));
         }
         await applyCompleteTree(nextTree);
+        if (previousName !== nextName) {
+          // Open notes (any notebook, drafts included) whose links followed the rename get the same rewrite; the notice says what did not.
+          applyLinkRewritesToTabs(nextTree.links);
+          broadcastMoves([{ from: previousName, to: nextName }], nextTree.links);
+          reportMoveOutcome({ notebook: nextName, links: nextTree.links, unfinished: nextTree.unfinished });
+        }
         // The File menu lists linked folders by name.
         if (notebookDialog.notebook.folder && previousName !== nextName) {
           void window.liberaDirectory?.notifyChanged().catch(() => undefined);
@@ -4242,7 +4253,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     // so this comes before the unsaved-draft question. Within its notebook it moves directly.
     const { notebook: destinationNotebook, folder } = splitDropDestination(normalizedDestination);
     if (destinationNotebook && destinationNotebook !== file.notebook) {
-      openMigrationDialog(file.notebook, { paths: [file.path], destination: destinationNotebook, folder, flat: true });
+      openMigrationDialog(file.notebook, { paths: [file.path], destination: destinationNotebook, folder, flat: true, ...migrationFileIds([file]) });
       return;
     }
 
@@ -4311,7 +4322,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     if (!files.length || !destinationPath) return;
     const { notebook: destinationNotebook, folder } = splitDropDestination(destinationPath);
     if (destinationNotebook && destinationNotebook !== files[0].notebook) {
-      openMigrationDialog(files[0].notebook, { paths: files.map((file) => file.path), destination: destinationNotebook, folder, flat: true });
+      openMigrationDialog(files[0].notebook, { paths: files.map((file) => file.path), destination: destinationNotebook, folder, flat: true, ...migrationFileIds(files) });
       return;
     }
     // Files already in the folder have nothing to do, as for a single move.
@@ -4436,6 +4447,12 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
   /** A migration prepared elsewhere (Move… to another notebook): the dialog opens on its review. */
   const [migrationPreset, setMigrationPreset] = useState<MigrationPreset | null>(null);
 
+  /** The identities the selected local files had on screen, for the migration request: another file at one of these paths by then refuses it. */
+  function migrationFileIds(files: LiberaFileNode[]): Pick<MigrationPreset, "fileIds"> {
+    const fileIds = Object.fromEntries(files.flatMap((file) => file.fileId?.startsWith("local:") ? [[file.path, file.fileId] as const] : []));
+    return Object.keys(fileIds).length ? { fileIds } : {};
+  }
+
   function openMigrationDialog(notebook?: string, preset?: MigrationPreset) {
     setMigrationPreset(preset ?? null);
     setMigrationDialogSource(notebook ?? selectedNotebookName ?? "");
@@ -4459,17 +4476,24 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
    * Saves those files with the same guarded save as Save (saveTabText), so the migration moves
    * what the user sees and never replaces text that changed on disk meanwhile: that stops the migration.
    */
-  async function saveTabsBeforeMigration(paths: string[]) {
+  async function saveTabsBeforeMigration(paths: string[]): Promise<Record<string, string>> {
+    // The identity each file this saved now has, from the save's own result (the tab's file record is what the
+    // save returned): the migration review expects it, so a save the person asked for is told from another file taking the path.
+    const savedFileIds: Record<string, string> = {};
     for (const tab of unsavedTabsUnder(paths)) {
       if (isTextFileType(tab.file.fileType) && !isSharedTab(tab.id)) {
         const outcome = await saveTabText(tab.id);
+        const after = tabsRef.current.find((item) => item.id === tab.id);
+        if (outcome === "saved" && after && after.file.fileId?.startsWith("local:")) savedFileIds[after.file.path] = localFileIdentity(after.file);
         if (outcome === "ask" || outcome === "conflict" || outcome === "failed") {
-          const message = tabsRef.current.find((item) => item.id === tab.id)?.error ?? tRef.current("saveFailedError");
-          throw new Error(tRef.current("saveNamedFileError", { name: tab.file.name, message }));
+          const message = after?.error ?? tRef.current("saveFailedError");
+          // Files saved before this one changed too: the dialog still needs their identities.
+          throw Object.assign(new Error(tRef.current("saveNamedFileError", { name: tab.file.name, message })), { savedFileIds });
         }
       }
       await pendingSaves.save(tab.file.path);
     }
+    return savedFileIds;
   }
 
   /**

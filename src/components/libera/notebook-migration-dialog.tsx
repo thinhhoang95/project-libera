@@ -29,7 +29,14 @@ const PREVIEW_LIMIT = 8;
 type Step = "select" | "review" | "running" | "result";
 
 /** A migration prepared elsewhere (the tab strip's Move… to another notebook): files, destination notebook and folder. */
-export type MigrationPreset = { paths: string[]; destination: string; folder: string; flat?: boolean };
+export type MigrationPreset = {
+  paths: string[];
+  destination: string;
+  folder: string;
+  flat?: boolean;
+  /** The identity of each chosen file as the screen showed it (localFileIdentity), by path: the request carries it, so a file that took the path since is refused, not moved. */
+  fileIds?: Record<string, string>;
+};
 
 type Props = {
   open: boolean;
@@ -39,7 +46,8 @@ type Props = {
   tree: LiberaTree;
   groups: LiberaNotebookGroup[];
   unsavedTabsUnder: (paths: string[]) => OpenTab[];
-  onSaveTabs: (paths: string[]) => Promise<void>;
+  /** Resolves with the identity each saved file has now (from the save's result); a rejection may carry the same as `savedFileIds`. */
+  onSaveTabs: (paths: string[]) => Promise<Record<string, string> | void>;
   onRun: (request: MigrationRequest, token: string) => Promise<MigrationResult>;
   onResume: (id: string, mode: "continue" | "stop") => Promise<MigrationResult>;
   /** A migration that finished while its result never reached the app. */
@@ -72,6 +80,23 @@ function selectionPaths(nodes: LiberaTreeNode[], selected: ReadonlySet<string>):
  */
 export function requestPaths(preset: MigrationPreset | null | undefined, sourceChildren: LiberaTreeNode[], selection: ReadonlySet<string>): string[] {
   return preset ? [...selection].sort() : selectionPaths(sourceChildren, selection);
+}
+
+/** The part of a request that carries the chosen files' identities (nothing when none is known). */
+export function expectedFileIdsOf(fileIds: Readonly<Record<string, string>>): Pick<MigrationRequest, "expectedFileIds"> {
+  return Object.keys(fileIds).length ? { expectedFileIds: { ...fileIds } } : {};
+}
+
+/**
+ * The identities after Save all: the files it saved are the same files with new content, so their entries are replaced
+ * by what the save returned (never by what the disk holds now, which could be another file at the path). Files it did
+ * not save keep the identity they were chosen with.
+ */
+export function adoptSavedFileIds(current: Readonly<Record<string, string>>, saved: unknown): Record<string, string> {
+  if (!saved || typeof saved !== "object") return { ...current };
+  const next = { ...current };
+  for (const [path, id] of Object.entries(saved)) if (typeof id === "string") next[path] = id;
+  return next;
 }
 
 /** A preset prepared for a notebook the dialog cannot migrate from (shared, unavailable): never substitute another one. */
@@ -112,6 +137,9 @@ function MigrationDialogBody({ initialSource, preset, tree, groups, unsavedTabsU
   const sourceRefused = presetSourceRefused(preset, initialSource, localNotebooks.map((notebook) => notebook.name));
   const [source, setSource] = useState(() => sourceRefused ? initialSource : localNotebooks.some((notebook) => notebook.name === initialSource) ? initialSource : localNotebooks[0]?.name ?? "");
   const [selected, setSelected] = useState<Set<string>>(() => new Set(preset?.paths ?? []));
+  // What the chosen files were when chosen. Save all changes them on purpose: it replaces the entries of the files it saved
+  // with the identity the save returned, so a review after it is told from another file taking a path.
+  const [fileIds, setFileIds] = useState<Record<string, string>>(() => preset?.fileIds ?? {});
   const [query, setQuery] = useState("");
   const [destination, setDestination] = useState(() => preset && localNotebooks.some((notebook) => notebook.name === preset.destination && notebook.name !== initialSource) ? preset.destination : "");
   const [folder, setFolder] = useState(preset?.folder ?? "");
@@ -170,8 +198,9 @@ function MigrationDialogBody({ initialSource, preset, tree, groups, unsavedTabsU
     } finally { setBusy(false); }
   }
 
-  const request = (selection: ReadonlySet<string> = selected): MigrationRequest => ({
+  const request = (selection: ReadonlySet<string> = selected, ids: Record<string, string> = fileIds): MigrationRequest => ({
     source,
+    ...expectedFileIdsOf(ids),
     // From Move…, exactly the files chosen: a folder whose files happen to be all selected is not the folder itself.
     paths: requestPaths(preset, sourceChildren, selection),
     destination: {
@@ -184,14 +213,14 @@ function MigrationDialogBody({ initialSource, preset, tree, groups, unsavedTabsU
   });
 
   /** `extra`: files the review suggested adding; the run sends the same selection. */
-  async function review(extra: string[] = []) {
+  async function review(extra: string[] = [], ids: Record<string, string> = fileIds) {
     if (sourceRefused) return;
     setBusy(true);
     setError("");
     try {
       const selection = extra.length ? new Set([...selected, ...extra]) : selected;
       if (extra.length) setSelected(selection);
-      const next = await apiRequest<MigrationPlan>("/api/notebooks/migrate", { method: "POST", body: JSON.stringify({ action: "plan", request: request(selection) }) });
+      const next = await apiRequest<MigrationPlan>("/api/notebooks/migrate", { method: "POST", body: JSON.stringify({ action: "plan", request: request(selection, ids) }) });
       setPlan(next);
       // The plan knows of an earlier migration this dialog is not showing: look again.
       if (next.blockers.some((blocker) => /did not finish|can't be read/.test(blocker))) setDiscovery((value) => value + 1);
@@ -246,14 +275,23 @@ function MigrationDialogBody({ initialSource, preset, tree, groups, unsavedTabsU
     setBusy(true);
     setError("");
     let saved = false;
-    try { await onSaveTabs(paths); saved = true; }
-    catch (failure) { setError(failure instanceof Error ? failure.message : t("saveFilesFailed")); }
+    let ids = fileIds;
+    const adopt = (savedIds: unknown) => {
+      ids = adoptSavedFileIds(ids, savedIds);
+      setFileIds(ids);
+    };
+    try { adopt(await onSaveTabs(paths)); saved = true; }
+    catch (failure) {
+      // Files saved before the one that failed are not the files that were chosen any more either.
+      adopt((failure as { savedFileIds?: unknown } | null)?.savedFileIds);
+      setError(failure instanceof Error ? failure.message : t("saveFilesFailed"));
+    }
     finally { setBusy(false); }
     // Saving changed what the plan's token covers: the plan shown is stale. Fetch it again, so the
     // plan the user sees (warnings included) is the one Migrate runs. Nothing runs without a click.
     if (saved) {
       setPlan(null);
-      await review();
+      await review([], ids);
     }
   }
 
