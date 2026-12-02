@@ -19,6 +19,7 @@ import { withMovedReviewsUnder } from "@/lib/agent/review-store";
 import { StorageError } from "@/lib/storage/errors";
 import { pathExists, replaceFileIfUnchanged, withPathLocks } from "@/lib/storage/fs-utils";
 import { foldedFileName } from "@/lib/storage/file-names";
+import { destinationRecords } from "@/lib/storage/destination-records";
 import {
   normalizeNotebookMetadata,
   readNotebookMetadata,
@@ -180,6 +181,20 @@ async function followAssetAddresses(from: string, to: string): Promise<string | 
   return failures.length ? `Image addresses did not follow: ${failures.join("; ")}` : null;
 }
 
+/**
+ * A notebook renamed to a name whose folder is gone would be given what was kept for the notebook that had it (stars,
+ * tags, attachments, reviews, undo history, a tether). Refused until Check Notebook gives them away. `own`: another
+ * spelling of the notebook's own name, whose records are the notebook's.
+ */
+async function assertNoLeftoverNotebookRecords(nextName: string, own: boolean) {
+  const records = await destinationRecords();
+  if (records.blocker) throw new StorageError(`${nextName} can't be checked for records of a notebook that was there before: ${records.blocker} Then rename again.`, 409);
+  const names = await records.atNotebook(nextName, own);
+  if (!names.length) return;
+  const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+  throw new StorageError(`${nextName} still has the ${list} of a notebook that was there before. Check the notebook to give them to a file or remove them, then rename again.`, 409);
+}
+
 async function renameNotebookLocked(
   safeCurrentName: string,
   safeNextName: string,
@@ -203,6 +218,8 @@ async function renameNotebookLocked(
     await assertNotebookNotMigrating(safeCurrentName, "renamed");
     await assertNotebookNotMigrating(safeNextName, "renamed to");
   }
+
+  if (safeCurrentName !== safeNextName) await assertNoLeftoverNotebookRecords(safeNextName, foldedFileName(safeCurrentName) === foldedFileName(safeNextName));
 
   if (linkedFolder) {
     // Only the folder's name in Libera changes; the folder on disk keeps its name.
