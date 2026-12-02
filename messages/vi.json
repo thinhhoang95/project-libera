@@ -5478,6 +5478,7 @@
     "checkingNotebooks": "Đang kiểm tra…",
     "checkNotebooksFailed": "Không thể kiểm tra {notebook}: {error}",
     "checkNotebookClean": "{notebook}: không phát hiện vấn đề nào.",
+    "checkNotebookPartial": "{notebook}: chỉ kiểm tra được một phần. Không thấy lỗi trong phần đọc được; mở Kiểm tra sổ tay để xem các bước kiểm tra chưa hoàn tất.",
     "checkNotebookFindings": "{notebook}: {count, plural, one {# phát hiện} other {# phát hiện}}",
     "checkedRecordsFollowed": "Không có bản ghi nào cập nhật thất bại: dấu sao, thẻ, nhận xét và tài liệu tham khảo đã đi theo các tệp.",
     "checking": "Đang kiểm tra…",

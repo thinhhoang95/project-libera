@@ -57,7 +57,7 @@ const RECORD_WORDS: Record<string, string> = {
  * Shows a finding or note of the check in the interface language: the server sends a `lib.storage.integrity` key and
  * its arguments next to the English text, which is shown only for a key this version doesn't know.
  */
-function useSay() {
+export function useSay() {
   const tLib = useTranslations("lib.storage.integrity");
   return (code: string | undefined, params: SayParams | undefined, fallback: string) => {
     if (!code || !tLib.has(code)) return fallback;

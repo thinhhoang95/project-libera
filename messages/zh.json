@@ -5478,6 +5478,7 @@
     "checkingNotebooks": "正在检查…",
     "checkNotebooksFailed": "无法检查 {notebook}：{error}",
     "checkNotebookClean": "{notebook}：未发现问题。",
+    "checkNotebookPartial": "{notebook}：仅部分检查。已读取的内容中未发现问题；请打开“检查笔记本”查看未完成的检查。",
     "checkNotebookFindings": "{notebook}：{count, plural, one {# 项发现} other {# 项发现}}",
     "checkedRecordsFollowed": "没有记录更新失败：星标、标签、审阅和参考文献都已随文件移动。",
     "checking": "正在检查…",

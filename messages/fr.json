@@ -5478,6 +5478,7 @@
     "checkingNotebooks": "Vérification…",
     "checkNotebooksFailed": "{notebook} n’a pas pu être vérifié : {error}",
     "checkNotebookClean": "{notebook} : aucun problème trouvé.",
+    "checkNotebookPartial": "{notebook} : vérifié en partie. Rien d’anormal dans ce qui a pu être lu ; ouvrez Vérifier le carnet pour les vérifications qui n’ont pas abouti.",
     "checkNotebookFindings": "{notebook} : {count, plural, one {# constat} other {# constats}}",
     "checkedRecordsFollowed": "Aucune mise à jour d’enregistrement n’a échoué : favoris, étiquettes, révisions et références ont suivi les fichiers.",
     "checking": "Vérification…",

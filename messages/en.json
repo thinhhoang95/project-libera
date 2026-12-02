@@ -5478,6 +5478,7 @@
     "checkingNotebooks": "Checking…",
     "checkNotebooksFailed": "{notebook} could not be checked: {error}",
     "checkNotebookClean": "{notebook}: no problems found.",
+    "checkNotebookPartial": "{notebook}: partly checked. Nothing wrong was found in what could be read; open Check Notebook for the checks that did not finish.",
     "checkNotebookFindings": "{notebook}: {count, plural, one {# finding} other {# findings}}",
     "checkedRecordsFollowed": "No record update failed: stars, tags, reviews and references followed the files.",
     "checking": "Checking…",

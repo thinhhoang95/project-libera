@@ -6,6 +6,7 @@ import { AlertTriangle, ArrowRight, CheckCircle2, ChevronRight, Folder, Loader2,
 import { FileSelectionActions } from "./file-selection-actions";
 import { numberFormat } from "@/lib/i18n/format";
 import { apiRequest } from "./api-client";
+import { useSay } from "./notebook-integrity-dialog";
 import type { IntegrityReport } from "@/lib/storage/integrity";
 import type { InterruptedMigration, MigrationPlan, MigrationRequest, MigrationResult } from "@/lib/storage/migration";
 import type { LiberaFileNode, LiberaNotebookGroup, LiberaNotebookNode, LiberaTree, LiberaTreeNode } from "@/lib/types";
@@ -503,16 +504,22 @@ export function ResultStep({ result, busy, onResume }: { result: MigrationResult
 function NotebookCheck({ notebooks }: { notebooks: string[] }) {
   const t = useTranslations("notebookMigrationDialog");
   const [running, setRunning] = useState(false);
-  const [results, setResults] = useState<{ notebook: string; lines: string[]; error?: string }[] | null>(null);
+  const say = useSay();
+  const [results, setResults] = useState<{ notebook: string; lines: string[]; partial: boolean; error?: string }[] | null>(null);
   const run = async () => {
     setRunning(true);
-    const found: { notebook: string; lines: string[]; error?: string }[] = [];
+    const found: { notebook: string; lines: string[]; partial: boolean; error?: string }[] = [];
     for (const notebook of notebooks) {
       try {
         const report = await apiRequest<IntegrityReport>(`/api/notebooks/verify?notebook=${encodeURIComponent(notebook)}`);
-        found.push({ notebook, lines: report.findings.filter((finding) => finding.severity !== "info").map((finding) => `${finding.path}: ${finding.message}`) });
+        found.push({
+          notebook,
+          lines: report.findings.filter((finding) => finding.severity !== "info").map((finding) => `${finding.path}: ${say(finding.code, finding.params, finding.message)}`),
+          // A check that could not run, or ran only in part, is not "no problems found" (as Check Notebook says Partly checked).
+          partial: report.checks.some((check) => check.status === "failed" || check.status === "incomplete"),
+        });
       } catch (error) {
-        found.push({ notebook, lines: [], error: error instanceof Error ? error.message : String(error) });
+        found.push({ notebook, lines: [], partial: false, error: error instanceof Error ? error.message : String(error) });
       }
     }
     setResults(found);
@@ -521,7 +528,7 @@ function NotebookCheck({ notebooks }: { notebooks: string[] }) {
   return <div className="space-y-2">
     <button className={secondary} type="button" disabled={running} onClick={() => void run()}>{running ? t("checkingNotebooks") : t("checkNotebooks")}</button>
     {results?.map((entry) => <div key={entry.notebook} className="rounded-lg border border-border p-3">
-      <p className="font-medium">{entry.error ? t("checkNotebooksFailed", { notebook: entry.notebook, error: entry.error }) : entry.lines.length ? t("checkNotebookFindings", { notebook: entry.notebook, count: entry.lines.length }) : t("checkNotebookClean", { notebook: entry.notebook })}</p>
+      <p className="font-medium">{entry.error ? t("checkNotebooksFailed", { notebook: entry.notebook, error: entry.error }) : entry.lines.length ? t("checkNotebookFindings", { notebook: entry.notebook, count: entry.lines.length }) : entry.partial ? t("checkNotebookPartial", { notebook: entry.notebook }) : t("checkNotebookClean", { notebook: entry.notebook })}</p>
       <PathList paths={entry.lines} />
     </div>)}
   </div>;
