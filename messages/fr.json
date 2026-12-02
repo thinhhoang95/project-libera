@@ -5470,6 +5470,15 @@
     "checkAgain": "Vérifier à nouveau",
     "checkedClean": "Vérifié : chaque élément déplacé se trouve à sa destination, rien de ce qui a été sélectionné ne reste dans {source} et rien n’est resté à l’ancien emplacement.",
     "checkedUnverified": "{source} n’a pas pu être vérifié pour des restes.",
+    "checkedAttention": "Les fichiers ont été déplacés et rien de ce que la vérification a examiné n’est anormal, mais certains travaux ont été ignorés ou n’ont pas pu être vérifiés (liste ci-dessous). Vérifiez les carnets pour voir ce qui demande votre attention.",
+    "linksSkippedHeading": "Liens ou données de graphiques laissés tels qu’écrits, qui ouvrent maintenant autre chose ou rien :",
+    "linksUncheckedHeading": "Carnets dont les notes n’ont pas pu toutes être lues ; certains liens n’ont peut-être pas suivi :",
+    "expectedFilesHeading": "Fichiers qui devraient maintenant se trouver dans {destination} ({count})",
+    "checkNotebooks": "Vérifier les carnets",
+    "checkingNotebooks": "Vérification…",
+    "checkNotebooksFailed": "{notebook} n’a pas pu être vérifié : {error}",
+    "checkNotebookClean": "{notebook} : aucun problème trouvé.",
+    "checkNotebookFindings": "{notebook} : {count, plural, one {# constat} other {# constats}}",
     "checkedRecordsFollowed": "Aucune mise à jour d’enregistrement n’a échoué : favoris, étiquettes, révisions et références ont suivi les fichiers.",
     "checking": "Vérification…",
     "chooseNotebook": "Choisir un carnet…",
@@ -5543,7 +5552,8 @@
       "latex-includes-moving": "{count, plural, one {# fichier LaTeX qui reste utilise} other {# fichiers LaTeX qui restent utilisent}} des fichiers que vous déplacez.",
       "latex-shadowed": "{count, plural, one {# référence d’un fichier LaTeX déplacé utilisera} other {# références de fichiers LaTeX déplacés utiliseront}} un autre fichier, ou aucun, après le déplacement.",
       "latex-citations": "{count, plural, one {# fichier LaTeX déplacé cite} other {# fichiers LaTeX déplacés citent}} des références que le carnet de destination n’a pas. Les références ne sont pas copiées avec les fichiers LaTeX.",
-      "latex-incomplete": "{source} contient plus de sources LaTeX, ou de plus grandes, que la vérification n’en lit : des dépendances LaTeX peuvent manquer dans cette relecture."
+      "latex-incomplete": "{source} contient plus de sources LaTeX, ou de plus grandes, que la vérification n’en lit : des dépendances LaTeX peuvent manquer dans cette relecture.",
+      "symlink-target": "{count, plural, one {# lien} other {# liens}} dans les dossiers déplacés gardent leur cible telle qu’écrite, qui désignera autre chose, ou rien, après le déplacement."
     }
   },
   "notebookPanel": {

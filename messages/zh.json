@@ -5470,6 +5470,15 @@
     "checkAgain": "重新检查",
     "checkedClean": "已检查：所有已移动的项目都在目标位置，所选内容没有留在 {source} 中，旧位置也没有遗留任何内容。",
     "checkedUnverified": "无法检查 {source} 是否有遗留内容。",
+    "checkedAttention": "文件已移动，检查所涉及的内容没有问题，但部分工作被跳过或无法检查（见下方列表）。请检查笔记本，查看哪些需要处理。",
+    "linksSkippedHeading": "按原样保留的链接或图表数据，现在指向其他内容或无法打开：",
+    "linksUncheckedHeading": "笔记未能全部读取的笔记本，其中部分链接可能没有跟随更新：",
+    "expectedFilesHeading": "现在应位于 {destination} 的文件（{count}）",
+    "checkNotebooks": "检查笔记本",
+    "checkingNotebooks": "正在检查…",
+    "checkNotebooksFailed": "无法检查 {notebook}：{error}",
+    "checkNotebookClean": "{notebook}：未发现问题。",
+    "checkNotebookFindings": "{notebook}：{count, plural, one {# 项发现} other {# 项发现}}",
     "checkedRecordsFollowed": "没有记录更新失败：星标、标签、审阅和参考文献都已随文件移动。",
     "checking": "正在检查…",
     "chooseNotebook": "选择笔记本…",
@@ -5543,7 +5552,8 @@
       "latex-includes-moving": "{count, plural, one {# 个保留的 LaTeX 文件} other {# 个保留的 LaTeX 文件}}使用了您正在移动的文件。",
       "latex-shadowed": "移动后，{count, plural, one {被移动的 LaTeX 文件中有 # 处引用} other {被移动的 LaTeX 文件中有 # 处引用}}将使用另一个文件，或找不到文件。",
       "latex-citations": "{count, plural, one {# 个被移动的 LaTeX 文件引用了} other {# 个被移动的 LaTeX 文件引用了}}目标笔记本中没有的参考文献。参考文献不会随 LaTeX 文件一起复制。",
-      "latex-incomplete": "{source} 中的 LaTeX 源文件比检查读取的更多或更大，因此本次审阅可能缺少 LaTeX 依赖项。"
+      "latex-incomplete": "{source} 中的 LaTeX 源文件比检查读取的更多或更大，因此本次审阅可能缺少 LaTeX 依赖项。",
+      "symlink-target": "被移动文件夹内有 {count, plural, one {# 个链接} other {# 个链接}}会保留原有的目标写法，移动后将指向其他位置，或无法找到目标。"
     }
   },
   "notebookPanel": {

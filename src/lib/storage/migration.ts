@@ -135,7 +135,7 @@ export type MigrationItem = {
   count?: number;
 };
 
-export type MigrationWarningKind = "renamed" | "inbound-links" | "inbound-images" | "outbound-links" | "latex-left-behind" | "latex-includes-moving" | "latex-incomplete" | "latex-shadowed" | "latex-citations" | "renamed-records" | "cross-device";
+export type MigrationWarningKind = "renamed" | "inbound-links" | "inbound-images" | "outbound-links" | "latex-left-behind" | "latex-includes-moving" | "latex-incomplete" | "latex-shadowed" | "latex-citations" | "renamed-records" | "cross-device" | "symlink-target";
 
 export type MigrationWarning = {
   kind: MigrationWarningKind;
@@ -196,6 +196,12 @@ type JournalItem = MigrationItem & {
    * accepts a destination only when it still has this content.
    */
   contentHash?: string;
+  /**
+   * The destination file as published (device, inode, size, modification time), recorded right after publication: the final check
+   * compares the file there with it, so a different file of the same size is told from the one that moved. Not set for a note the
+   * migration rewrites (its text is checked by hash) and in journals written before this field existed (the size is compared).
+   */
+  placed?: { dev: number; ino: number; size: number; mtimeMs: number };
   /** A note's images copied while staging, its rewrite map, and its text hashes before and after it. */
   images?: { created: string[]; imageSources: Record<string, string>; before: string; after: string };
 };
@@ -294,9 +300,12 @@ export type MigrationResult = {
    * destination with the size it had, nothing selected remains in the source
    * or is left at an old path, and every record followed), `incomplete`
    * (items remain, are missing or are left behind, or records did not
-   * follow), or `unverified` (a place could not be checked).
+   * follow, or a reference entry did not copy), `attention` (everything moved
+   * and the check found nothing wrong, but work was skipped or could not be
+   * checked: links or chart data left as written, notebooks whose notes could
+   * not be read), or `unverified` (a place could not be checked).
    */
-  check: "clean" | "incomplete" | "unverified";
+  check: "clean" | "incomplete" | "attention" | "unverified";
   /** A workspace group chosen for the new notebook, for the app to record. */
   workspaceGroup?: { notebook: string; groupId: string | null };
   /** Paths in notes rewritten to follow the files that moved (moved notes by their new path), and those that could not be. */
@@ -931,6 +940,31 @@ export async function planMigration(request: MigrationRequest): Promise<Migratio
 
 // ---- Warnings ----------------------------------------------------------------
 
+/** Moving symbolic links with a relative target that resolves to another place from where they will be (library paths, as they are now). */
+async function relativeLinksThatShift(plan: PlanCore): Promise<string[]> {
+  const shifting: string[] = [];
+  const places = [...plan.items.map(({ from, to }) => ({ from, to })), ...plan.folders];
+  for (const item of plan.items) {
+    if (item.kind !== "other") continue;
+    try {
+      const old = rawAbsolute(item.from);
+      if (!(await lstat(old)).isSymbolicLink()) continue;
+      const target = await readlink(old);
+      if (path.isAbsolute(target)) continue;
+      const before = path.resolve(path.dirname(old), target);
+      const after = path.resolve(path.dirname(rawAbsolute(item.to)), target);
+      // Where the old target is after the move: with the item that carries it, otherwise where it was.
+      let expected = before;
+      for (const place of places) {
+        const from = rawAbsolute(place.from);
+        if (before === from || before.startsWith(`${from}${path.sep}`)) { expected = path.join(rawAbsolute(place.to), path.relative(from, before)); break; }
+      }
+      if (after !== expected) shifting.push(item.from);
+    } catch { /* A link that can't be read is moved as it is. */ }
+  }
+  return shifting.sort();
+}
+
 async function planWarnings(plan: PlanCore, keptFree: ReadonlySet<string> = new Set()): Promise<MigrationWarning[]> {
   const warnings: MigrationWarning[] = [];
   const files = plan.items.filter((item) => item.kind === "file");
@@ -947,6 +981,13 @@ async function planWarnings(plan: PlanCore, keptFree: ReadonlySet<string> = new 
   }
   if (plan.crossDevice) {
     warnings.push({ kind: "cross-device", message: "The notebooks are on different drives, so files are copied and then removed from the source. Their creation dates are not kept.", paths: [] });
+  }
+
+  // A relative link inside a moving folder is moved as written (its text is kept on purpose); it opens something else when its target
+  // does not move with it, so the review says which.
+  const shifted = await relativeLinksThatShift(plan);
+  if (shifted.length) {
+    warnings.push({ kind: "symlink-target", message: `${shifted.length} ${shifted.length === 1 ? "link" : "links"} inside the moving folders keep their written target, which will point somewhere else, or nowhere, after the move.`, paths: shifted });
   }
 
   // Links and chart data that a move changes are rewritten in the links finalize step (docs/features/move-link-refactor.md); the review lists the notes concerned.
@@ -1434,6 +1475,11 @@ async function moveItem(journal: Journal, index: number, item: JournalItem, stat
     if (item.kind === "file") await withMovedReview(item.from, item.to, imageTransform(item), async () => undefined);
   }
   if (item.kind === "file") await followSidecars(item);
+  if (item.kind === "file" && !item.placed) {
+    // What the destination holds now, once the file is there (a resume found it by identity or content): the final check's reference.
+    const stats = await lstatOrNull(located(item, item.to));
+    if (stats?.isFile()) item.placed = { dev: stats.dev, ino: stats.ino, size: stats.size, mtimeMs: stats.mtimeMs };
+  }
   return "finished";
 }
 
@@ -1774,6 +1820,31 @@ async function finalize(journal: Journal, states: ItemState[]) {
   await saveJournal(journal);
 }
 
+/** The saved side files (annotations, outline, transcript, ink...) of a moved file, read where they arrived: the ones that can't be read as their owner reads them. Caches make themselves again and are not asked. */
+async function unreadableSideFiles(item: JournalItem): Promise<string[]> {
+  const { notebook, pathParts } = splitFilePath(item.to);
+  const fileType = item.fileType ?? "";
+  const problems: string[] = [];
+  for (const kind of SIDECAR_KINDS) {
+    if (kind.cache || !kind.appliesTo(fileType)) continue;
+    const target = kind.filePath(notebook, pathParts);
+    if (!(await lstatOrNull(target))) continue;
+    if (kind.layout === "folder") {
+      if (!kind.inspectFolder) continue;
+      const inspected = await kind.inspectFolder(target, fileType).catch(() => null);
+      if (!inspected || inspected.unreadable.length) problems.push(`${item.to} (its ${kind.id} side file can't be read)`);
+      continue;
+    }
+    let readable = false;
+    try {
+      const value = JSON.parse(await readFile(target, "utf8"));
+      readable = !kind.inspect || kind.inspect(value) !== null;
+    } catch { /* Not readable. */ }
+    if (!readable) problems.push(`${item.to} (its ${kind.id} side file can't be read)`);
+  }
+  return problems;
+}
+
 async function resultOf(journal: Journal, states: ItemState[]): Promise<MigrationResult> {
   const moved: MigrationMove[] = [];
   const remaining: string[] = [];
@@ -1819,23 +1890,34 @@ async function resultOf(journal: Journal, states: ItemState[]): Promise<Migratio
         const stats = await lstatOrNull(located(item, item.to));
         if (!stats) missing.push(`${item.to} (not found)`);
         else if (stats.isDirectory() !== item.identity.directory) missing.push(`${item.to} (is not the ${item.identity.directory ? "folder" : "file"} that moved)`);
-        else if (stats.isFile() && (item.images || linked(item.to))) {
+        else if (stats.isFile() && (item.images || linked(item.to) || journal.citationRewrites?.some((planned) => planned.path === item.to))) {
           // A file rewritten by the migration: at the text its image, link or citation rewrite left, as the resume reads it.
           const text = await readFile(located(item, item.to), "utf8").catch(() => null);
           const rewrite = journal.citationRewrites?.find((planned) => planned.path === item.to);
           // A file planned for links only (a LaTeX source) is the file that moved at the text the plan read, or at the one it wrote.
           const accepted = [item.images?.after, linked(item.to)?.before, linked(item.to)?.after, rewrite?.after].filter(Boolean);
           if (text === null || !accepted.includes(hashText(text))) missing.push(`${item.to} (is not the note that moved)`);
+        } else if (stats.isFile() && item.placed) {
+          // The file recorded when it was published, not another of the same size put in its place since.
+          const placed = item.placed;
+          if (stats.size !== placed.size) missing.push(`${item.to} (its size is ${stats.size} bytes, not ${placed.size})`);
+          else if (stats.dev !== placed.dev || stats.ino !== placed.ino || stats.mtimeMs !== placed.mtimeMs) missing.push(`${item.to} (was replaced by another file after it moved)`);
         } else if (stats.isFile() && stats.size !== item.identity.size) missing.push(`${item.to} (its size is ${stats.size} bytes, not ${item.identity.size})`);
+        // Side files that followed the file are read where they arrived: an unreadable one is work left unfinished.
+        if (item.kind === "file" && stats?.isFile()) missing.push(...await unreadableSideFiles(item));
       } catch (error) {
         unverified = true;
         missing.push(`${item.to} (could not be checked: ${errorText(error)})`);
       }
     }
   }
-  // Records that did not follow (bookkeeping) are part of "clean" too: the final check says only what it verified.
+  // Records that did not follow (bookkeeping, a reference entry that did not copy) are part of "clean" too: the final check says only what it verified.
+  // Skipped link work (a chart or link left as written) and notebooks whose notes could not be read are not failures of the move, but not "clean" either.
+  const referenceEntriesFailed = Boolean(journal.referenceEntries?.error);
+  const needsAttention = Boolean(journal.linkSkipped?.length || journal.linkUnchecked?.length);
   const check: MigrationResult["check"] = journal.state !== "done" ? "incomplete" : unverified ? "unverified"
-    : remaining.length || leftovers.length || missing.length || journal.bookkeeping.length || moved.some((move) => move.incomplete) ? "incomplete" : "clean";
+    : remaining.length || leftovers.length || missing.length || journal.bookkeeping.length || referenceEntriesFailed || moved.some((move) => move.incomplete) ? "incomplete"
+      : needsAttention ? "attention" : "clean";
 
   return {
     id: journal.id,

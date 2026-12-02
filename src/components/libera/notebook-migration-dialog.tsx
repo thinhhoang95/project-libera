@@ -6,6 +6,7 @@ import { AlertTriangle, ArrowRight, CheckCircle2, ChevronRight, Folder, Loader2,
 import { FileSelectionActions } from "./file-selection-actions";
 import { numberFormat } from "@/lib/i18n/format";
 import { apiRequest } from "./api-client";
+import type { IntegrityReport } from "@/lib/storage/integrity";
 import type { InterruptedMigration, MigrationPlan, MigrationRequest, MigrationResult } from "@/lib/storage/migration";
 import type { LiberaFileNode, LiberaNotebookGroup, LiberaNotebookNode, LiberaTree, LiberaTreeNode } from "@/lib/types";
 import { useCollabShell } from "./collab/collab-provider";
@@ -451,7 +452,7 @@ function ReviewStep({ plan, unsaved, busy, error, onSaveAll, onAdd }: { plan: Mi
   </div>;
 }
 
-function ResultStep({ result, busy, onResume }: { result: MigrationResult; busy: boolean; onResume: (mode: "continue" | "stop") => void }) {
+export function ResultStep({ result, busy, onResume }: { result: MigrationResult; busy: boolean; onResume: (mode: "continue" | "stop") => void }) {
   const t = useTranslations("notebookMigrationDialog");
   const tCommon = useTranslations("common");
   const done = result.state === "done";
@@ -466,7 +467,7 @@ function ResultStep({ result, busy, onResume }: { result: MigrationResult; busy:
       <button className={secondary} type="button" disabled={busy} onClick={() => onResume("stop")}>{t("stopHere")}</button>
     </div>}
     {result.referenceEntries.copied > 0 && <p className="text-muted-foreground">{t("referencesCopied", { count: result.referenceEntries.copied, destination: result.destination })}</p>}
-    {result.referenceEntries.error && <p className="text-muted-foreground">{t("referencesFailed", { error: result.referenceEntries.error })}</p>}
+    {result.referenceEntries.error && <p role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">{t("referencesFailed", { error: result.referenceEntries.error })}</p>}
     {result.bookkeeping.length > 0 && <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
       <p className="font-medium">{t("recordsNotUpdated")}</p>
       <PathList paths={result.bookkeeping} />
@@ -475,11 +476,53 @@ function ResultStep({ result, busy, onResume }: { result: MigrationResult; busy:
       <p className="font-medium">{t("missingHeading")}</p>
       <PathList paths={result.missing ?? []} />
     </div>}
+    {(result.links?.skipped.length ?? 0) > 0 && <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
+      <p className="font-medium">{t("linksSkippedHeading")}</p>
+      <PathList paths={(result.links?.skipped ?? []).map((skip) => `${skip.path}: ${skip.written}`)} />
+    </div>}
+    {(result.links?.unchecked.length ?? 0) > 0 && <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
+      <p className="font-medium">{t("linksUncheckedHeading")}</p>
+      <PathList paths={result.links?.unchecked ?? []} />
+    </div>}
     {result.leftovers.length > 0 ? <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
       <p className="font-medium">{t("leftoversHeading")}</p>
       <PathList paths={result.leftovers} />
     </div> : result.check === "clean" ? <p className="text-muted-foreground">{t("checkedClean", { source: result.source })}</p>
-      : result.check === "unverified" ? <p className="text-muted-foreground">{t("checkedUnverified", { source: result.source })}</p> : null}
-    {done && result.check !== "unverified" && result.bookkeeping.length === 0 && <p className="text-muted-foreground">{t("checkedRecordsFollowed")}</p>}
+      : result.check === "attention" ? <p className="text-muted-foreground">{t("checkedAttention")}</p>
+        : result.check === "unverified" ? <p className="text-muted-foreground">{t("checkedUnverified", { source: result.source })}</p> : null}
+    {done && result.check !== "unverified" && result.bookkeeping.length === 0 && !result.referenceEntries.error && <p className="text-muted-foreground">{t("checkedRecordsFollowed")}</p>}
+    {result.moved.length > 0 && <details className="rounded-lg border border-border p-3">
+      <summary className="cursor-pointer font-medium">{t("expectedFilesHeading", { destination: result.destination, count: result.moved.length })}</summary>
+      <PathList paths={result.moved.map((move) => `${move.from} → ${move.to}`)} />
+    </details>}
+    {done && <NotebookCheck notebooks={[...new Set([result.source, result.destination])]} />}
+  </div>;
+}
+
+/** The notebook check (the Verify route) for the notebooks a migration touched, shown beside the transfer result. */
+function NotebookCheck({ notebooks }: { notebooks: string[] }) {
+  const t = useTranslations("notebookMigrationDialog");
+  const [running, setRunning] = useState(false);
+  const [results, setResults] = useState<{ notebook: string; lines: string[]; error?: string }[] | null>(null);
+  const run = async () => {
+    setRunning(true);
+    const found: { notebook: string; lines: string[]; error?: string }[] = [];
+    for (const notebook of notebooks) {
+      try {
+        const report = await apiRequest<IntegrityReport>(`/api/notebooks/verify?notebook=${encodeURIComponent(notebook)}`);
+        found.push({ notebook, lines: report.findings.filter((finding) => finding.severity !== "info").map((finding) => `${finding.path}: ${finding.message}`) });
+      } catch (error) {
+        found.push({ notebook, lines: [], error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    setResults(found);
+    setRunning(false);
+  };
+  return <div className="space-y-2">
+    <button className={secondary} type="button" disabled={running} onClick={() => void run()}>{running ? t("checkingNotebooks") : t("checkNotebooks")}</button>
+    {results?.map((entry) => <div key={entry.notebook} className="rounded-lg border border-border p-3">
+      <p className="font-medium">{entry.error ? t("checkNotebooksFailed", { notebook: entry.notebook, error: entry.error }) : entry.lines.length ? t("checkNotebookFindings", { notebook: entry.notebook, count: entry.lines.length }) : t("checkNotebookClean", { notebook: entry.notebook })}</p>
+      <PathList paths={entry.lines} />
+    </div>)}
   </div>;
 }
