@@ -5470,6 +5470,15 @@
     "checkAgain": "Kiểm tra lại",
     "checkedClean": "Đã kiểm tra: mọi mục đã chuyển đều có ở đích, không còn mục nào được chọn trong {source} và không có gì bị bỏ lại ở vị trí cũ.",
     "checkedUnverified": "Không thể kiểm tra {source} xem còn sót lại gì không.",
+    "checkedAttention": "Các tệp đã được chuyển và không có gì mà lần kiểm tra đã xem là sai, nhưng một số việc đã bị bỏ qua hoặc không thể kiểm tra (liệt kê bên dưới). Hãy kiểm tra các sổ tay để xem mục nào cần chú ý.",
+    "linksSkippedHeading": "Liên kết hoặc dữ liệu biểu đồ được giữ nguyên như đã viết, nay mở ra thứ khác hoặc không mở ra gì:",
+    "linksUncheckedHeading": "Các sổ tay có ghi chú không đọc được hết, nên một số liên kết ở đó có thể chưa được cập nhật:",
+    "expectedFilesHeading": "Các tệp lẽ ra đã nằm trong {destination} ({count})",
+    "checkNotebooks": "Kiểm tra các sổ tay",
+    "checkingNotebooks": "Đang kiểm tra…",
+    "checkNotebooksFailed": "Không thể kiểm tra {notebook}: {error}",
+    "checkNotebookClean": "{notebook}: không phát hiện vấn đề nào.",
+    "checkNotebookFindings": "{notebook}: {count, plural, one {# phát hiện} other {# phát hiện}}",
     "checkedRecordsFollowed": "Không có bản ghi nào cập nhật thất bại: dấu sao, thẻ, nhận xét và tài liệu tham khảo đã đi theo các tệp.",
     "checking": "Đang kiểm tra…",
     "chooseNotebook": "Chọn một sổ tay…",
@@ -5543,7 +5552,8 @@
       "latex-includes-moving": "{count, plural, one {# tệp LaTeX vẫn ở lại đang dùng} other {# tệp LaTeX vẫn ở lại đang dùng}} các tệp bạn đang di chuyển.",
       "latex-shadowed": "{count, plural, one {# tham chiếu trong tệp LaTeX được di chuyển sẽ} other {# tham chiếu trong các tệp LaTeX được di chuyển sẽ}} dùng một tệp khác, hoặc không có tệp nào, sau khi di chuyển.",
       "latex-citations": "{count, plural, one {# tệp LaTeX được di chuyển trích dẫn} other {# tệp LaTeX được di chuyển trích dẫn}} các tài liệu tham khảo mà sổ tay đích không có. Tài liệu tham khảo không được sao chép cùng tệp LaTeX.",
-      "latex-incomplete": "{source} có nhiều nguồn LaTeX hơn hoặc lớn hơn mức kiểm tra đọc được, nên có thể thiếu một số phụ thuộc LaTeX trong lần rà soát này."
+      "latex-incomplete": "{source} có nhiều nguồn LaTeX hơn hoặc lớn hơn mức kiểm tra đọc được, nên có thể thiếu một số phụ thuộc LaTeX trong lần rà soát này.",
+      "symlink-target": "{count, plural, one {# liên kết} other {# liên kết}} trong các thư mục được chuyển giữ nguyên đích như đã viết, sau khi chuyển sẽ trỏ tới nơi khác hoặc không trỏ tới đâu cả."
     }
   },
   "notebookPanel": {
