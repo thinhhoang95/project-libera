@@ -43,6 +43,12 @@ class PathSet {
   private readonly alias = new Set<string>();
   add(libraryPath: string) { this.exact.add(libraryPath); this.alias.add(folded(libraryPath)); }
   has(libraryPath: string, exact: boolean) { return exact ? this.exact.has(libraryPath) : this.alias.has(folded(libraryPath)); }
+  /** Any path under `notebook/`, asked by spelling like `has`. */
+  hasUnder(notebook: string, exact: boolean) {
+    const prefix = exact ? `${notebook}/` : `${folded(notebook)}/`;
+    for (const item of exact ? this.exact : this.alias) if (item.startsWith(prefix)) return true;
+    return false;
+  }
 }
 const pathSet = (paths: Iterable<string>) => { const set = new PathSet(); for (const item of paths) set.add(item); return set; };
 
@@ -99,7 +105,8 @@ export async function destinationRecords() {
       text ??= readFile(file, "utf8").then(normalizedText, () => null);
       const raw = await text;
       if (raw === null) return true;
-      return raw.includes(normalizedText(relative)) || (relative.startsWith(`${notebook}/`) && raw.includes(normalizedText(relative.slice(notebook.length + 1))));
+      const inside = relative.startsWith(`${notebook}/`) ? relative.slice(notebook.length + 1) : "";
+      return raw.includes(normalizedText(relative)) || (inside !== "" && raw.includes(normalizedText(inside)));
     } });
   };
   for (const library of await libraryNotebookNames()) {
@@ -143,6 +150,33 @@ export async function destinationRecords() {
     blocker: reviewKeys.damaged !== undefined
       ? await reviewIndexBlocker()
       : unreadable.length ? `${unreadable[0]} can't be read, so it can't be told which names are free. Check the notebook, then try again.` : null,
+    /**
+     * The names of the records still kept for any file of a notebook of this name (a notebook rename or creation at a name
+     * whose folder is not there): stars, tags, review comments, pending agent changes, undo history, reference attachments, a
+     * .bib tether, set-aside side files. `own`: the notebook is the one being renamed under another spelling of the name.
+     */
+    async atNotebook(notebook: string, own = false): Promise<string[]> {
+      const exact = own;
+      const kept = new Set<string>();
+      if (reviewKeys.damaged !== undefined) kept.add("review comments");
+      else {
+        const keys = [...new Set([...reviewKeys.keys])].filter((key) => key.startsWith(`${notebook}/`) || (!exact && folded(key).startsWith(`${folded(notebook)}/`)));
+        for (const key of keys) {
+          const documents = await inspectReviewDocuments<ReviewDocument>(root, key);
+          if (!documents || !documents.every(isEmptyReview)) { kept.add("review comments"); break; }
+        }
+        if (waiting.hasUnder(notebook, exact)) kept.add("review comments");
+      }
+      if (pending.hasUnder(notebook, exact)) kept.add("pending agent changes");
+      if (undo.hasUnder(notebook, exact)) kept.add("undo history");
+      if (starred.hasUnder(notebook, exact)) kept.add("star");
+      if (tagged.hasUnder(notebook, exact)) kept.add("tags");
+      if (attached.hasUnder(notebook, exact)) kept.add("reference attachment");
+      if (tethered.hasUnder(notebook, exact)) kept.add(".bib tether");
+      if (!own && [...(await setAsideFor(notebook).catch(() => new Map<string, PathSet>()))].some(([, paths]) => paths.hasUnder(notebook, false))) kept.add("set-aside side file");
+      for (const store of damagedStores) if (await store.mentions(`${notebook}/`)) kept.add(`${store.label} may hold records here`);
+      return [...kept];
+    },
     /** The names of the records still at `parts` of `notebook`; empty when the path is free of them. */
     async at(notebook: string, parts: string[], fileType: string | null, options: DestinationOptions = {}): Promise<string[]> {
       const relative = relativeFilePath(notebook, parts);
