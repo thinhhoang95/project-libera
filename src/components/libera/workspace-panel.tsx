@@ -34,7 +34,7 @@ import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { expandMarkdownMacros } from "@/lib/markdown-macros";
 import { MarkdownWorkerPreview } from "./markdown-worker-preview";
 import { ReviewPaneContext } from "./review-viewport";
-import { useNotebookCodeBlockRenderer } from "./slide-live-blocks";
+import { useNotebookCodeBlockRenderer, useNotebookHtmlEmbedRenderer } from "./slide-live-blocks";
 import { ExistingImageDialog } from "@/components/libera/existing-image-dialog";
 import { GalleryPhotoPicker, galleryPhotoFile } from "@/components/libera/gallery-photo-picker";
 import { apiRequest, encodeFilePath } from "@/components/libera/api-client";
@@ -54,6 +54,7 @@ import { isGalleryTab } from "@/components/libera/gallery-tabs";
 import { NoteMathMarkersProvider } from "@/components/libera/note-math-context";
 import { MarkdownEditor } from "@/components/libera/markdown-editor";
 import { MarkdownSourceEditor } from "@/components/libera/markdown-source/markdown-source-editor";
+import { followEmbedHeights } from "@/lib/embed-scroll-follow";
 import { readSourceScrollAnchor, restoreSourceScrollAnchor } from "@/lib/markdown-source-scroll";
 import type { RegisterEditorDraft } from "./use-tiptap-draft";
 import { TiptapMarkdownEditor } from "@/components/libera/tiptap-markdown-editor";
@@ -743,6 +744,8 @@ function WorkspacePanelContent({
   const pendingStaleEditorScrollStateRef = useRef<PendingMarkdownScrollState | null>(null);
   const markdownRestoreViewStateRef = useRef<MarkdownTabViewState | undefined>(undefined);
   const pendingPreviewRestoreRef = useRef<MarkdownTabViewState | null>(null);
+  // Follows embedded pages' late height changes after the preview's restore, until the reader scrolls.
+  const previewEmbedFollowRef = useRef<(() => void) | null>(null);
   const sourceRestoredRef = useRef(false);
   const pendingMarkdownViewportRef = useRef<MarkdownTabViewState>({});
   const activeFileType = activeTab?.file.fileType;
@@ -771,11 +774,12 @@ function WorkspacePanelContent({
     latexVisual: latexVisualFontFamily,
     rendered: renderedMarkdownFontFamily,
   } = useMemo(() => editorThemeFontStacks(editorThemes), [editorThemes]);
-  // ```chart and ```html live blocks render in the note's preview, as in slides.
+  // ```chart and ```mermaid blocks, and embedded HTML pages, render in the note's preview, as in slides.
   const renderMarkdownCodeBlock = useNotebookCodeBlockRenderer(
     activeTab?.file.fileType === "markdown" ? activeTab.file.path : undefined,
     renderedMarkdownFontFamily,
   );
+  const renderMarkdownHtmlEmbed = useNotebookHtmlEmbedRenderer(activeTab?.file.fileType === "markdown" ? activeTab.file.path : undefined);
   const markdownLineHeightPx =
     markdownPreferences.baseFontSize *
     markdownPreferences.baseLineHeight *
@@ -1501,7 +1505,13 @@ function WorkspacePanelContent({
     preview.scrollLeft = restore.previewScrollLeft ?? 0;
     preview.scrollTop = restore.previewScrollTop ?? 0;
     pendingPreviewRestoreRef.current = null;
+    // Embedded pages above the restored position settle their height late (and
+    // the preview turns native scroll anchoring off), so follow them.
+    previewEmbedFollowRef.current?.();
+    previewEmbedFollowRef.current = followEmbedHeights(preview, { beforeScroll: markProgrammaticPreviewScroll });
   }, [renderedPreview, previewContentStale, previewFullscreen, activeMarkdownIsSlides, markdownEditorMode, markProgrammaticPreviewScroll]);
+
+  useEffect(() => () => previewEmbedFollowRef.current?.(), []);
 
   useEffect(() => {
     if (!previewFullscreen || !focused) {
@@ -2123,6 +2133,7 @@ function WorkspacePanelContent({
                     fontFamily={renderedMarkdownFontFamily}
                     onOpenFileLink={handleOpenMarkdownFileLink}
                     renderCodeBlock={renderMarkdownCodeBlock}
+                    renderHtmlEmbed={renderMarkdownHtmlEmbed}
                     textScale={markdownZoomScale}
                   />
                 </div>
@@ -2261,6 +2272,7 @@ function WorkspacePanelContent({
                         fontFamily={renderedMarkdownFontFamily}
                         onOpenFileLink={handleOpenMarkdownFileLink}
                         renderCodeBlock={renderMarkdownCodeBlock}
+                        renderHtmlEmbed={renderMarkdownHtmlEmbed}
                         textScale={markdownZoomScale}
                       />
                     </div>

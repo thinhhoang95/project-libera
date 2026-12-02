@@ -29,6 +29,7 @@
 
 import type { Element, ElementContent, Nodes, Parents, Properties, Root, RootContent } from "hast";
 import { fromHtmlIsomorphic } from "hast-util-from-html-isomorphic";
+import { isHtmlEmbedSource } from "@/lib/html-embeds";
 import { find, html as htmlSchema, svg as svgSchema } from "property-information";
 
 export type ContentTrust = "local" | "shared";
@@ -184,6 +185,8 @@ export function safeImageUrl(url: string, trust: ContentTrust): string | null {
   if (trust === "local") return SAFE_DATA_IMAGE.test(url) ? url : safeLinkUrl(url);
   if (/^https:\/\//i.test(value)) return url;
   if (SHARED_IMAGE_PATH.test(value)) return url;
+  // A library page named by its raw address is an HTML embed's source (the frame gates it by trust); no other raw file is an image here.
+  if (value.startsWith("/api/files/raw/") && isHtmlEmbedSource(value)) return url;
   // A relative path resolves to the notebook's asset route; scheme-relative
   // (//host), absolute and backslash paths do not.
   if (value === "" || hasScheme(value) || value.startsWith("/") || value.startsWith("\\")) return null;

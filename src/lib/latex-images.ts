@@ -2,6 +2,7 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import sharp from "sharp";
 import type { Root, RootContent } from "mdast";
+import { htmlEmbedFileName, isHtmlEmbedSource } from "./html-embeds";
 
 export type LatexImage = { fileName: string; body: Buffer };
 type ImageLoader = (documentPath: string, source: string) => Promise<{ body: Buffer }>;
@@ -45,7 +46,8 @@ export async function prepareLatexImages(markdown: string, documentPath: string,
   let totalBytes = 0;
   for (const occurrence of occurrences) {
     signal.throwIfAborted();
-    if (names.has(occurrence.source)) continue;
+    // An embedded HTML page (lib/html-embeds.ts) cannot be a figure: it becomes a note below.
+    if (names.has(occurrence.source) || isHtmlEmbedSource(occurrence.source)) continue;
     if (images.length >= 100) throw new Error("Export supports up to 100 unique images at a time.");
     try {
       const asset = await loader(documentPath, occurrence.source);
@@ -65,7 +67,10 @@ export async function prepareLatexImages(markdown: string, documentPath: string,
   }
   for (const occurrence of occurrences.sort((a, b) => b.start - a.start)) {
     const alt = occurrence.alt.replace(/[\\[\]]/g, "\\$&").replace(/[\r\n]/g, " ");
-    markdown = markdown.slice(0, occurrence.start) + `![${alt}](${names.get(occurrence.source)})` + markdown.slice(occurrence.end);
+    const replacement = isHtmlEmbedSource(occurrence.source)
+      ? `*(Interactive page left out: ${(occurrence.alt || htmlEmbedFileName(occurrence.source)).replace(/[\\*_[\]`<>]/g, "\\$&").replace(/[\r\n]/g, " ")})*`
+      : `![${alt}](${names.get(occurrence.source)})`;
+    markdown = markdown.slice(0, occurrence.start) + replacement + markdown.slice(occurrence.end);
   }
   return { markdown, images };
 }

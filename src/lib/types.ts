@@ -244,6 +244,8 @@ export type LiberaTree = {
   /** Some folder could not be read in full (it raced away, was unreadable or lay beyond a linked folder's cap): the rest is shown, and upkeep that needs the whole picture waits. */
   incomplete?: boolean;
   lastNotebookName?: string;
+  /** Set when this load applied the rebind of a shared notebook to a folder renamed outside Libera: the notes rewritten for the old name. */
+  links?: LiberaLinkRewrites;
   root: string;
   notebookPanelExpandedPaths: string[] | null;
   notebookGroups: LiberaNotebookGroup[];

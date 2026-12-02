@@ -27,6 +27,10 @@ export async function apiRequest<T>(url: string, init?: RequestInit): Promise<T>
     const single = sharedDone && sharedDone.committed.length === 1 && sharedDone.committed[0].to !== null ? sharedDone.committed[0] : null;
     throw Object.assign(new Error(payload.error ?? "Request failed."), {
       status: response.status,
+      // A refusal the interface words itself (the route's `code`), e.g. a copy of a note with HTML pages into a shared notebook.
+      ...(typeof (payload as { code?: unknown }).code === "string" ? { clientCode: (payload as { code: string }).code } : {}),
+      // The placeholders of that refusal's message (the route's `params`), e.g. a file limit.
+      ...((payload as { params?: unknown }).params && typeof (payload as { params?: unknown }).params === "object" ? { clientParams: (payload as { params: Record<string, string | number> }).params } : {}),
       ...(committed.moved && Array.isArray(committed.unfinished) ? { committed: { moved: committed.moved, unfinished: committed.unfinished, ...(committed.links ? { links: committed.links } : {}) } } : {}),
       // A single shared file's move is a committed move like a local one: the tab follows it and the notice lists what stayed.
       ...(single && sharedDone ? { committed: { moved: { from: single.from, to: single.to as string }, unfinished: sharedDone.unfinished.map((message): LiberaMoveStep => ({ step: "records", status: "failed", message })), ...(sharedLinks ? { links: sharedLinks } : {}) } } : {}),

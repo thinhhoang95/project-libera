@@ -4230,7 +4230,6 @@
             "deep-list": "Les listes imbriquées plus profondément que LaTeX ne le permet ont été fusionnées avec la liste qui les entoure.",
             "box-color": "Un encadré coloré a été écrit comme une citation simple : sa couleur a été abandonnée. Chargez tcolorbox dans le préambule pour la conserver.",
             "diagram": "{count, plural, one {# diagramme ({detail}) collé comme code : LaTeX ne sait pas le dessiner.} other {# diagrammes ({detail}) collés comme code : LaTeX ne sait pas les dessiner.}}",
-            "html-live": "Un bloc HTML interactif a été collé comme code : LaTeX ne peut pas l’exécuter.",
             "unsafe-math": "{count, plural, one {# formule pouvait sortir du mode mathématique ou lire des fichiers ; elle a été collée comme texte.} other {# formules pouvaient sortir du mode mathématique ou lire des fichiers ; elles ont été collées comme texte.}}",
             "inline-display": "Une formule en mode display au milieu d’un texte a été écrite en ligne.",
             "html": "Du code HTML n’avait pas d’équivalent LaTeX : ses balises ont été supprimées et son texte conservé.",
@@ -4251,7 +4250,8 @@
             "script": "Une partie du texte est dans une écriture que pdfLaTeX ne sait peut-être pas composer : compilez avec XeLaTeX ou LuaLaTeX en cas d’erreur.",
             "cyclic-footnote": "Une note de bas de page qui se référence elle-même a été laissée telle quelle.",
             "nested-footnote": "Une note de bas de page dans une autre note de bas de page a été écrite entre parenthèses.",
-            "cite-keys": "{count, plural, one {# clé citée n’est pas dans la bibliographie.} other {# clés citées ne sont pas dans la bibliographie.}}"
+            "cite-keys": "{count, plural, one {# clé citée n’est pas dans la bibliographie.} other {# clés citées ne sont pas dans la bibliographie.}}",
+            "html-embed": "Une page HTML intégrée a été laissée de côté : LaTeX ne peut pas l’exécuter."
           }
         }
       }
@@ -4467,6 +4467,15 @@
         "globalSearchMissing": "La recherche globale n'a pas encore d'entrée pour {count, plural, one {# fichier} other {# fichiers}} ; elle se mettra à jour à sa prochaine exécution.",
         "globalSearchStale": "La recherche globale liste encore {count, plural, one {# fichier} other {# fichiers}} qui ne font plus partie du carnet ; elle se mettra à jour à sa prochaine exécution.",
         "globalSearchSkipped": "La recherche globale n’a pas été comparée au carnet : son index n’a pas pu être lu sans l’ouvrir en écriture.",
+        "htmlEmbedCaseMismatch": "Affiche {target}, mais le fichier s’écrit {actual} sur le disque. Un disque qui ignore la casse l’ouvre quand même ici ; un autre ordinateur, ou une copie par synchronisation, peut ne pas y parvenir.",
+        "htmlEmbedConflictCopy": "Une copie d’un fichier ou d’un dossier d’une page intégrée, créée par un conflit de synchronisation (copie numérotée ou portant le nom d’un appareil d’un fichier qui existe aussi).",
+        "htmlEmbedConflictCopyFix": "Comparez-la à l’original et supprimez celle dont vous n’avez pas besoin. La note affiche l’original.",
+        "htmlEmbedMovedPage": "Affiche {target}, qui est introuvable, mais une page qui lui ressemble se trouve à {actual}.",
+        "htmlEmbedNoPage": "Une note affiche une page HTML de ce dossier, mais le dossier ne contient aucune page HTML.",
+        "htmlEmbedNoPageFix": "Remettez la page dans le dossier, ou insérez de nouveau la page.",
+        "htmlEmbedRepointFix": "Faites pointer la page de la note vers {actual}.",
+        "htmlEmbedUnused": "Une page HTML intégrée, avec ses fichiers, qu’aucune note n’affiche (une note ouverte, non enregistrée, peut encore l’utiliser).",
+        "htmlEmbedUnusedFix": "Elle peut être supprimée lorsqu’aucune note n’en a plus besoin.",
         "imageAddressUnreadable": "L’adresse de l’image \"{source}\" ne peut pas être lue.",
         "imageLeftBehind": "Une image qu’aucune note n’affiche, alors qu’une note affiche une image manquante de ce nom : probablement celle-ci, restée en place quand la note a été déplacée.",
         "imageLeftBehindFix": "Faites pointer l’image de la note vers ce fichier, ou insérez-la à nouveau.",
@@ -4605,7 +4614,7 @@
           "records": "Favoris, étiquettes, relectures et historique d’annulation",
           "references": "Pièces jointes des références et lien .bib",
           "sidecars": "Annotations, encre, transcriptions et autres fichiers annexes",
-          "migrations": "Migrations",
+          "migrations": "Migrations",
           "sharing": "Fichiers du carnet partagé"
         },
         "orphanSideFileMoved": "Fichier annexe ({kind}) enregistré pour {path}, qui ne fait pas partie du carnet, appartient à {moved} : le même fichier, déplacé hors de l’application. Il y est replacé la prochaine fois que le carnet est ouvert.",
@@ -7371,12 +7380,7 @@
   "slideLiveBlocks": {
     "chartDefault": "Graphique",
     "couldNotReadFile": "Impossible de lire {file} ({status}).",
-    "gate": "Ce {context, select, note {bloc} other {diapositive}} contient du HTML interactif provenant d’un carnet partagé.",
-    "interactiveContent": "Contenu interactif",
-    "interactiveSlideContent": "Contenu interactif de la diapositive",
-    "runIt": "Exécuter (sans accès au réseau)",
-    "saveDeckToRead": "Enregistrez le diaporama pour lire les données du graphique depuis un fichier.",
-    "scriptError": "Erreur de script : {message}"
+    "saveDeckToRead": "Enregistrez le diaporama pour lire les données du graphique depuis un fichier."
   },
   "spending": {
     "spendingFormat": {
@@ -7667,7 +7671,7 @@
     "menuChart": "Graphique",
     "menuDiagram": "Diagramme",
     "menuMacroBlock": "Bloc de macros",
-    "menuInteractiveHtml": "HTML interactif",
+    "menuInteractiveHtml": "Page HTML…",
     "fontSizeValue": "{size} px",
     "headingLevel": "Titre {level}",
     "textStyle": "Style de texte",
@@ -7692,7 +7696,7 @@
     "insertChart": "Insérer un graphique",
     "insertDiagram": "Insérer un diagramme",
     "insertMacroBlock": "Insérer un bloc de macros",
-    "insertInteractiveHtml": "Insérer du HTML interactif",
+    "insertInteractiveHtml": "Intégrer une page HTML avec ses scripts et styles (ou en déposer une dans la note)",
     "quote": "Citation",
     "boxColor": "Couleur du cadre",
     "defaultGreyBoxLower": "Cadre gris par défaut",
@@ -7728,7 +7732,15 @@
     "latexEquation": "Formule LaTeX",
     "displayEquationOnOwnLine": "Formule en bloc sur sa propre ligne",
     "equationPreview": "Aperçu de la formule",
-    "applyLink": "Appliquer le lien"
+    "applyLink": "Appliquer le lien",
+    "saveNoteToEmbedHtml": "Enregistrez la note avant d’y intégrer une page HTML.",
+    "couldNotEmbedHtml": "Impossible d’intégrer la page HTML.",
+    "couldNotReadDroppedFolder": "Impossible de lire le dossier déposé.",
+    "droppedFolderTooLarge": "Ce dossier contient plus de {limit} fichiers, donc rien n’a été intégré. Déposez un dossier plus petit, ou la page avec seulement les fichiers qu’elle utilise.",
+    "chooseHtmlFile": "Choisissez une page .html à intégrer, avec les scripts, styles ou données qu’elle utilise.",
+    "couldNotPlaceEmbed": "La page a été ajoutée aux fichiers de la note mais n’a pas pu être placée dans la note. Déposez-la à nouveau à l’endroit voulu.",
+    "couldNotOpenHtmlSource": "Impossible d’ouvrir le fichier de la page intégrée.",
+    "chooseHtmlPage": "Choisir une page HTML et ses fichiers"
   },
   "tiptapPythonFigureView": {
     "codeButton": "Code",
@@ -7759,6 +7771,7 @@
     "citationKeysLatexError": "Ces clés de citation ne peuvent pas être insérées dans LaTeX. Renommez d’abord les clés qui contiennent des espaces, des virgules, des accolades, des barres obliques inverses ou des signes pour cent.",
     "clearRecentError": "Impossible de vider les dossiers récents.",
     "copyFileError": "Impossible de copier le fichier.",
+    "copyHtmlToSharedError": "Cette note intègre des pages HTML, et un carnet partagé ne peut pas encore en contenir ; elle n'a donc pas été copiée. Copiez-la dans un carnet non partagé, ou retirez d'abord les pages intégrées.",
     "copyFileNameRequired": "Le nom de la copie du fichier est obligatoire.",
     "createFolderError": "Impossible de créer le dossier.",
     "createNoteError": "Impossible de créer la note.",
@@ -8483,5 +8496,25 @@
     "removeStep": "Retirer l’étape {number}",
     "addStep": "Ajouter comme étape",
     "addStepTitle": "Ajouter la recherche et le remplacement actuels comme étape suivante d’une recette"
+  },
+  "htmlEmbed": {
+    "editSourceTitle": "Modifier {file}",
+    "errorCaseClash": "« {first} » et « {second} » ne diffèrent que par la casse, donc l’un écraserait l’autre sur certains systèmes. Renommez-en un et réessayez.",
+    "errorInvalidAddress": "L’adresse de la page intégrée n’est pas valide.",
+    "errorNoPage": "Choisissez une page HTML (.html) à intégrer.",
+    "errorPageMissing": "La page intégrée est introuvable.",
+    "errorShared": "Les pages HTML ne peuvent pas encore être intégrées dans un carnet partagé.",
+    "errorTooLarge": "Une page HTML intégrée peut contenir jusqu’à {mb} Mo.",
+    "errorTooManyFiles": "Une page HTML intégrée peut contenir jusqu’à {limit} fichiers.",
+    "errorUntitled": "Enregistrez la note avant d’intégrer une page HTML.",
+    "frameTitle": "Page intégrée : {title}",
+    "gate": "Cette {context, select, note {note} other {diapositive}} intègre la page HTML « {title} » d’un carnet partagé.",
+    "loadError": "Impossible d’afficher « {title} » : {message}",
+    "notReady": "La page « {title} » n’était pas prête à temps et n’est pas affichée.",
+    "page": "Page HTML",
+    "reloadTitle": "Recharger la page",
+    "runIt": "Exécuter (sans accès au réseau)",
+    "saveToShow": "Enregistrez la note pour afficher sa page HTML intégrée.",
+    "scriptError": "Erreur de script : {message}"
   }
 }

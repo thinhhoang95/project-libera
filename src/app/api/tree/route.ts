@@ -4,7 +4,7 @@ import { getNotebookNode, getTree, toStorageError } from "@/lib/storage";
 import { attachSharedFileIds } from "@/lib/collab/tree-file-ids";
 import { listSharedEntries } from "@/lib/collab/shared-writes";
 import { sharedNotebookMarker } from "@/lib/collab/shared-notebook";
-import { applyPendingRootTransitions } from "@/lib/storage/root-transitions";
+import { applyPendingRootTransitions, type RootRebindOutcome } from "@/lib/storage/root-transitions";
 import { drainSharedRecordTransitionsIfPending } from "@/lib/storage/shared-record-follow";
 
 export const runtime = "nodejs";
@@ -15,6 +15,16 @@ const isShared = (notebook: string) => Boolean(sharedNotebookMarker(notebook)?.p
 const followRecordsInBackground = (names: string[]) => {
   for (const name of names) if (isShared(name)) void drainSharedRecordTransitionsIfPending(name).catch(() => undefined);
 };
+
+/** What a rebind's address rewrites did, in the shape a notebook rename's response has (`links`, `unfinished`), so the client updates open drafts and undo baselines the same way. */
+function rebindFields(outcome: RootRebindOutcome | undefined) {
+  if (!outcome) return {};
+  const { links, unfinished } = outcome;
+  return {
+    ...(links.rewritten.length || links.skipped.length || links.unchecked.length ? { links } : {}),
+    ...(unfinished.length ? { unfinished: [{ step: "links" as const, status: "failed" as const, message: unfinished.join("; ") }] } : {}),
+  };
+}
 
 export async function GET(request: NextRequest) {
   const authError = requireAuth(request);
@@ -29,21 +39,21 @@ export async function GET(request: NextRequest) {
     const notebookName = request.nextUrl.searchParams.get("notebook");
     if (notebookName) {
       // A rebind of a shared notebook's renamed folder is applied here too, as the unscoped tree does.
-      await applyPendingRootTransitions().catch(() => undefined);
+      const rebound = await applyPendingRootTransitions().catch(() => undefined);
       const notebook = await getNotebookNode(notebookName, { includeArchive });
       if (notebook) await attachSharedFileIds([notebook], listSharedEntries, isShared);
       followRecordsInBackground([notebookName]);
-      return NextResponse.json({ notebook });
+      return NextResponse.json({ notebook, ...rebindFields(rebound) });
     }
     // A shared notebook the host rebound to a renamed folder: its records follow before the tree is read.
-    await applyPendingRootTransitions().catch(() => undefined);
+    const rebound = await applyPendingRootTransitions().catch(() => undefined);
     const tree = await getTree({
       includeArchive,
       maintenance: request.nextUrl.searchParams.get("maintenance") === "throttled" ? "throttled" : "always",
     });
     await attachSharedFileIds(tree.notebooks, listSharedEntries, isShared);
     followRecordsInBackground(tree.notebooks.map((notebook) => notebook.name));
-    return NextResponse.json(tree);
+    return NextResponse.json({ ...tree, ...rebindFields(rebound) });
   } catch (error) {
     const storageError = toStorageError(error);
     return NextResponse.json({ error: storageError.message }, { status: storageError.status });

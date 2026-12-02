@@ -14,6 +14,9 @@ import { getFileType } from "@/lib/storage/file-types";
 import { pathExists } from "@/lib/storage/fs-utils";
 import { filePathFromParts, splitFilePath } from "@/lib/storage/paths";
 import { legacyPythonSidecarPath, pythonSidecarPath } from "@/lib/python/sidecar";
+import { htmlEmbedBundleFolder, isHtmlEmbedSource } from "@/lib/html-embeds";
+import { markdownImageSources } from "@/lib/markdown-image-sources";
+import { embeddedPagePath } from "@/lib/storage/html-embeds";
 import { readFreshPdfTextCache, readPdfTextCache } from "@/lib/storage/pdf-text-cache";
 import { readTranscript } from "@/lib/storage/transcripts";
 import { formatClock, speakerName, transcriptLine } from "@/lib/transcription/format";
@@ -527,7 +530,7 @@ const globTool: AgentTool = {
 Usage:
 - Patterns: "**/*.md" (all Markdown files), "projects/**/meeting-*.md", "*.{tex,bib}", "**/*budget*". A pattern without "/" matches file names in any folder, so "*.pdf" finds every PDF.
 - path is the folder to search: a notebook name ("Research"), a folder ("Research/projects"), or "/" for every notebook in the library. Without path, the current notebook is searched.
-- Hidden folders and the _archive folder are skipped unless path points inside them. Of a notebook's _assets folder (images of notes), only notes' Python sidecars (.py) are listed.
+- Hidden folders and the _archive folder are skipped unless path points inside them. Of a notebook's _assets folder (images of notes), only notes' Python sidecars (.py) and the files of embedded HTML pages (folders ending in @html) are listed.
 - At most ${GLOB_LIMIT} paths are returned; narrow the pattern or path when there are more.
 - Use Glob to discover what exists before reading. To search file contents, use Grep.`,
   parameters: {
@@ -1026,7 +1029,7 @@ function assertSharingUnchanged(context: ToolContext, resolved: ResolvedPath) {
   throw new ToolError(`The sharing of the notebook "${resolved.notebook}" changed while this run was going, so the agent will not write to ${resolved.path}: the rules for changes there are different now. Nothing was written. Ask the user to start a new request.`);
 }
 
-export function assertWritable(context: ToolContext, resolved: ResolvedPath, { creating }: { creating: boolean }) {
+export function assertWritable(context: ToolContext, resolved: ResolvedPath, { creating, embedBundles }: { creating: boolean; embedBundles?: Set<string> }) {
   if (context.permission === "read-only") throw new ToolError("You are in Read Only mode and cannot change files. Describe the change to the user instead.");
   assertSharingUnchanged(context, resolved);
   const fileType = getFileType(resolved.path);
@@ -1040,7 +1043,8 @@ export function assertWritable(context: ToolContext, resolved: ResolvedPath, { c
   }
   // A note's Python sidecar belongs to the note: whoever may change the note may write it.
   // (Not for a new file in a shared notebook: that is a manifest change for everyone, which "Suggest in opened files" does not cover.)
-  const sidecarOfOpenNote = !(creating && isSharedNotebookPath(resolved.path)) && [...context.openFiles].some((open) => getFileType(open) === "markdown" && pythonSidecarPath(open) === resolved.path);
+  // So do the files of an HTML page bundle (a `…@html` folder, lib/html-embeds.ts) the open note embeds: `embedBundles`, from openNoteEmbedBundles.
+  const sidecarOfOpenNote = !(creating && isSharedNotebookPath(resolved.path)) && ([...context.openFiles].some((open) => getFileType(open) === "markdown" && pythonSidecarPath(open) === resolved.path) || isInEmbedBundle(embedBundles, resolved.path));
   if (context.permission === "open-files" && !sidecarOfOpenNote) {
     if (creating) throw new ToolError("You can only modify files that are open in the editor, so you cannot create new files. Tell the user what file you would create, or ask them to switch the permission to \"Modify all files in Notebook/Folder\".");
     if (!context.openFiles.has(resolved.path)) {
@@ -1051,6 +1055,51 @@ export function assertWritable(context: ToolContext, resolved: ResolvedPath, { c
   if (context.permission === "notebook" && resolved.notebook !== context.notebook) {
     throw new ToolError(`You can only modify files in the notebook "${context.notebook}". ${resolved.path} is outside it.`);
   }
+}
+
+function isInEmbedBundle(bundles: Set<string> | undefined, filePath: string) {
+  if (!bundles) return false;
+  for (const bundle of bundles) if (filePath.startsWith(`${bundle}/`)) return true;
+  return false;
+}
+
+/**
+ * The bundle folders (`Notebook/_assets/<note>/<name>@html`, library paths)
+ * that the open notes embed, from each note's current text (the unsaved draft,
+ * else the saved or shared text). Only these may be edited under "modify open
+ * files": a folder's name says nothing about which note owns it once a note
+ * is renamed, and notes whose names sanitize alike share an assets folder.
+ */
+export async function openNoteEmbedBundles(context: ToolContext) {
+  const bundles = new Set<string>();
+  for (const open of context.openFiles) {
+    if (getFileType(open) !== "markdown") continue;
+    let text: string | undefined;
+    try {
+      text = (await readCurrentText(context, await resolve(context, open)))?.content;
+    } catch {
+      continue;
+    }
+    if (!text) continue;
+    for (const source of markdownImageSources(text)) {
+      if (!isHtmlEmbedSource(source)) continue;
+      try {
+        const pagePath = embeddedPagePath(open, source);
+        const [notebook, ...parts] = pagePath.split("/");
+        const bundle = htmlEmbedBundleFolder(parts.join("/"));
+        if (bundle) bundles.add(`${notebook}/${bundle}`);
+      } catch {
+        // An address that names no page grants nothing.
+      }
+    }
+  }
+  return bundles;
+}
+
+/** assertWritable with the embedded bundles of the open notes looked up when the path could be in one. */
+async function assertWritableWithEmbeds(context: ToolContext, resolved: ResolvedPath, { creating }: { creating: boolean }) {
+  const embedBundles = context.permission === "open-files" && resolved.path.includes("@html/") ? await openNoteEmbedBundles(context) : undefined;
+  assertWritable(context, resolved, { creating, embedBundles });
 }
 
 /**
@@ -1378,7 +1427,7 @@ Usage:
     const oldString = requireString(args, "old_string", { allowEmpty: true });
     const newString = requireString(args, "new_string", { allowEmpty: true });
     const replaceAll = optionalBoolean(args, "replace_all") ?? false;
-    assertWritable(context, resolved, { creating: false });
+    await assertWritableWithEmbeds(context, resolved, { creating: false });
     const sharedDoc = await assertSharedWritable(context, resolved);
     const current = await readCurrentText(context, resolved);
     if (!current) return missingFileError(context, resolved);
@@ -1487,7 +1536,7 @@ Usage:
     if (!pending) throw new ToolError(`There is no pending edit "${id}". An edit_id comes from an Edit error in this conversation and works once; make the change with Edit.`);
     context.pendingEdits!.edits.delete(id);
     const resolved = await resolve(context, pending.path);
-    assertWritable(context, resolved, { creating: false });
+    await assertWritableWithEmbeds(context, resolved, { creating: false });
     const sharedDoc = await assertSharedWritable(context, resolved);
     const current = await readCurrentText(context, resolved);
     if (!current) return missingFileError(context, resolved);
@@ -1535,7 +1584,7 @@ Usage:
       sharedDoc = await sharedWriteTarget(resolved, !!stats);
       exists = !!sharedDoc;
     }
-    assertWritable(context, resolved, { creating: !exists });
+    await assertWritableWithEmbeds(context, resolved, { creating: !exists });
     if (!exists && !path.extname(resolved.path)) throw new ToolError(`Add a file extension to ${resolved.path}, e.g. "${resolved.path}.md".`);
     // A new shared file has no document yet: writeAgentFile checks the role and has the host add it.
     if (exists) sharedDoc = await assertSharedWritable(context, resolved);

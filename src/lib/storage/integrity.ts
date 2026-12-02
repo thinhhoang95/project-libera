@@ -10,7 +10,7 @@ import { isLatexCitingPath } from "@/lib/references/latex-cite-syntax";
 import { slideChartBlocks, isSlideChartDataFile, parseSlideChartSpec, resolveDeckRelativePath } from "@/lib/slide-charts";
 import { decideInkSource, foldedAliasOf } from "@/lib/storage/ink";
 import { readTetherTarget } from "@/lib/references/bib-tether";
-import { ARCHIVE_DIR, MARKDOWN_EXTENSIONS, ORPHANED_SIDECARS_DIR } from "@/lib/storage/constants";
+import { ARCHIVE_DIR, MARKDOWN_ASSETS_DIR, MARKDOWN_EXTENSIONS, ORPHANED_SIDECARS_DIR } from "@/lib/storage/constants";
 import { planBibMirror } from "@/lib/references/bib-mirror";
 import type { ReferenceLibrary } from "@/lib/references/types";
 import { readIndexedLibraryRows } from "@/lib/search/database";
@@ -23,7 +23,8 @@ import { decodeMarkdownHeadingHash, findMarkdownHeadingAnchorIndex, markdownHead
 import { markdownHtmlAnchors } from "@/lib/markdown-link-occurrences";
 import { listLegacyAnnotations, savedAnnotationIds, type SavedAnnotationIds } from "@/lib/storage/annotations";
 import { parseTranscript, transcriptCompanionFilePath } from "@/lib/storage/transcripts";
-import { markdownImageTargets, rawFileDiskPath, unreferencedMarkdownAssets } from "@/lib/storage/markdown-assets";
+import { isHtmlFileName } from "@/lib/html-embeds";
+import { htmlEmbedBundlesWithoutPage, htmlEmbedConflictCopies, htmlEmbedPageCandidate, isHtmlEmbedBundlePath, markdownImageTargets, notebookAssetReferenceKeys, rawFileDiskPath, unreferencedMarkdownAssets } from "@/lib/storage/markdown-assets";
 import { markdownPathOccurrences } from "@/lib/move-rewrites";
 import { rawFileSourcePath } from "@/lib/markdown-image-sources";
 import { linkIndexPath, readLinkIndex } from "@/lib/storage/notebook-links";
@@ -151,6 +152,8 @@ export type VerifyOptions = {
   signal?: AbortSignal;
   onProgress?: (progress: IntegrityProgress) => void;
   limits?: Partial<IntegrityLimits>;
+  /** For tests: the clock the grace of an unsaved HTML bundle is measured against. */
+  now?: number;
 };
 
 /** One line of the streamed check (`/api/notebooks/verify?stream=1`), newline-delimited JSON. */
@@ -970,7 +973,7 @@ async function checkNotebook(name: string, options: VerifyOptions): Promise<Inte
   });
 
   await run("assets", async (add) => {
-    const unused = await unreferencedMarkdownAssets(notebook, notes);
+    const unused = await unreferencedMarkdownAssets(notebook, notes, { now: options.now });
     if (unused === null) return said("notesUnreadForUnused", "Some notes could not be read, so unused images can't be told apart.");
     // An image whose name a note's missing embed has is most likely that
     // embed's image, left behind when the note moved: it is kept for the
@@ -1005,6 +1008,11 @@ async function checkNotebook(name: string, options: VerifyOptions): Promise<Inte
       }
     }
     for (const asset of unused) {
+      // An embedded page's bundle: one finding for the folder (its pages, scripts and data are one unit), never one per file.
+      if (isHtmlEmbedBundlePath(asset)) {
+        add({ severity: "info", path: asset, message: "An embedded HTML page, with its files, that no note shows (an open, unsaved note may still use it).", fix: "It can be removed once no note needs it.", ...(addressUnread ? {} : { clear: [{ type: "asset", path: asset }] }), ...say("htmlEmbedUnused", undefined, "htmlEmbedUnusedFix") });
+        continue;
+      }
       const python = asset.toLowerCase().endsWith(".py");
       const name = foldedFileName(asset.slice(asset.lastIndexOf("/") + 1));
       const wanted = !python && embedded.has(name);
@@ -1017,6 +1025,14 @@ async function checkNotebook(name: string, options: VerifyOptions): Promise<Inte
           ? { severity: "info", path: asset, message: "An image no note shows, but a note shows a missing image of this name: probably this one, left behind when the note moved.", fix: "Point the note's image at this file, or insert it again.", ...say("imageLeftBehind", undefined, "imageLeftBehindFix") }
           : { severity: "info", path: asset, message: "An image no note shows (an open, unsaved note may still use it).", fix: "It can be removed once no note needs it.", ...(addressUnread ? {} : { clear: [{ type: "asset", path: asset }] }), ...say("imageUnused", undefined, "imageUnusedFix") });
     }
+    // A page a note shows whose bundle holds files but no HTML page: the embed would show nothing.
+    for (const bundle of await htmlEmbedBundlesWithoutPage(notebook, readable)) {
+      add({ severity: "warning", path: bundle, message: "A note shows an HTML page from this folder, but the folder has no HTML page.", fix: "Put the page back in the folder, or insert the page again.", ...say("htmlEmbedNoPage", undefined, "htmlEmbedNoPageFix") });
+    }
+    // Copies a sync service made of a page's files or folder: the note shows the original, and which one is right is for a person to say.
+    for (const copy of await htmlEmbedConflictCopies(notebook)) {
+      add({ severity: "warning", path: copy, message: "A copy of an embedded page's file or folder made by a sync conflict (a numbered or device-named copy of a file that is also there).", fix: "Compare it with the original and delete the one you don't need. The note shows the original.", ...say("htmlEmbedConflictCopy", undefined, "htmlEmbedConflictCopyFix") });
+    }
     // A shared notebook's notes (or images) not yet on this computer may be the ones that use this code or these images.
     const waiting = shared && (manifestBefore?.state !== "ok" || (await undelivered()).length) ? [manifestUnavailable ?? said("sharedFilesNotHere", "Some of the shared notebook's files are not on this computer yet, so images and code that only they use can't be told apart.")] : [];
     if (ownersCut) return [visible.truncated ? notebookTooLarge : visible.unreadable.length ? unreadableFolders : unknownOwners ? filesUnchecked(unknownOwners) : null, ...waiting].filter((item): item is Said => item !== null);
@@ -1025,6 +1041,18 @@ async function checkNotebook(name: string, options: VerifyOptions): Promise<Inte
 
   await run("images", async (add) => {
     let unchecked = 0;
+    // The pages notes of this notebook show, for telling a renamed bundle from another note's.
+    const shownKeys = new Set<string>();
+    for (const note of readable) for (const key of notebookAssetReferenceKeys(notebook, note.documentPath, note.content)) shownKeys.add(key);
+    const pageNear = async (libraryPath: string) => {
+      if (!isHtmlFileName(libraryPath)) return null;
+      const [owner, ...rest] = libraryPath.split("/");
+      if (rest[0] !== MARKDOWN_ASSETS_DIR) return null;
+      try {
+        const found = await htmlEmbedPageCandidate(owner, rest.join("/"), owner === notebook ? shownKeys : undefined);
+        return found ? { kind: found.kind, libraryPath: `${owner}/${found.assetPath}` } : null;
+      } catch { return null; }
+    };
     for (const note of readable) {
       if (!budget.allows()) break;
       for (const target of markdownImageTargets(note.documentPath, note.content)) {
@@ -1034,6 +1062,14 @@ async function checkNotebook(name: string, options: VerifyOptions): Promise<Inte
         if (state === "unknown") unchecked += 1;
         // A shared notebook's image the host lists is arriving, not missing.
         if (state === "absent" && target.libraryPath && listed(target.libraryPath)) { unchecked += 1; continue; }
+        // An embedded page that is there under another spelling, or in another place of its bundle (or a renamed bundle): the fix names it.
+        const near = (state === "absent" || state === "present") && target.libraryPath ? await pageNear(target.libraryPath) : null;
+        if (near) {
+          add(near.kind === "case"
+            ? { severity: "warning", path: note.documentPath, message: `Shows ${target.libraryPath}, but the file is spelled ${near.libraryPath} on the disk. A disk that ignores letter case still opens it here; another computer, or a copy through sync, may not.`, fix: `Point the note's page at ${near.libraryPath}.`, ...say("htmlEmbedCaseMismatch", { target: target.libraryPath!, actual: near.libraryPath }, "htmlEmbedRepointFix") }
+            : { severity: "error", path: note.documentPath, message: `Shows ${target.libraryPath}, which is missing, but a page that looks like it is at ${near.libraryPath}.`, fix: `Point the note's page at ${near.libraryPath}.`, ...say("htmlEmbedMovedPage", { target: target.libraryPath!, actual: near.libraryPath }, "htmlEmbedRepointFix") });
+          continue;
+        }
         if (state === "absent") add({ severity: "error", path: note.documentPath, message: `Shows ${target.libraryPath ?? target.source}, which is missing.`, fix: "Put the image back, or insert it again.", ...say("imageMissing", { target: target.libraryPath ?? target.source }, "imageMissingFix") });
       }
     }

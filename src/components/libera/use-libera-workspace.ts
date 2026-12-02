@@ -31,6 +31,7 @@ import { createSaveQueue, linkRewriteByPath, pathsUnderMovedFolder, planRetarget
 import { moveTextRewrite } from "@/lib/move-rewrites";
 import { localFileIdentity } from "@/lib/storage/file-identity";
 import { pythonSidecarHref } from "@/lib/python/sidecar";
+import { htmlEmbedBundleLibraryPath } from "@/lib/html-embed-links";
 import { latestPdfAnnotations } from "@/components/libera/pdf-annotation-events";
 import type {
   MarkdownFileLinkRange,
@@ -672,16 +673,29 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
    * was applied meanwhile it may be older than this one, so fetch again (twice
    * at most) rather than keep it.
    */
+  /**
+   * A shared notebook's folder was renamed outside Libera and the server rewrote what notes wrote for the old name
+   * while building this tree (`links`, as a notebook rename returns): open drafts and undo baselines get the same rewrite.
+   */
+  function followRebindLinks(result: { links?: LiberaLinkRewrites } | null | undefined) {
+    const links = result?.links;
+    if (!links?.rewritten.length) return;
+    applyLinkRewritesToTabs(links);
+    afterMoveReviewState(links.rewritten.map((item) => item.path));
+  }
+
   async function refreshTree(expandNotebook?: string, options?: { onlyIfChanged?: boolean; maintain?: boolean }) {
     // A background check may skip sidecar upkeep the server did recently; loads and focus returns do it.
     const url = options?.onlyIfChanged && !options.maintain
       ? "/api/tree?includeArchive=true&maintenance=throttled" : "/api/tree?includeArchive=true";
     let treeAtStart = appliedTreeRef.current;
     let nextTree = await apiRequest<LiberaTree>(url);
+    followRebindLinks(nextTree);
     if (options?.onlyIfChanged) {
       for (let retries = 0; appliedTreeRef.current !== treeAtStart && retries < 2; retries++) {
         treeAtStart = appliedTreeRef.current;
         nextTree = await apiRequest<LiberaTree>(url);
+        followRebindLinks(nextTree);
       }
       if (appliedTreeRef.current !== treeAtStart) return appliedTreeRef.current ?? nextTree;
       // The same content gives back the shown tree itself: nothing is applied.
@@ -714,7 +728,9 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     const names = notebooksToRefresh(scope, appliedTreeRef.current);
     if (!names) { await refreshTree(undefined, { onlyIfChanged: true }); return; }
     for (const name of names) {
-      const { notebook } = await apiRequest<{ notebook: LiberaNotebookNode | null }>(`/api/tree?notebook=${encodeURIComponent(name)}&includeArchive=true`);
+      const scoped = await apiRequest<{ notebook: LiberaNotebookNode | null; links?: LiberaLinkRewrites }>(`/api/tree?notebook=${encodeURIComponent(name)}&includeArchive=true`);
+      followRebindLinks(scoped);
+      const { notebook } = scoped;
       // Gone since the event: the shape changed after all.
       if (!notebook) { await refreshTree(undefined, { onlyIfChanged: true }); return; }
       const shown = appliedTreeRef.current;
@@ -1355,7 +1371,13 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     const resolvedLink = resolveMarkdownFileLink(href, sourcePath, files);
 
     if (!resolvedLink) {
-      return false;
+      // An embedded HTML page's file is in the note's assets folder, which the tree leaves out: open it by its library path.
+      const assetPath = htmlEmbedBundleLibraryPath(href);
+      if (!assetPath) return false;
+      const payload = await apiRequest<LiberaFilePayload>(`/api/files?path=${encodeURIComponent(assetPath)}`).catch(() => null);
+      if (!payload) return false;
+      await openFile(payload.file);
+      return true;
     }
 
     const quote = resolvedLink.metadata?.quote;
@@ -3795,6 +3817,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
         fileName: markdownPdfFileName(tab.file.name),
         kind: isMarkdownSlidesPath(tab.file.path) ? "slides" : "document",
         title: markdownExportBaseName(tab.file.name),
+        trust: isSharedTab(tab.id) ? "shared" : "local",
       });
     } catch (error) {
       setWorkspaceError(error instanceof Error ? error.message : tRef.current("pdfExportFailed"));
@@ -3960,6 +3983,9 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     destinationName: string,
   ) {
     try {
+      // The copy is of the saved file, as Move to notebook moves it: an open draft is saved first (the same guarded save), so
+      // its embeds, uploads and pages are in the saved text and travel with the copy instead of being silently left out.
+      await saveTabsBeforeMigration([file.path]);
       const payload = await workspaceFileRequest<LiberaFilePayload>("/api/files", {
         method: "PATCH",
         body: JSON.stringify({
@@ -3979,6 +4005,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
         return next;
       });
     } catch (error) {
+      if ((error as { clientCode?: string } | null)?.clientCode === "htmlEmbedSharedCopy") throw new Error(tRef.current("copyHtmlToSharedError"));
       throw new Error(error instanceof Error ? error.message : tRef.current("copyFileError"));
     }
   }

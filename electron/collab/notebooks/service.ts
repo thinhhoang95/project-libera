@@ -49,7 +49,8 @@ import type { CollabHostEvent } from "../core/host";
 import { normalizedServerUrl, sameAuthority } from "../core/authority";
 import { ControlError, type ControlDeps, type ControlHandler, type ControlRouter, type NotebookService } from "../control/types";
 import { classifyFile, createSharedDocument, mimeForPath } from "./documents";
-import { ARCHIVE_DIRECTORY, SHARE_PENDING_FILE, SHARED_MARKER_FILE, PathRefusedError, WriteCancelledError, checkWriteGuard, contentGuard, isActiveSqliteDatabase, randomId, readIfExists, isNotFound, sha256, statIfExists, walkNotebook, writeFileAtomic, type WriteGuard } from "./fs-ops";
+import { ARCHIVE_DIRECTORY, SHARE_PENDING_FILE, SHARED_MARKER_FILE, PathRefusedError, WriteCancelledError, checkWriteGuard, contentGuard, htmlBundleMembersNotShared, isActiveSqliteDatabase, randomId, readIfExists, isNotFound, sha256, statIfExists, walkNotebook, writeFileAtomic, type WriteGuard } from "./fs-ops";
+import { MAX_UPLOAD_BYTES } from "./scan-reads";
 import { entryRecord, manifestEntryBytes, splitManifestBatches } from "./layout";
 import { convertLocalTranscripts, removableSidecars } from "./transcript-conversion";
 import { isPdfDocId, isPdfPath, PDF_LIVE_SETTING } from "../../../src/lib/collab/protocol/pdf";
@@ -225,6 +226,9 @@ const LOCAL_REVIEW_NOTE =
 const ARCHIVE_NOTE = "The _archive folder stays local and is not shared.";
 const keptTranscriptsNote = (recordings: string[]) =>
   `${recordings.length === 1 ? "The transcript of" : `The transcripts of ${recordings.length} recordings, starting with`} ${recordings[0]} differ${recordings.length === 1 ? "s" : ""} from the shared copy. The shared one was kept, and your local version stays on this computer.`;
+
+const htmlBundleLossNote = (members: string[]) =>
+  `${members.length} file${members.length === 1 ? "" : "s"} of embedded HTML pages will not be shared, so the pages may not work for others: ${members.slice(0, 5).join(", ")}${members.length > 5 ? `, and ${members.length - 5} more` : ""}.`;
 
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$/i;
 
@@ -1983,6 +1987,8 @@ export class NotebookServiceImpl implements NotebookService {
     // An album shares its top-level photos; anything else in the folder stays local.
     const walked = album ? everything.filter((item) => item.kind === "file" && !item.relative.includes("/") && albumImageType(item.relative)) : everything;
     if (album) skipped.push(...everything.filter((item) => item.kind === "file" && !walked.includes(item)).map((item) => item.relative));
+    // Pages embedded in notes load files from their `@html` folder: tell the user which of those stay local.
+    const bundleLoss = album ? [] : await htmlBundleMembersNotShared(root, walked, MAX_UPLOAD_BYTES);
     const files: PlannedFile[] = [];
     const texts = new Map<string, string>();
     for (const item of walked) {
@@ -2272,7 +2278,7 @@ export class NotebookServiceImpl implements NotebookService {
         folders: files.filter((file) => file.kind === "folder").length,
         skipped,
         synced,
-        notes: album ? [] : [LOCAL_REVIEW_NOTE, ARCHIVE_NOTE, ...(keptTranscripts.length ? [keptTranscriptsNote(keptTranscripts)] : [])],
+        notes: album ? [] : [LOCAL_REVIEW_NOTE, ARCHIVE_NOTE, ...(keptTranscripts.length ? [keptTranscriptsNote(keptTranscripts)] : []), ...(bundleLoss.length ? [htmlBundleLossNote(bundleLoss)] : [])],
       };
     } catch (error) {
       // Completions are only journaled while sharing; compact them into the

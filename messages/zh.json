@@ -4230,7 +4230,6 @@
             "deep-list": "嵌套层级超过 LaTeX 允许范围的列表，已与其周围的列表合并。",
             "box-color": "彩色框已写成普通引用，其颜色已被舍弃。请在导言区加载 tcolorbox 以保留颜色。",
             "diagram": "{count, plural, one {# 个图表（{detail}）已作为代码粘贴：LaTeX 无法绘制它。} other {# 个图表（{detail}）已作为代码粘贴：LaTeX 无法绘制它们。}}",
-            "html-live": "交互式 HTML 块已作为代码粘贴：LaTeX 无法运行它。",
             "unsafe-math": "{count, plural, one {# 个公式可能跳出数学模式或读取文件，已作为文本粘贴。} other {# 个公式可能跳出数学模式或读取文件，已作为文本粘贴。}}",
             "inline-display": "正文中的展示公式已写成行内公式。",
             "html": "部分 HTML 没有对应的 LaTeX 写法：其标签已被删除，文本已保留。",
@@ -4251,7 +4250,8 @@
             "script": "部分文本使用了 pdfLaTeX 可能无法排版的文字：如果出现错误，请使用 XeLaTeX 或 LuaLaTeX 编译。",
             "cyclic-footnote": "引用自身的脚注已保留原样。",
             "nested-footnote": "脚注中的脚注已写成括号内的文字。",
-            "cite-keys": "{count, plural, one {# 个被引用的键不在参考文献列表中。} other {# 个被引用的键不在参考文献列表中。}}"
+            "cite-keys": "{count, plural, one {# 个被引用的键不在参考文献列表中。} other {# 个被引用的键不在参考文献列表中。}}",
+            "html-embed": "已略去一个嵌入的 HTML 页面：LaTeX 无法运行它。"
           }
         }
       }
@@ -4467,6 +4467,15 @@
         "globalSearchChanged": "全局搜索为 {count, plural, one {# 个路径} other {# 个路径}} 保存的仍是旧文件的文本；下次运行时将同步。",
         "globalSearchMissing": "全局搜索尚未收录 {count, plural, one {# 个文件} other {# 个文件}}；下次运行时将同步。",
         "globalSearchSkipped": "全局搜索尚未与笔记本进行比较：无法在不以写入方式打开其索引的情况下读取它。",
+        "htmlEmbedCaseMismatch": "显示 {target}，但磁盘上的文件拼写为 {actual}。不区分大小写的磁盘在这里仍能打开它；其他电脑或经同步的副本可能无法打开。",
+        "htmlEmbedConflictCopy": "同步冲突产生的嵌入页面文件或文件夹的副本（带编号或设备名的副本，而原文件仍在）。",
+        "htmlEmbedConflictCopyFix": "与原文件比较后删除不需要的那一个。笔记显示的是原文件。",
+        "htmlEmbedMovedPage": "显示 {target}，该文件缺失，但看起来相同的页面位于 {actual}。",
+        "htmlEmbedNoPage": "有笔记显示此文件夹中的 HTML 页面，但该文件夹里没有 HTML 页面。",
+        "htmlEmbedNoPageFix": "把页面放回该文件夹，或重新插入该页面。",
+        "htmlEmbedRepointFix": "让笔记的页面指向 {actual}。",
+        "htmlEmbedUnused": "一个嵌入的 HTML 页面及其文件，没有任何笔记显示（已打开但未保存的笔记可能仍在使用它）。",
+        "htmlEmbedUnusedFix": "在没有任何笔记需要它之后即可删除。",
         "imageAddressUnreadable": "无法读取图片地址“{source}”。",
         "imageLeftBehind": "没有任何笔记显示此图片，但有一条笔记显示了同名的缺失图片：很可能就是此图片，在笔记移动时被留下了。",
         "imageLeftBehindFix": "将笔记中的图片指向此文件，或重新插入。",
@@ -4605,7 +4614,7 @@
           "records": "星标、标签、审阅和撤销历史",
           "references": "参考文献附件和 .bib 关联",
           "sidecars": "批注、墨迹、转录稿和其他附属文件",
-          "migrations": "迁移",
+          "migrations": "迁移",
           "sharing": "共享笔记本文件"
         },
         "orphanSideFileMoved": "{path} 的已保存{kind}不在笔记本中，但属于 {moved}：这是同一文件，只是被移到了应用之外。下次打开笔记本时，它们会被放回该文件。",
@@ -7371,12 +7380,7 @@
   "slideLiveBlocks": {
     "chartDefault": "图表",
     "couldNotReadFile": "无法读取 {file}（{status}）。",
-    "gate": "此{context, select, note {块} other {幻灯片}}包含来自共享笔记本的交互式 HTML。",
-    "interactiveContent": "交互式内容",
-    "interactiveSlideContent": "交互式幻灯片内容",
-    "runIt": "运行（不联网）",
-    "saveDeckToRead": "请保存幻灯片，以从文件中读取图表数据。",
-    "scriptError": "脚本错误：{message}"
+    "saveDeckToRead": "请保存幻灯片，以从文件中读取图表数据。"
   },
   "spending": {
     "spendingFormat": {
@@ -7667,7 +7671,7 @@
     "menuChart": "图表",
     "menuDiagram": "图示",
     "menuMacroBlock": "宏块",
-    "menuInteractiveHtml": "交互式 HTML",
+    "menuInteractiveHtml": "HTML 页面…",
     "fontSizeValue": "{size} 像素",
     "headingLevel": "标题 {level}",
     "textStyle": "文字样式",
@@ -7692,7 +7696,7 @@
     "insertChart": "插入图表",
     "insertDiagram": "插入图示",
     "insertMacroBlock": "插入宏块",
-    "insertInteractiveHtml": "插入交互式 HTML",
+    "insertInteractiveHtml": "嵌入 HTML 页面及其脚本和样式（或将其拖入笔记）",
     "quote": "引用",
     "boxColor": "框颜色",
     "defaultGreyBoxLower": "默认灰色框",
@@ -7728,7 +7732,15 @@
     "latexEquation": "LaTeX 公式",
     "displayEquationOnOwnLine": "公式单独成行显示",
     "equationPreview": "公式预览",
-    "applyLink": "应用链接"
+    "applyLink": "应用链接",
+    "saveNoteToEmbedHtml": "请先保存笔记，再嵌入 HTML 页面。",
+    "couldNotEmbedHtml": "无法嵌入 HTML 页面。",
+    "couldNotReadDroppedFolder": "无法读取拖入的文件夹。",
+    "droppedFolderTooLarge": "该文件夹包含超过 {limit} 个文件，因此未嵌入任何内容。请拖入更小的文件夹，或只拖入页面及其用到的文件。",
+    "chooseHtmlFile": "请选择要嵌入的 .html 页面，以及它用到的脚本、样式或数据文件。",
+    "couldNotPlaceEmbed": "页面已加入笔记的文件，但无法放入笔记。请再次拖到想要的位置。",
+    "couldNotOpenHtmlSource": "无法打开所嵌入页面的文件。",
+    "chooseHtmlPage": "选择 HTML 页面及其文件"
   },
   "tiptapPythonFigureView": {
     "codeButton": "代码",
@@ -7759,6 +7771,7 @@
     "citationKeysLatexError": "这些引用键无法插入 LaTeX。请先重命名包含空格、逗号、大括号、反斜杠或百分号的键。",
     "clearRecentError": "无法清除最近的文件夹。",
     "copyFileError": "无法复制文件。",
+    "copyHtmlToSharedError": "此笔记嵌入了 HTML 页面，而共享笔记本目前无法容纳它们，因此未复制。请复制到未共享的笔记本，或先移除嵌入的页面。",
     "copyFileNameRequired": "须填写复制后的文件名。",
     "createFolderError": "无法创建文件夹。",
     "createNoteError": "无法创建笔记。",
@@ -8483,5 +8496,25 @@
     "removeStep": "移除第 {number} 步",
     "addStep": "添加为步骤",
     "addStepTitle": "将当前的查找与替换添加为配方的下一步"
+  },
+  "htmlEmbed": {
+    "editSourceTitle": "编辑 {file}",
+    "errorCaseClash": "“{first}”和“{second}”仅大小写不同，在某些系统上其中一个会覆盖另一个。请重命名其中一个后重试。",
+    "errorInvalidAddress": "所嵌入页面的地址无效。",
+    "errorNoPage": "请选择要嵌入的 HTML 页面（.html）。",
+    "errorPageMissing": "找不到所嵌入的页面。",
+    "errorShared": "暂不能在共享笔记本中嵌入 HTML 页面。",
+    "errorTooLarge": "嵌入的 HTML 页面最多可包含 {mb} MB。",
+    "errorTooManyFiles": "嵌入的 HTML 页面最多可包含 {limit} 个文件。",
+    "errorUntitled": "嵌入 HTML 页面前请先保存笔记。",
+    "frameTitle": "嵌入的页面：{title}",
+    "gate": "此{context, select, note {笔记} other {幻灯片}}嵌入了来自共享笔记本的 HTML 页面“{title}”。",
+    "loadError": "无法显示“{title}”：{message}",
+    "notReady": "页面“{title}”未能及时就绪，因此未显示。",
+    "page": "HTML 页面",
+    "reloadTitle": "重新加载页面",
+    "runIt": "运行（不联网）",
+    "saveToShow": "请先保存笔记，以显示其中嵌入的 HTML 页面。",
+    "scriptError": "脚本错误：{message}"
   }
 }

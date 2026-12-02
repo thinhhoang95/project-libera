@@ -4230,7 +4230,6 @@
             "deep-list": "Lists nested deeper than LaTeX allows were joined to the list around them.",
             "box-color": "A colored box was written as a plain quote: its color was dropped. Load tcolorbox in the preamble to keep it.",
             "diagram": "{count, plural, one {# diagram ({detail}) pasted as code: LaTeX cannot draw it.} other {# diagrams ({detail}) pasted as code: LaTeX cannot draw them.}}",
-            "html-live": "An interactive HTML block was pasted as code: LaTeX cannot run it.",
             "unsafe-math": "{count, plural, one {# formula could break out of math or read files and was pasted as text.} other {# formulas could break out of math or read files and were pasted as text.}}",
             "inline-display": "A display formula inside running text was written inline.",
             "html": "Some HTML had no LaTeX equivalent: its tags were dropped and its text kept.",
@@ -4251,7 +4250,8 @@
             "script": "Some text is in a script pdfLaTeX may not typeset: compile with XeLaTeX or LuaLaTeX if it shows errors.",
             "cyclic-footnote": "A footnote that refers to itself was left as written.",
             "nested-footnote": "A footnote inside another footnote was written in parentheses.",
-            "cite-keys": "{count, plural, one {# cited key is not in the bibliography.} other {# cited keys are not in the bibliography.}}"
+            "cite-keys": "{count, plural, one {# cited key is not in the bibliography.} other {# cited keys are not in the bibliography.}}",
+            "html-embed": "An embedded HTML page was left out: LaTeX cannot run it."
           }
         }
       }
@@ -4467,6 +4467,15 @@
         "globalSearchChanged": "Global Search holds the text of an earlier file for {count, plural, one {# path} other {# paths}}; it catches up the next time it runs.",
         "globalSearchMissing": "Global Search has no entry yet for {count, plural, one {# file} other {# files}}; it catches up the next time it runs.",
         "globalSearchSkipped": "Global Search was not compared with the notebook: its index could not be read without opening it for writing.",
+        "htmlEmbedCaseMismatch": "Shows {target}, but the file is spelled {actual} on the disk. A disk that ignores letter case still opens it here; another computer, or a copy through sync, may not.",
+        "htmlEmbedConflictCopy": "A copy of an embedded page's file or folder made by a sync conflict (a numbered or device-named copy of a file that is also there).",
+        "htmlEmbedConflictCopyFix": "Compare it with the original and delete the one you don't need. The note shows the original.",
+        "htmlEmbedMovedPage": "Shows {target}, which is missing, but a page that looks like it is at {actual}.",
+        "htmlEmbedNoPage": "A note shows an HTML page from this folder, but the folder has no HTML page.",
+        "htmlEmbedNoPageFix": "Put the page back in the folder, or insert the page again.",
+        "htmlEmbedRepointFix": "Point the note's page at {actual}.",
+        "htmlEmbedUnused": "An embedded HTML page, with its files, that no note shows (an open, unsaved note may still use it).",
+        "htmlEmbedUnusedFix": "It can be removed once no note needs it.",
         "imageAddressUnreadable": "The image address \"{source}\" can't be read.",
         "imageLeftBehind": "An image no note shows, but a note shows a missing image of this name: probably this one, left behind when the note moved.",
         "imageLeftBehindFix": "Point the note's image at this file, or insert it again.",
@@ -4495,7 +4504,7 @@
         "linkHeadingMissingInFile": "The link \"{href}\" finds no heading \"{heading}\" in {path}; it opens the file at its start.",
         "linkHeadingMissingInFileFix": "Point it at a heading's current title.",
         "indexCorrupt": "The {index} can't be read; it is built again from the notes the next time it is needed.",
-        "linkIndexOutOfDate":"The link index is out of date for {count, plural, one {# note} other {# notes}}, so links to a file and related notebooks may be off until the notebook is next opened.",
+        "linkIndexOutOfDate": "The link index is out of date for {count, plural, one {# note} other {# notes}}, so links to a file and related notebooks may be off until the notebook is next opened.",
         "linkNoFile": "The link \"{href}\" finds no file.",
         "linkNoFileFix": "Point the link at the file's current place.",
         "linkNoHeading": "The link \"{href}\" finds no heading in this note.",
@@ -4605,7 +4614,7 @@
           "records": "Stars, tags, reviews and undo history",
           "references": "Reference attachments and .bib tether",
           "sidecars": "Annotations, ink, transcripts and other side files",
-          "migrations": "Migrations",
+          "migrations": "Migrations",
           "sharing": "Shared notebook files"
         },
         "orphanSideFileMoved": "Saved {kind} of {path}, which is not in the notebook, belong to {moved}: the same file, moved outside the app. They go to it the next time the notebook is opened.",
@@ -7371,12 +7380,7 @@
   "slideLiveBlocks": {
     "chartDefault": "Chart",
     "couldNotReadFile": "Could not read {file} ({status}).",
-    "gate": "This {context, select, note {block} other {slide}} has interactive HTML from a shared notebook.",
-    "interactiveContent": "Interactive content",
-    "interactiveSlideContent": "Interactive slide content",
-    "runIt": "Run it (without network access)",
-    "saveDeckToRead": "Save the deck to read chart data from a file.",
-    "scriptError": "Script error: {message}"
+    "saveDeckToRead": "Save the deck to read chart data from a file."
   },
   "spending": {
     "spendingFormat": {
@@ -7667,7 +7671,7 @@
     "menuChart": "Chart",
     "menuDiagram": "Diagram",
     "menuMacroBlock": "Macro Block",
-    "menuInteractiveHtml": "Interactive HTML",
+    "menuInteractiveHtml": "HTML Page…",
     "fontSizeValue": "{size} px",
     "headingLevel": "Heading {level}",
     "textStyle": "Text style",
@@ -7692,7 +7696,7 @@
     "insertChart": "Insert chart",
     "insertDiagram": "Insert diagram",
     "insertMacroBlock": "Insert macro block",
-    "insertInteractiveHtml": "Insert interactive HTML",
+    "insertInteractiveHtml": "Embed an HTML page with its scripts and styles (or drop one into the note)",
     "quote": "Quote",
     "boxColor": "Box color",
     "defaultGreyBoxLower": "Default grey box",
@@ -7728,7 +7732,15 @@
     "latexEquation": "LaTeX equation",
     "displayEquationOnOwnLine": "Display equation on its own line",
     "equationPreview": "Equation preview",
-    "applyLink": "Apply link"
+    "applyLink": "Apply link",
+    "saveNoteToEmbedHtml": "Save the note before embedding an HTML page.",
+    "couldNotEmbedHtml": "Could not embed the HTML page.",
+    "couldNotReadDroppedFolder": "Could not read the dropped folder.",
+    "droppedFolderTooLarge": "That folder holds more than {limit} files, so nothing was embedded. Drop a smaller folder, or the page with only the files it uses.",
+    "chooseHtmlFile": "Choose an .html page to embed, with any scripts, styles, or data it uses.",
+    "couldNotPlaceEmbed": "The page was added to the note's files but could not be placed in the note. Drop it again where you want it.",
+    "couldNotOpenHtmlSource": "Could not open the embedded page's file.",
+    "chooseHtmlPage": "Choose an HTML page and its files"
   },
   "tiptapPythonFigureView": {
     "codeButton": "Code",
@@ -7759,6 +7771,7 @@
     "citationKeysLatexError": "These citation keys cannot be inserted into LaTeX. Rename keys containing spaces, commas, braces, backslashes or percent signs first.",
     "clearRecentError": "Could not clear recent folders.",
     "copyFileError": "Could not copy file.",
+    "copyHtmlToSharedError": "This note embeds HTML pages, and a shared notebook can't hold them yet, so it was not copied. Copy it to a notebook that is not shared, or remove the embedded pages first.",
     "copyFileNameRequired": "Copy file name is required.",
     "createFolderError": "Could not create folder.",
     "createNoteError": "Could not create note.",
@@ -8483,5 +8496,25 @@
     "removeStep": "Remove step {number}",
     "addStep": "Add as step",
     "addStepTitle": "Add the current find and replace as the next step of a recipe"
+  },
+  "htmlEmbed": {
+    "editSourceTitle": "Edit {file}",
+    "errorCaseClash": "“{first}” and “{second}” differ only by letter case, so one would overwrite the other on some systems. Rename one and try again.",
+    "errorInvalidAddress": "The embed's address is not valid.",
+    "errorNoPage": "Choose an HTML page (.html) to embed.",
+    "errorPageMissing": "The embedded page is missing.",
+    "errorShared": "HTML pages can't be embedded in a shared notebook yet.",
+    "errorTooLarge": "An HTML embed can hold up to {mb} MB.",
+    "errorTooManyFiles": "An HTML embed can hold up to {limit} files.",
+    "errorUntitled": "Save the note before embedding an HTML page.",
+    "frameTitle": "Embedded page: {title}",
+    "gate": "This {context, select, note {note} other {slide}} embeds the HTML page “{title}” from a shared notebook.",
+    "loadError": "Could not show “{title}”: {message}",
+    "notReady": "The page “{title}” was not ready in time and is not shown.",
+    "page": "HTML page",
+    "reloadTitle": "Reload the page",
+    "runIt": "Run it (without network access)",
+    "saveToShow": "Save the note to show its embedded HTML page.",
+    "scriptError": "Script error: {message}"
   }
 }

@@ -17,6 +17,7 @@ import { bibliographyDialect, hasPackage, hasT1Fonts, isTwoColumn, type LatexPas
 import type { HeadingTarget, MarkdownPasteChoices } from "./options";
 import { htmlToMarkdownTree } from "./html";
 import { parseMarkdown, type ParsedMarkdown } from "./parse";
+import { isHtmlEmbedSource } from "@/lib/html-embeds";
 
 /* The Markdown tree as LaTeX (docs/latex-markdown-paste-plan.md §4). One walk;
  * the tree is never changed, so the dialog can convert it again for every
@@ -503,7 +504,6 @@ export class MarkdownLatexConverter {
       this.diagramLanguages.add(language);
       this.warn("diagram", 1, [...this.diagramLanguages].join(", "));
     }
-    if (language === "html" && /(?:^|\s)live(?:\s|$)/i.test(node.meta ?? "")) this.warn("html-live");
     if (state.footnote) return this.codeLines(value);
     const comment = DIAGRAM_LANGUAGES.has(language) ? `% Diagram (${language})\n` : "";
     if (this.choices.codeBlocks === "lstlisting" && !/\\end\s*\{lstlisting\}/.test(value)) {
@@ -627,6 +627,11 @@ export class MarkdownLatexConverter {
   }
 
   private resolveImage(src: string) {
+    // An embedded HTML page (lib/html-embeds.ts) runs only in Libera: LaTeX gets a comment.
+    if (isHtmlEmbedSource(src)) {
+      this.warn("html-embed");
+      return null;
+    }
     const resolved = localImagePath(src, this.context.documentDir);
     if (!resolved) {
       this.warn("image-path");
@@ -659,7 +664,7 @@ export class MarkdownLatexConverter {
     if (path === null) {
       // Embedded images (data: URIs from Word) are not written out.
       const shown = /^data:/i.test(image.src) ? "an embedded image" : image.src.replace(/[\r\n]+/g, " ");
-      const comment = `% Image not in the project: ${shown.length > 160 ? `${shown.slice(0, 157)}…` : shown}`;
+      const comment = `% ${isHtmlEmbedSource(image.src) ? "Interactive HTML page, not exported" : "Image not in the project"}: ${shown.length > 160 ? `${shown.slice(0, 157)}…` : shown}`;
       return caption ? `${comment}\n${this.escape(caption)}` : comment;
     }
     if (this.choices.images === "comment") return `% Image: ${path}${caption ? ` (${caption.replace(/[\r\n]+/g, " ")})` : ""}`;

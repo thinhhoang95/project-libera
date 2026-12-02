@@ -23,7 +23,8 @@ import { StorageError } from "@/lib/storage/errors";
 import { getFileType } from "@/lib/storage/file-types";
 import { localFileIdentity } from "@/lib/storage/file-identity";
 import { writeJsonAtomically } from "@/lib/storage/fs-utils";
-import { cleanupMarkdownImageAssets, copyMarkdownImageAssets, markdownImageTargets, readMarkdownAssetDocuments, type MarkdownAssetBatch } from "@/lib/storage/markdown-assets";
+import { assetPathKey, cleanupMarkdownImageAssets, copyMarkdownImageAssets, isShownByAddress, markdownImageTargets, notebookAssetReferenceKeys, rawEmbedsInOtherNotebooks, readMarkdownAssetDocuments, type MarkdownAssetBatch } from "@/lib/storage/markdown-assets";
+import { verifyHtmlBundle, type HtmlBundleRecord } from "@/lib/storage/html-embeds";
 import { moveReviewPaths } from "@/lib/storage/markdown-reviews";
 import { destinationRecords } from "@/lib/storage/destination-records";
 import { checkNothingLeftAt } from "@/lib/storage/integrity";
@@ -197,6 +198,13 @@ type JournalItem = MigrationItem & {
    * creating a file and saving it leaves that one copy behind, never a user's file removed.
    */
   createdImages?: string[];
+  /**
+   * The HTML bundles this note's copy brought (storage/html-embeds.ts): each source folder's inventory (paths, sizes, sha256), saved
+   * before the destination folder gets its first file. The destination is checked against it before the note is published and before
+   * any source asset is pruned, and the source against it (a changed or added member keeps the source); the final check reports a
+   * member that is missing or differs. Journals written before this field existed have none: their bundles are not checked.
+   */
+  bundles?: HtmlBundleRecord[];
   /**
    * A copy made across drives: a sha256 of the file (a digest of the paths
    * and sizes, for a folder), saved before the copy is published. Recovery
@@ -1194,6 +1202,8 @@ async function stageItem(journal: Journal, index: number, item: JournalItem, bat
   const recording: MarkdownAssetBatch = {
     ...batch,
     onCreated: async (target) => { (item.createdImages ??= []).push(target); await saveJournal(journal); },
+    // The inventory is on disk before the bundle's first file is written.
+    onBundle: async (record) => { (item.bundles ??= []).push(record); await saveJournal(journal); },
   };
   const images = await copyMarkdownImageAssets(item.from, item.to, previous, true, recording);
   try {
@@ -1224,6 +1234,8 @@ async function discardItem(journal: Journal, index: number, item: JournalItem) {
   await rm(stagedPath(journal, index, item), { force: true, recursive: true }).catch(() => undefined);
   await rm(`${stagedPath(journal, index, item)}.tmp`, { force: true }).catch(() => undefined);
   for (const created of [...(item.createdImages ?? []), ...(item.images?.created ?? [])]) await rm(created, { force: true }).catch(() => undefined);
+  // A bundle folder this staging made (named exclusively, so it is the migration's), with whatever it holds; a reused one is its first note's.
+  for (const bundle of item.bundles ?? []) if (!bundle.reused) await rm(bundle.destination, { force: true, recursive: true }).catch(() => undefined);
   const assets = path.join(notebookPath(item.to.split("/")[0]), MARKDOWN_ASSETS_DIR);
   for (const directory of item.ownedDirectories ?? []) {
     // The folder did not exist when planned, but a sync client or the user can
@@ -1237,7 +1249,27 @@ async function discardItem(journal: Journal, index: number, item: JournalItem) {
   }
   delete item.images;
   delete item.createdImages;
+  delete item.bundles;
   delete item.method;
+}
+
+/** What does not match, for the HTML bundles of a note's copy: the destination holds all of each inventory, and the source is as inventoried. */
+async function bundleProblems(item: JournalItem) {
+  const problems: string[] = [];
+  for (const bundle of item.bundles ?? []) {
+    const name = path.basename(bundle.destination);
+    for (const problem of await verifyHtmlBundle(bundle, "destination")) problems.push(`${item.to}: ${name}/${problem}`);
+    for (const problem of await verifyHtmlBundle(bundle, "source")) problems.push(`${item.from}: ${path.basename(bundle.source)}/${problem}`);
+  }
+  return problems;
+}
+
+/** Before a note is published: its copied HTML bundles are whole, or nothing of it moves. */
+async function assertBundlesCopied(item: JournalItem) {
+  const problems = await bundleProblems(item);
+  if (!problems.length) return;
+  const shown = problems.slice(0, 5).join(", ");
+  throw new StorageError(`The HTML page files copied for ${item.from} do not match its source (${shown}${problems.length > 5 ? ", ..." : ""}). Nothing was moved or removed; stop this migration and review it again.`, 409);
 }
 
 /** Undo staging: staged notes, copied images, and the folders it made. The source was never touched. */
@@ -1484,6 +1516,7 @@ function imageTransform(item: JournalItem) {
 
 async function moveItem(journal: Journal, index: number, item: JournalItem, state: ItemState): Promise<ItemState> {
   if (state === "pending") {
+    if (item.kind === "file" && item.bundles?.length) await assertBundlesCopied(item);
     if (item.kind === "file") await withMovedReview(item.from, item.to, imageTransform(item), () => commit(journal, index, item));
     else await commit(journal, index, item);
     state = "published";
@@ -1633,9 +1666,19 @@ async function finalize(journal: Journal, states: ItemState[]) {
 
   await run("assets", async () => {
     // The moved notes' images and uploads, written as embeds for the cleanup scan; images other notes use stay.
-    const notes = files.filter((item) => item.images).map((item) => ({ documentPath: item.from, content: Object.keys(item.images!.imageSources).map((source) => `![](<${source}>)`).join("\n") }));
+    // A note whose HTML bundle copy does not match its inventory (a member missing or changed at the destination, or the source
+    // changed since) keeps all of its source assets, and the result is not "clean".
+    const held = new Set<JournalItem>();
+    for (const item of files) {
+      if (!item.bundles?.length) continue;
+      const problems = await bundleProblems(item);
+      if (!problems.length) continue;
+      held.add(item);
+      note(journal, `${item.from}: its HTML page files were not all copied intact (${problems.slice(0, 5).join(", ")}${problems.length > 5 ? ", ..." : ""}), so its images and pages stay in ${journal.source}/${MARKDOWN_ASSETS_DIR}. Check Notebook lists them.`);
+    }
+    const notes = files.filter((item) => item.images && !held.has(item)).map((item) => ({ documentPath: item.from, content: Object.keys(item.images!.imageSources).map((source) => `![](<${source}>)`).join("\n") }));
     // False: a notebook could not be read in full, so nothing was pruned (a moved note's images may still be in the source's `_assets`).
-    if (notes.length && await cleanupMarkdownImageAssets(journal.source, notes) === false) {
+    if (notes.length && await cleanupMarkdownImageAssets(journal.source, notes, [], { keepRecentBundles: false }) === false) {
       note(journal, `Images the moved notes embedded may still be in ${journal.source}/${MARKDOWN_ASSETS_DIR}: a notebook could not be read in full to tell which are unused. Check Notebook lists them.`);
     }
   });
@@ -1665,6 +1708,11 @@ async function finalize(journal: Journal, states: ItemState[]) {
     let replan: ReturnType<typeof replanMovedNote> | undefined;
     if (journal.linkRewrites === undefined) {
       const moved: PathMove[] = journal.items.flatMap((item, index) => states[index] === "finished" ? [{ from: item.from, to: item.to, ...(item.identity.directory ? { folder: true } : {}) }] : []);
+      // A note's Python script moved with it, to a path made from the note's: a literal `/api/files/raw/…` link to it follows too
+      // (and so do the undo records, which take the link rewrites of their note).
+      for (const [index, item] of journal.items.entries()) {
+        if (states[index] === "finished" && item.kind === "file" && item.fileType === "markdown") moved.push({ from: pythonSidecarPath(item.from), to: pythonSidecarPath(item.to) });
+      }
       // An item at both places (its source edited after it was published) is the person's to sort out: neither copy is rewritten.
       const unsettled = new Set(journal.items.flatMap((item, index) => states[index] === "published" ? [item.from, item.to] : []));
       const plan = moved.length ? await planMovedLinks(moved, { ownMigration: true, leave: unsettled }) : { notes: [], skipped: [], unchecked: [], layout: undefined };
@@ -1898,6 +1946,27 @@ async function resultOf(journal: Journal, states: ItemState[]): Promise<Migratio
         leftovers.push(`${item.from} (could not be checked: ${errorText(error)})`);
       }
     }
+    // A copied HTML bundle's folder left in the source: pruned with its note, unless a note there still embeds it.
+    const bundleSources = journal.items.flatMap((item, index) => states[index] === "pending" ? [] : (item.bundles ?? []).filter((bundle) => bundle.sourceAsset && !bundle.reused).map((bundle) => ({ item, bundle })));
+    if (bundleSources.length) {
+      try {
+        const { documents, complete } = await readMarkdownAssetDocuments(journal.source);
+        // Notes elsewhere that embed a page by its library address (`/api/files/raw/…`), the way a cleanup counts them.
+        const elsewhere = await rawEmbedsInOtherNotebooks(journal.source, { includeOwn: true });
+        if (!complete || !elsewhere) unverified = true;
+        const keys = new Set<string>();
+        for (const document of documents) for (const key of notebookAssetReferenceKeys(journal.source, document.documentPath, document.content)) keys.add(key);
+        for (const { item, bundle } of bundleSources) {
+          const folder = bundle.sourceAsset!.slice(bundle.sourceAsset!.indexOf("/") + 1);
+          const prefix = `${assetPathKey(folder)}/`;
+          const shown = [...keys].some((key) => key.startsWith(prefix)) || (elsewhere !== null && isShownByAddress(elsewhere, bundle.sourceAsset!));
+          if (!shown) places.push({ label: `${item.from}: ${bundle.sourceAsset} (HTML page files)`, absolutePath: bundle.source });
+        }
+      } catch (error) {
+        unverified = true;
+        leftovers.push(`HTML page files in ${journal.source} (could not be checked: ${errorText(error)})`);
+      }
+    }
     const check = await checkNothingLeftAt(places);
     leftovers = [...leftovers, ...check.leftovers];
     unverified ||= check.unverified;
@@ -1921,6 +1990,10 @@ async function resultOf(journal: Journal, states: ItemState[]): Promise<Migratio
           if (stats.size !== placed.size) missing.push(`${item.to} (its size is ${stats.size} bytes, not ${placed.size})`);
           else if (stats.dev !== placed.dev || stats.ino !== placed.ino || stats.mtimeMs !== placed.mtimeMs) missing.push(`${item.to} (was replaced by another file after it moved)`);
         } else if (stats.isFile() && stats.size !== item.identity.size) missing.push(`${item.to} (its size is ${stats.size} bytes, not ${item.identity.size})`);
+        // The HTML bundles copied for a note are whole where they arrived, as inventoried before the copy.
+        if (item.kind === "file" && stats?.isFile() && item.bundles?.length) {
+          for (const problem of await bundleProblems(item)) missing.push(`${problem}`);
+        }
         // Side files that followed the file are read where they arrived: an unreadable one is work left unfinished.
         if (item.kind === "file" && stats?.isFile()) missing.push(...await unreadableSideFiles(item));
       } catch (error) {
@@ -2089,7 +2162,7 @@ export async function runMigration(request: MigrationRequest, expectedToken: str
     // From here the journal refuses new writers; the ones that passed the check just before finish first.
     await waitForInFlightWriters(items.flatMap((item) => [located(item, item.from), located(item, item.to)]));
 
-    const batch: MarkdownAssetBatch = { moved: new Map(items.filter((item) => item.kind === "file").map((item) => [item.from, item.to])), copied: new Map() };
+    const batch: MarkdownAssetBatch = { moved: new Map(items.filter((item) => item.kind === "file").map((item) => [item.from, item.to])), copied: new Map(), bundles: new Map() };
     try {
       if (journal.create) {
         const create = journal.create;

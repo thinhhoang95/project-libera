@@ -28,6 +28,8 @@ import { useLocale, useTranslations } from "next-intl";
 import { MarkdownRenderer, type MarkdownCodeBlock } from "@/components/markdown-renderer";
 import { markdownMacroScopes, mayUseMarkdownMacros, type MarkdownMacroScope } from "@/lib/markdown-macros";
 import { SlideLiveBlock, isLiveCodeBlock } from "@/components/libera/slide-live-blocks";
+import { HtmlEmbedFrame } from "@/components/libera/html-embed-frame";
+import { SLIDE_THEME_TOKENS } from "@/lib/slide-charts";
 import {
   CitationScope,
   ReferenceRenderProvider,
@@ -46,6 +48,7 @@ import {
   type MarkdownSlideDeck,
   type MarkdownSlideSegment,
 } from "@/lib/markdown-slides";
+import type { ContentTrust } from "@/lib/markdown-sanitize";
 import type { MathMarkerSettings } from "@/lib/math-markers";
 import { DOCUMENT_STYLE_FIELD, isDocumentStyleSetting } from "@/lib/references/document-style";
 
@@ -56,6 +59,8 @@ type MarkdownSlidesViewerProps = {
   fontFamily?: string;
   mathMarkers?: MathMarkerSettings;
   onOpenFileLink?: (href: string) => Promise<boolean>;
+  /** Whether the deck is in a shared notebook, when the caller knows (PDF export). */
+  trust?: ContentTrust;
 };
 
 type MarkdownSlidesPreviewProps = MarkdownSlidesViewerProps & {
@@ -152,6 +157,8 @@ function slideMacroScopes(deck: MarkdownSlideDeck, mathMarkers?: MathMarkerSetti
 }
 
 type SlideRenderOptions = MarkdownSlidesViewerProps & {
+  /** Pages embedded in the slide pass their navigation keys on to the deck: only the active slide of the presenting view (not the speaker view, overview or thumbnails). */
+  forwardKeys?: boolean;
   mode: MarkdownSlideTemplateMode;
   slide: MarkdownSlide;
   slideCount: number;
@@ -165,6 +172,7 @@ export function MarkdownSlideSheet({
   deck,
   documentPath,
   fontFamily,
+  forwardKeys = false,
   mathMarkers,
   mode,
   onOpenFileLink,
@@ -172,6 +180,7 @@ export function MarkdownSlideSheet({
   slideCount,
   slideNumber,
   step,
+  trust,
 }: SlideRenderOptions) {
   const t = useTranslations("markdownSlidesViewer");
   // A PDF export is a document: its slide labels stay as the template writes them.
@@ -186,13 +195,22 @@ export function MarkdownSlideSheet({
   );
   const fontSize = slide.fontSize ?? deck.fontSize ?? 21;
   const theme = deck.theme;
-  // ```chart, ```mermaid and ```html live blocks render as charts, diagrams and live frames.
+  // ```chart and ```mermaid blocks render as charts and diagrams; embedded HTML pages run in frames.
   const renderCodeBlock = useCallback(
     ({ code, language, meta }: MarkdownCodeBlock) => {
-      if (!isLiveCodeBlock(language, meta)) return null;
-      return <SlideLiveBlock documentPath={documentPath} fontFamily={fontFamily} language={language} meta={meta} mode={mode} source={code} theme={theme} />;
+      if (!isLiveCodeBlock(language)) return null;
+      return <SlideLiveBlock documentPath={documentPath} fontFamily={fontFamily} language={language} meta={meta} mode={mode} source={code} theme={theme} trust={trust} />;
     },
-    [documentPath, fontFamily, mode, theme],
+    [documentPath, fontFamily, mode, theme, trust],
+  );
+  const pageScheme = SLIDE_THEME_TOKENS[theme]?.dark ? "dark" : "light";
+  const renderHtmlEmbed = useCallback(
+    ({ source, title }: { source: string; title: string }) => (
+      <span className="markdown-html-embed">
+        <HtmlEmbedFrame context="slide" documentPath={documentPath} forwardKeys={forwardKeys} mode={mode} source={source} theme={pageScheme} title={title} trust={trust} />
+      </span>
+    ),
+    [documentPath, forwardKeys, mode, pageScheme, trust],
   );
   const macroScopes = slideMacroScopes(deck, mathMarkers);
   const renderSegment = (segment: MarkdownSlideSegment) => (
@@ -207,6 +225,7 @@ export function MarkdownSlideSheet({
       mathMarkers={mathMarkers}
       onOpenFileLink={onOpenFileLink}
       renderCodeBlock={renderCodeBlock}
+      renderHtmlEmbed={renderHtmlEmbed}
     />
   );
   const renderInline = (markdown: string) => (
@@ -755,7 +774,8 @@ export function MarkdownSlidesPresenter({
         : null
     : null;
 
-  const stage = activeSlide ? (
+  // The speaker view shows the stage too, but only the presenting view lets embedded pages drive the deck.
+  const renderStage = (forwardKeys: boolean) => activeSlide ? (
     <ScaledSlide deck={deck} fill className="h-full w-full">
       <div
         key={index}
@@ -765,6 +785,7 @@ export function MarkdownSlidesPresenter({
       >
         <MarkdownSlideSheet
           {...sheetProps}
+          forwardKeys={forwardKeys}
           mode="presenter"
           slide={activeSlide}
           slideCount={slideCount}
@@ -805,7 +826,7 @@ export function MarkdownSlidesPresenter({
                 onClick={handleStageClick}
                 onContextMenu={handleStageContextMenu}
               >
-                {stage}
+                {renderStage(false)}
               </div>
             </div>
             <div className="flex min-h-0 flex-col gap-4">
@@ -850,7 +871,7 @@ export function MarkdownSlidesPresenter({
           </div>
         ) : (
           <div className="min-h-0 flex-1" onClick={handleStageClick} onContextMenu={handleStageContextMenu}>
-            {stage}
+            {renderStage(!overlay)}
           </div>
         )}
 

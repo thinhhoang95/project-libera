@@ -1,4 +1,5 @@
-import { mkdir, open, readdir, readFile, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, open, readdir, readFile, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   assertImageFileName,
@@ -17,13 +18,15 @@ import {
   markdownAssetsDirectoryPathFromParts,
   markdownAssetsPathPrefix,
   notebookPath,
+  notebookSystemDirectoryPath,
+  decodeMarkdownAssetSource,
   normalizeMarkdownAssetPath,
   rawFileUrl,
   relativeFilePath,
   splitFilePath,
 } from "@/lib/storage/paths";
 import { StorageError } from "@/lib/storage/errors";
-import { MARKDOWN_ASSETS_DIR, MARKDOWN_EXTENSIONS } from "@/lib/storage/constants";
+import { MARKDOWN_ASSETS_DIR, MARKDOWN_EXTENSIONS, RETIRED_HTML_EMBEDS_DIR } from "@/lib/storage/constants";
 import type { MarkdownImageAssetPayload } from "@/lib/types";
 import { assertNotSharedItem, isSharedNotebookPath } from "@/lib/collab/shared-notebook";
 import { readSharedAuthorityBytes } from "@/lib/storage/shared-source";
@@ -31,17 +34,26 @@ import { markdownImageSources, rawFileSourcePath, rewriteMarkdownImageSources } 
 import { isInkBlockRenderingName } from "@/lib/ink/block";
 import { legacyPythonSidecarPath, ownsPythonFigureSource, parsePythonFigureSource, previousPythonFigureSources, pythonFigureFolder, pythonFigureSourcePrefix, pythonSidecarPath, withPreviousPythonFigureSources } from "@/lib/python/sidecar";
 import { assertNotMigrating } from "@/lib/storage/migration-fence";
-import { libraryNotebookNames, offlineLinkedFolderNames } from "@/lib/storage/library-links";
+import { libraryNotebookNames, linkCandidates, offlineLinkedFolderNames } from "@/lib/storage/library-links";
+import { markdownPathOccurrences } from "@/lib/move-rewrites";
 import { foldedFileName } from "@/lib/storage/file-names";
+import { htmlEmbedBundleFolder, htmlEmbedMarkdownPath, isHtmlEmbedFolderName, isHtmlEmbedSource, isHtmlFileName } from "@/lib/html-embeds";
+import type { HtmlBundleCache, HtmlBundleRecord } from "@/lib/storage/html-embeds";
 
 export { markdownImageSources } from "@/lib/markdown-image-sources";
 
+/**
+ * The note and the asset path (decoded: a file path) a Markdown image source
+ * names, or null for a source that is not a note's asset. The source's
+ * percent-encoding is decoded here, once; so is the raw route's `asset`
+ * parameter, which carries a source (the query's own encoding is already gone).
+ */
 export function markdownAssetSourceTarget(documentPath: string, source: string) {
   if (source.startsWith("/api/markdown-assets/raw")) {
     const url = new URL(source, "http://libera.local");
     return {
       documentPath: url.searchParams.get("document") ?? documentPath,
-      assetPath: normalizeMarkdownAssetPath(url.searchParams.get("asset") ?? ""),
+      assetPath: normalizeMarkdownAssetPath(decodeMarkdownAssetSource(url.searchParams.get("asset") ?? "")),
     };
   }
 
@@ -55,7 +67,7 @@ export function markdownAssetSourceTarget(documentPath: string, source: string) 
 
   return {
     documentPath,
-    assetPath: normalizeMarkdownAssetPath(source.split(/[?#]/, 1)[0]),
+    assetPath: normalizeMarkdownAssetPath(decodeMarkdownAssetSource(source.split(/[?#]/, 1)[0])),
   };
 }
 
@@ -135,11 +147,17 @@ export function markdownImageTargets(documentPath: string, markdown: string) {
  * Files in a notebook's `_assets` that no saved note embeds and that are not
  * in an existing note's own folders (where unsaved uploads and a note's
  * Python code live): what cleanupMarkdownImageAssets would consider unused,
- * reported instead of removed. Null when the notes could not all be read.
+ * reported instead of removed. An embedded page's bundle (`…@html`,
+ * lib/html-embeds.ts) is one unit, found by its folder whatever its layout or
+ * entry page: it is listed once, as the folder's path, and its files (a `.py`
+ * among them) are never listed one by one. A bundle in a folder an existing
+ * note owns is an unsaved drop until HTML_EMBED_PRUNE_GRACE_MS has passed.
+ * Null when the notes could not all be read.
  */
-export async function unreferencedMarkdownAssets(notebook: string, scan?: { documents: MarkdownDocument[]; complete: boolean }) {
+export async function unreferencedMarkdownAssets(notebook: string, scan?: { documents: MarkdownDocument[]; complete: boolean }, options: { now?: number } = {}) {
   const { documents, complete } = scan ?? await readMarkdownAssetDocuments(notebook);
   if (!complete) return null;
+  const now = options.now ?? Date.now();
   const referenced = new Set<string>();
   const owned: { prefix: string }[] = [];
   for (const document of documents) {
@@ -148,6 +166,8 @@ export async function unreferencedMarkdownAssets(notebook: string, scan?: { docu
     for (const prefix of ownedPrefixes(document.documentPath)) owned.push({ prefix });
   }
   const unused: string[] = [];
+  // A shown page's bundle (lib/html-embeds.ts) is in use as a whole: its scripts and styles are named by the page, not by a note.
+  const shownBundles = new Set([...referenced].map((key) => htmlEmbedBundleFolder(key)).filter((folder): folder is string => folder !== null));
   const root = path.join(notebookPath(notebook), MARKDOWN_ASSETS_DIR);
   const sameFolder = sameFolderOnDisk(notebook);
   const walk = async (directory: string, relative: string) => {
@@ -155,7 +175,12 @@ export async function unreferencedMarkdownAssets(notebook: string, scan?: { docu
     try { entries = await readdir(directory, { withFileTypes: true }); } catch { return; }
     for (const entry of entries) {
       const assetPath = `${relative}/${entry.name}`;
-      if (entry.isDirectory()) await walk(path.join(directory, entry.name), assetPath);
+      if (entry.isDirectory() && isHtmlEmbedFolderName(entry.name)) {
+        const state = await htmlEmbedBundleState(path.join(directory, entry.name));
+        if (!state.files || shownBundles.has(assetPathKey(assetPath))) continue;
+        if (isRecentBundle(state, now) && await isInOwnedFolder(assetPath, owned, sameFolder)) continue;
+        unused.push(`${notebook}/${assetPath}`);
+      } else if (entry.isDirectory()) await walk(path.join(directory, entry.name), assetPath);
       else if (entry.isFile() && !JUNK_FILES.has(entry.name)) {
         if (!referenced.has(assetPathKey(assetPath)) && !(await isInOwnedFolder(assetPath, owned, sameFolder))) unused.push(`${notebook}/${assetPath}`);
       }
@@ -163,6 +188,223 @@ export async function unreferencedMarkdownAssets(notebook: string, scan?: { docu
   };
   await walk(root, MARKDOWN_ASSETS_DIR);
   return unused.sort();
+}
+
+/**
+ * How long a bundle that no saved note shows is kept before it is pruned or
+ * reported as abandoned. A save made from an older draft (another window, a
+ * request already in flight, a device whose copy has the bundle before the
+ * note's edit) sees a brand-new bundle as unused; the note that embeds it is
+ * saved a moment later. A day is far longer than any of those, and short
+ * enough that an abandoned drop does not linger.
+ */
+export const HTML_EMBED_PRUNE_GRACE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * What the disk says about a bundle folder: how many files it holds (system
+ * junk aside), how many are pages, and when it last changed on this computer.
+ * The newest of each entry's mtime and ctime is used: mtime alone is whatever
+ * a sync client or an unzip carried over (often an old date), while ctime is
+ * when the entry arrived here, which no tool sets. Both are on the disk, so
+ * the grace survives a restart without a marker file. `newest` is Infinity
+ * when the folder could not be read in full: never old enough to prune.
+ */
+export async function htmlEmbedBundleState(folder: string): Promise<{ files: number; pages: number; newest: number }> {
+  const state = { files: 0, pages: 0, newest: 0 };
+  const touch = (info: { mtimeMs: number; ctimeMs: number }) => { state.newest = Math.max(state.newest, info.mtimeMs, info.ctimeMs); };
+  const visit = async (directory: string) => {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
+      const target = path.join(directory, entry.name);
+      if (entry.isDirectory()) { touch(await lstat(target)); await visit(target); continue; }
+      if (JUNK_FILES.has(entry.name)) continue;
+      touch(await lstat(target));
+      state.files += 1;
+      if (isHtmlFileName(entry.name)) state.pages += 1;
+    }
+  };
+  try { touch(await lstat(folder)); await visit(folder); } catch { state.newest = Number.POSITIVE_INFINITY; }
+  return state;
+}
+
+function isRecentBundle(state: { newest: number }, now: number) {
+  return now - state.newest < HTML_EMBED_PRUNE_GRACE_MS;
+}
+
+/** The bundle folder (as an assetPathKey `notebook/_assets/…@html`) a library path is, or is inside; null when it is in none. */
+function libraryBundleKey(libraryPath: string) {
+  const [notebook, ...rest] = assetPathKey(libraryPath).split("/");
+  const last = rest.at(-1) ?? "";
+  if (isHtmlEmbedFolderName(last) && rest[0] === MARKDOWN_ASSETS_DIR) return [notebook, ...rest].join("/");
+  const bundle = htmlEmbedBundleFolder(rest.join("/"));
+  return bundle ? `${notebook}/${bundle}` : null;
+}
+
+/**
+ * Whether a library path (`notebook/_assets/…`: a file, or a bundle folder)
+ * is shown by an address in `embeds` (rawEmbedsInOtherNotebooks, as assetPathKey
+ * keys). A bundle is one unit: it is shown when any of its files is.
+ */
+export function isShownByAddress(embeds: ReadonlySet<string>, libraryPath: string) {
+  if (embeds.has(assetPathKey(libraryPath))) return true;
+  const bundle = libraryBundleKey(libraryPath);
+  return bundle !== null && [...embeds].some((embedded) => embedded === bundle || embedded.startsWith(`${bundle}/`));
+}
+
+/** Whether an unused-asset path `unreferencedMarkdownAssets` returned is a whole bundle folder. */
+export function isHtmlEmbedBundlePath(libraryPath: string) {
+  return isHtmlEmbedFolderName(libraryPath.slice(libraryPath.lastIndexOf("/") + 1));
+}
+
+/**
+ * Bundles (folder paths, `notebook/_assets/…@html`) that notes of `notebook`
+ * show, by any member, with no entry page left in them: the page the note
+ * names is missing from a folder that still holds other files (the Images
+ * check says a note shows a missing image only when that one file is gone).
+ */
+export async function htmlEmbedBundlesWithoutPage(notebook: string, documents: MarkdownDocument[]) {
+  const found = new Set<string>();
+  const seen = new Set<string>();
+  for (const document of documents) {
+    for (const asset of exactAssetReferences(notebook, document)) {
+      const bundle = htmlEmbedBundleFolder(asset);
+      if (!bundle || seen.has(bundle)) continue;
+      seen.add(bundle);
+      // As spelled on the disk: the reference's own spelling may differ in case (a case-sensitive disk has no folder by that name).
+      const actual = await assetSpellingOnDisk(notebook, bundle);
+      if (!actual) continue;
+      const state = await htmlEmbedBundleState(path.dirname(markdownAssetPath(notebook, `${actual}/placeholder`).targetPath));
+      if (state.files && !state.pages) found.add(`${notebook}/${actual}`);
+    }
+  }
+  return [...found].sort();
+}
+
+/** The asset paths (as spelled in the note, decoded) a note shows in `notebook`'s `_assets`, by any address form. */
+function exactAssetReferences(notebook: string, document: MarkdownDocument) {
+  const found = new Set(referencedMarkdownAssetPaths(document.documentPath, document.content));
+  for (const raw of referencedRawFilePaths(document.content)) {
+    const [owner, ...rest] = raw.split("/");
+    if (foldedFileName(owner) === foldedFileName(notebook) && rest[0] === MARKDOWN_ASSETS_DIR && rest.length > 1) found.add(rest.join("/"));
+  }
+  return found;
+}
+
+/**
+ * An asset path as it is spelled on the disk, when the disk has an entry for
+ * it under the round's name rule (case, Unicode form) even if not under the
+ * exact spelling asked for; null when nothing is there. Equal to `assetPath`
+ * when it is spelled exactly.
+ */
+export async function assetSpellingOnDisk(notebook: string, assetPath: string): Promise<string | null> {
+  let directory = notebookPath(notebook);
+  const actual: string[] = [];
+  for (const part of assetPath.split("/")) {
+    const names = await readdir(directory).catch(() => null);
+    if (!names) return null;
+    const hit = names.includes(part) ? part : names.find((name) => foldedFileName(name) === foldedFileName(part));
+    if (hit === undefined) return null;
+    actual.push(hit);
+    directory = path.join(directory, hit);
+  }
+  return actual.join("/");
+}
+
+async function isFileOnDisk(notebook: string, assetPath: string) {
+  try { return (await lstat(markdownAssetPath(notebook, assetPath).targetPath)).isFile(); } catch { return false; }
+}
+
+/** The HTML pages of a bundle as paths in it, depth first. */
+async function bundlePages(folder: string, relative = ""): Promise<string[]> {
+  const pages: string[] = [];
+  for (const entry of await readdir(folder, { withFileTypes: true }).catch(() => [])) {
+    const name = relative ? `${relative}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) pages.push(...await bundlePages(path.join(folder, entry.name), name));
+    else if (entry.isFile() && isHtmlFileName(entry.name)) pages.push(name);
+  }
+  return pages;
+}
+
+/**
+ * Where a page a note shows (`assetPath` in `notebook`'s `_assets`) is, when it
+ * is not at that exact path but is plainly the same page: `case` (the file is
+ * there spelled differently: a rename in letter case, or a sync that changed it),
+ * or `moved` (in its bundle but at another path, or in a sibling bundle of the
+ * same note folder holding the same relative path: the bundle was renamed).
+ * Only a single candidate is offered; null when there is none or it is ambiguous.
+ * `shown` keeps sibling bundles that a note shows (as assetPathKey keys) from being
+ * taken for this one.
+ */
+export async function htmlEmbedPageCandidate(notebook: string, assetPath: string, shown: ReadonlySet<string> = new Set()): Promise<{ assetPath: string; kind: "case" | "moved" } | null> {
+  const present = await assetSpellingOnDisk(notebook, assetPath);
+  if (present !== null) return present !== assetPath && await isFileOnDisk(notebook, present) ? { assetPath: present, kind: "case" } : null;
+  const bundle = htmlEmbedBundleFolder(assetPath);
+  if (!bundle) return null;
+  const relative = assetPath.slice(bundle.length + 1);
+  const bundleActual = await assetSpellingOnDisk(notebook, bundle);
+  if (bundleActual) {
+    const pages = await bundlePages(path.dirname(markdownAssetPath(notebook, `${bundleActual}/placeholder`).targetPath));
+    const name = foldedFileName(relative.slice(relative.lastIndexOf("/") + 1));
+    const same = pages.filter((page) => foldedFileName(page.slice(page.lastIndexOf("/") + 1)) === name);
+    const pick = same.length === 1 ? same[0] : !same.length && pages.length === 1 ? pages[0] : null;
+    return pick ? { assetPath: `${bundleActual}/${pick}`, kind: "moved" } : null;
+  }
+  const parent = await assetSpellingOnDisk(notebook, bundle.split("/").slice(0, -1).join("/"));
+  if (!parent) return null;
+  const matches: string[] = [];
+  for (const entry of await readdir(path.dirname(markdownAssetPath(notebook, `${parent}/placeholder`).targetPath), { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory() || !isHtmlEmbedFolderName(entry.name)) continue;
+    const sibling = `${parent}/${entry.name}`;
+    const siblingKey = `${assetPathKey(sibling)}/`;
+    if ([...shown].some((key) => key.startsWith(siblingKey))) continue;
+    const there = await assetSpellingOnDisk(notebook, `${sibling}/${relative}`);
+    if (there && await isFileOnDisk(notebook, there)) matches.push(there);
+  }
+  return matches.length === 1 ? { assetPath: matches[0], kind: "moved" } : null;
+}
+
+const CONFLICT_SUFFIX = /^(?: \(\d+\)| \([^)]*conflict[^)]*\)| conflicted copy[^.]*|-[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)$/i;
+// A device suffix (`-DESKTOP-4F2`, `-MACBOOK`) is capitals only: a lower-case `-final` is a name.
+const isConflictSuffix = (suffix: string) => /^-/.test(suffix) ? /^-[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$/.test(suffix) : CONFLICT_SUFFIX.test(suffix);
+
+/**
+ * Copies a sync service made of a bundle's entries: `chart (1).html`,
+ * `chart-DESKTOP.html` inside a bundle with `chart.html` beside it, or a folder
+ * `chart@html (1)` beside `chart@html`. Library paths, sorted. Only a name whose
+ * original is there is reported.
+ */
+export async function htmlEmbedConflictCopies(notebook: string): Promise<string[]> {
+  const found: string[] = [];
+  let remaining = 20_000;
+  const stem = (name: string, directory: boolean) => {
+    const dot = directory ? -1 : name.lastIndexOf(".");
+    return dot > 0 ? [name.slice(0, dot), name.slice(dot)] as const : [name, ""] as const;
+  };
+  const walk = async (directory: string, relative: string, inBundle: boolean) => {
+    let entries;
+    try { entries = await readdir(directory, { withFileTypes: true }); } catch { return; }
+    const names = new Set(entries.map((entry) => foldedFileName(entry.name)));
+    for (const entry of entries) {
+      if (--remaining < 0) return;
+      const assetPath = `${relative}/${entry.name}`;
+      const isBundle = entry.isDirectory() && isHtmlEmbedFolderName(entry.name);
+      // Beside a bundle: `name@html (1)`; inside one: any entry with a conflict suffix whose original is a neighbour.
+      const copyOfBundle = entry.isDirectory() && !isBundle && /@html/.test(entry.name) && (() => {
+        const at = entry.name.indexOf("@html") + "@html".length;
+        return isConflictSuffix(entry.name.slice(at)) && names.has(foldedFileName(entry.name.slice(0, at)));
+      })();
+      let copy = copyOfBundle;
+      if (!copy && inBundle) {
+        const [base, extension] = stem(entry.name, entry.isDirectory());
+        for (let at = base.length - 1; at > 0 && !copy; at -= 1) {
+          if (isConflictSuffix(base.slice(at)) && names.has(foldedFileName(base.slice(0, at) + extension))) copy = true;
+        }
+      }
+      if (copy) found.push(`${notebook}/${assetPath}`);
+      if (entry.isDirectory() && !copyOfBundle) await walk(path.join(directory, entry.name), assetPath, inBundle || isBundle);
+    }
+  };
+  await walk(path.join(notebookPath(notebook), MARKDOWN_ASSETS_DIR), MARKDOWN_ASSETS_DIR, false);
+  return found.sort();
 }
 
 /**
@@ -301,7 +543,7 @@ function libraryAddressedPaths(documentPath: string, markdown: string) {
  * as assetPathKey keys relative to the notebook. The one extraction that
  * every check of "is this image still shown" uses for the notebook's own notes.
  */
-function notebookAssetReferenceKeys(notebook: string, documentPath: string, markdown: string) {
+export function notebookAssetReferenceKeys(notebook: string, documentPath: string, markdown: string) {
   const keys = new Set<string>();
   for (const asset of referencedMarkdownAssetPaths(documentPath, markdown)) keys.add(assetPathKey(asset));
   const ownName = foldedFileName(notebook);
@@ -332,8 +574,111 @@ export async function rawEmbedsInOtherNotebooks(notebook: string, { includeOwn =
   return embeds;
 }
 
+export type AssetCleanupOptions = {
+  /**
+   * Default true: a bundle (…@html) no saved note shows is still kept while it
+   * is newer than HTML_EMBED_PRUNE_GRACE_MS (see there), because the save or
+   * scan that finds it unused may be older than the note that embeds it. Pass
+   * false from an explicit removal (the note itself deleted, a migration that
+   * just moved the referencing notes): the bundle goes now.
+   */
+  keepRecentBundles?: boolean;
+  /** For tests: the clock the grace is measured against. */
+  now?: number;
+};
+
+/**
+ * How long a pruned bundle stays in the notebook's retired area
+ * (`.libera/retired-html-embeds/`) before it is deleted for good. The editor's
+ * Undo history and an older draft can bring back a note that embeds it; a month
+ * is longer than any session or sync delay, and short enough that disk space
+ * comes back.
+ */
+export const HTML_EMBED_RETIRED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+
+type RetiredBundle = { directory: string; assetPath: string; retiredAt: number };
+
+const retiredRoot = (notebook: string) => path.join(notebookSystemDirectoryPath(notebook), RETIRED_HTML_EMBEDS_DIR);
+
+/** The bundles in the notebook's retired area, newest first. An entry whose record is missing or unreadable gets its folder's time and no address (never restored, purged with the rest). */
+async function readRetiredBundles(notebook: string): Promise<RetiredBundle[]> {
+  const root = retiredRoot(notebook);
+  const found: RetiredBundle[] = [];
+  for (const entry of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory()) continue;
+    const directory = path.join(root, entry.name);
+    try {
+      const record = JSON.parse(await readFile(path.join(directory, "record.json"), "utf8")) as { assetPath?: unknown; retiredAt?: unknown };
+      if (typeof record.assetPath === "string" && typeof record.retiredAt === "number") { found.push({ directory, assetPath: record.assetPath, retiredAt: record.retiredAt }); continue; }
+    } catch { /* A record not written (yet) or damaged: below. */ }
+    found.push({ directory, assetPath: "", retiredAt: (await stat(directory).catch(() => null))?.mtimeMs ?? 0 });
+  }
+  return found.sort((a, b) => b.retiredAt - a.retiredAt);
+}
+
+/**
+ * Moves a bundle folder to the retired area instead of deleting it. The record
+ * is written first, so a crash leaves a recoverable entry, never a folder
+ * nobody can place. False when the folder could not be moved (another volume,
+ * permissions): it is then left where it is, never deleted.
+ */
+async function retireBundleFolder(notebook: string, bundle: string, folder: string, now: number) {
+  const directory = path.join(retiredRoot(notebook), `${now}-${randomUUID().slice(0, 8)}`);
+  try {
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, "record.json"), JSON.stringify({ assetPath: bundle, retiredAt: now }));
+    await rename(folder, path.join(directory, "bundle"));
+    return true;
+  } catch {
+    await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    return false;
+  }
+}
+
+/**
+ * Brings back retired bundles that a saved note shows again (an Undo that
+ * restored the embed, a draft saved late), unless a folder with that name has
+ * been made since: the newest retired copy of each address is restored. Also
+ * deletes retired bundles older than HTML_EMBED_RETIRED_KEEP_MS.
+ */
+async function restoreAndPurgeRetiredBundles(notebook: string, references: ReadonlySet<string>, now: number) {
+  const retired = await readRetiredBundles(notebook);
+  if (!retired.length) return;
+  const restored = new Set<string>();
+  for (const entry of retired) {
+    if (now - entry.retiredAt > HTML_EMBED_RETIRED_KEEP_MS) { await rm(entry.directory, { recursive: true, force: true }); continue; }
+    if (!entry.assetPath) continue;
+    const key = `${assetPathKey(entry.assetPath)}/`;
+    if (restored.has(key) || ![...references].some((reference) => reference.startsWith(key))) continue;
+    try {
+      const folder = path.dirname(markdownAssetPath(notebook, `${entry.assetPath}/placeholder`).targetPath);
+      if (await pathExists(folder)) continue;
+      await mkdir(path.dirname(folder), { recursive: true });
+      await rename(path.join(entry.directory, "bundle"), folder);
+      restored.add(key);
+      await rm(entry.directory, { recursive: true, force: true });
+    } catch { /* Left retired: nothing is lost, a later save tries again. */ }
+  }
+}
+
+/** One bundle prune or restore at a time per notebook, so a restore never meets a retire of the same folder. */
+const bundleTurns = new Map<string, Promise<unknown>>();
+async function withBundleTurn<T>(notebook: string, work: () => Promise<T>): Promise<T> {
+  const key = foldedFileName(notebook);
+  const before = bundleTurns.get(key) ?? Promise.resolve();
+  const mine = before.catch(() => undefined).then(work);
+  bundleTurns.set(key, mine);
+  try { return await mine; } finally { if (bundleTurns.get(key) === mine) bundleTurns.delete(key); }
+}
+
 /** Remove only affected assets, keeping every image referenced by another saved note. */
-export async function cleanupMarkdownImageAssets(notebook: string, previous: MarkdownDocument[], overrides: MarkdownDocument[] = []) {
+export function cleanupMarkdownImageAssets(notebook: string, previous: MarkdownDocument[], overrides: MarkdownDocument[] = [], options: AssetCleanupOptions = {}) {
+  return withBundleTurn(notebook, () => cleanupMarkdownImageAssetsNow(notebook, previous, overrides, options));
+}
+
+async function cleanupMarkdownImageAssetsNow(notebook: string, previous: MarkdownDocument[], overrides: MarkdownDocument[], options: AssetCleanupOptions) {
+  const keepRecentBundles = options.keepRecentBundles ?? true;
+  const now = options.now ?? Date.now();
   // The local archive remains writable inside a shared notebook, but its
   // shared assets belong to the host and cannot be collected by local deletes.
   if (isSharedNotebookPath(`${notebook}/${MARKDOWN_ASSETS_DIR}`)) return true;
@@ -346,10 +691,24 @@ export async function cleanupMarkdownImageAssets(notebook: string, previous: Mar
   for (const document of [...documents, ...overrides]) {
     for (const key of notebookAssetReferenceKeys(notebook, document.documentPath, document.content)) references.add(key);
   }
+  // A note that shows a bundle retired earlier (an Undo, a late draft) has it back; old retired bundles are purged.
+  await restoreAndPurgeRetiredBundles(notebook, references, now);
   const candidates = new Set<string>();
+  // Bundle folders (asset paths), each one unit.
+  const bundleCandidates = new Set<string>();
   const directories = new Set<string>();
   for (const document of previous) {
-    for (const asset of referencedMarkdownAssetPaths(document.documentPath, document.content)) candidates.add(asset);
+    const named = new Set(referencedMarkdownAssetPaths(document.documentPath, document.content));
+    // An address `/api/files/raw/<this notebook>/_assets/…` is as much a reference to an upload as a relative one: it seeds removal too.
+    for (const raw of referencedRawFilePaths(document.content)) {
+      const [owner, ...rest] = raw.split("/");
+      if (foldedFileName(owner) === foldedFileName(notebook) && rest[0] === MARKDOWN_ASSETS_DIR && rest.length > 1) named.add(rest.join("/"));
+    }
+    for (const asset of named) {
+      const bundle = htmlEmbedBundleFolder(asset);
+      if (bundle) bundleCandidates.add(bundle);
+      else candidates.add(asset);
+    }
     for (const prefix of ownedPrefixes(document.documentPath)) {
       // Sanitized note names can collide. Never bulk-prune another note's
       // uploads, including uploads that have not yet reached its saved text.
@@ -362,6 +721,13 @@ export async function cleanupMarkdownImageAssets(notebook: string, previous: Mar
       if (!(await pathExists(assetDirectory))) continue;
       const noteExists = documents.some((other) => other.documentPath === document.documentPath);
       for (const entry of await readdir(assetDirectory, { withFileTypes: true })) {
+        // An embedded page's bundle (lib/html-embeds.ts) is the note's own,
+        // like its images: one candidate as a whole, found by its folder
+        // (whatever its pages), and kept while any of its files is shown.
+        if (entry.isDirectory() && isHtmlEmbedFolderName(entry.name)) {
+          bundleCandidates.add(`${prefix}/${entry.name}`);
+          continue;
+        }
         // Child folders may belong to other notes with the same stem. Python
         // sidecars go with their note's moves and deletes, not its images.
         if (!entry.isFile() || entry.name.toLowerCase().endsWith(".py")) continue;
@@ -385,8 +751,13 @@ export async function cleanupMarkdownImageAssets(notebook: string, previous: Mar
   // A note of another notebook can embed an upload by its library address
   // (`/api/files/raw/...`), as a moved note's image is. Looked for only when
   // something is about to go; a notebook that can't be read in full keeps them all.
+  const bundleInUse = (bundle: string, keys: ReadonlySet<string>, prefix = "") => {
+    const key = `${assetPathKey(`${prefix}${bundle}`)}/`;
+    return [...keys].some((reference) => reference.startsWith(key));
+  };
+  const unusedBundles = [...bundleCandidates].filter((bundle) => !bundleInUse(bundle, references));
   let embeddedElsewhere = new Set<string>();
-  if (pruned.length) {
+  if (pruned.length || unusedBundles.length) {
     const elsewhere = await rawEmbedsInOtherNotebooks(notebook);
     if (!elsewhere) return false;
     embeddedElsewhere = elsewhere;
@@ -396,6 +767,26 @@ export async function cleanupMarkdownImageAssets(notebook: string, previous: Mar
     const asset = markdownAssetPath(notebook, candidate);
     await rm(asset.targetPath, { force: true });
     directories.add(path.dirname(asset.targetPath));
+  }
+  // A bundle goes whole, once no note shows any file of it (a page, a script, its data), here or by address in another notebook.
+  for (const bundle of unusedBundles) {
+    if (bundleInUse(bundle, embeddedElsewhere, `${notebook}/`)) continue;
+    const folder = path.dirname(markdownAssetPath(notebook, `${bundle}/placeholder`).targetPath);
+    if (!(await pathExists(folder))) continue;
+    // Brand new: the note that embeds it may be saved a moment later (see HTML_EMBED_PRUNE_GRACE_MS).
+    if (keepRecentBundles && isRecentBundle(await htmlEmbedBundleState(folder), now)) continue;
+    // Looked at again right before the delete: a note saved while this ran (or this caller's own text) may show it now.
+    const latest = await readMarkdownAssetDocuments(notebook);
+    if (!latest.complete) return false;
+    const current = new Set<string>();
+    for (const document of [...latest.documents, ...overrides]) {
+      for (const key of notebookAssetReferenceKeys(notebook, document.documentPath, document.content)) current.add(key);
+    }
+    if (bundleInUse(bundle, current)) continue;
+    // A prune on save is recoverable: the bundle is retired, and a later save that shows it again brings it back. An explicit removal is immediate.
+    if (keepRecentBundles) { if (!(await retireBundleFolder(notebook, bundle, folder, now))) continue; }
+    else await rm(folder, { recursive: true, force: true });
+    directories.add(path.dirname(folder));
   }
   for (const directory of directories) await removeEmptyAssetParents(notebook, directory);
   return true;
@@ -643,7 +1034,23 @@ export type MarkdownAssetBatch = {
   copied: Map<string, string>;
   /** Called with each image file as soon as the copy created it, so a caller can record what is its own. */
   onCreated?: (target: string) => Promise<void>;
+  /** The HTML bundles copied so far, by source bundle (one copy per bundle, however many pages or notes embed it). */
+  bundles?: HtmlBundleCache;
+  /** Called with a bundle's inventory once its destination folder exists and before any file is written (also for a bundle another note of the batch copied and this one reuses). */
+  onBundle?: (record: HtmlBundleRecord) => Promise<void>;
 };
+
+/** The HTML pages of an owned bundle folder, as paths in it (hidden and junk entries left out, as the bundle copy does). */
+async function ownedBundlePages(directory: string, relative: string): Promise<string[]> {
+  const pages: string[] = [];
+  for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
+    if (entry.name.startsWith(".")) continue;
+    const name = relative ? `${relative}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) pages.push(...await ownedBundlePages(path.join(directory, entry.name), name));
+    else if (entry.isFile() && isHtmlFileName(entry.name)) pages.push(name);
+  }
+  return pages;
+}
 
 /** Copies have independent image files and destinations never overwrite existing images. */
 export async function copyMarkdownImageAssets(from: string, to: string, markdown: string, includeOwnedUploads = false, batch?: MarkdownAssetBatch) {
@@ -661,11 +1068,29 @@ export async function copyMarkdownImageAssets(from: string, to: string, markdown
       if (!(await pathExists(directory))) continue;
       for (const entry of await readdir(directory, { withFileTypes: true })) {
         if (entry.isFile()) sources.add(`${prefix}/${entry.name}`);
+        // An embedded page's bundle the note owns moves with it as one unit, also when no saved text embeds it yet (a draft's drop).
+        // Every page of it is a source, so a draft that embeds any of them follows.
+        else if (entry.isDirectory() && isHtmlEmbedFolderName(entry.name)) {
+          for (const page of await ownedBundlePages(path.join(directory, entry.name), "")) sources.add(htmlEmbedMarkdownPath(`${prefix}/${entry.name}/${page}`));
+        }
       }
     }
+    // Figures the note's Python made at an earlier note path (a rename left them where they were; the code lists them as its own):
+    // they move too, into the copy's own figure folder, instead of staying behind once the source is pruned.
+    const history = await readFile(pythonSidecarFile(from).absolutePath, "utf8").then(previousPythonFigureSources, () => []);
+    for (const entry of history) {
+      try {
+        const target = markdownAssetSourceTarget(from, entry);
+        if (target && await pathExists(markdownAssetPath(splitFilePath(target.documentPath).notebook, target.assetPath).targetPath)) sources.add(entry);
+      } catch { /* An address that names nothing is not carried. */ }
+    }
   }
+  // Embedded pages' bundles copied so far (lib/html-embeds.ts), removed as wholes on a rollback.
+  const createdFolders: string[] = [];
+  const bundleCache: HtmlBundleCache = batch?.bundles ?? new Map();
   const discard = async () => {
     for (const target of created) await rm(target, { force: true });
+    for (const folder of createdFolders) await rm(folder, { recursive: true, force: true });
     await removeEmptyAssetParents(destination.notebook, markdownAssetsDirectoryPathFromParts(destination.notebook, destination.pathParts));
     await removeEmptyAssetParents(destination.notebook, path.dirname(pythonSidecarFile(to).absolutePath));
   };
@@ -684,6 +1109,34 @@ export async function copyMarkdownImageAssets(from: string, to: string, markdown
       // A notebook image moving in the same batch: follow it rather than copy it.
       const movedImage = batch ? batch.moved.get(rawPath ?? "") : undefined;
       if (movedImage) { imageSources[source] = rawFileUrl(movedImage) + suffix; continue; }
+      // An embedded page brings its whole bundle (its scripts, styles and data).
+      if (isHtmlEmbedSource(source)) {
+        let address: string;
+        try {
+          const { copyHtmlEmbedForNote } = await import("@/lib/storage/html-embeds");
+          // One copy per source bundle: the cache is keyed by it, and each page of it gets its own path in the copy.
+          address = await copyHtmlEmbedForNote(from, source, to, {
+            onCreated: async (file) => { await batch?.onCreated?.(file); },
+            onBundle: async (record) => { await batch?.onBundle?.(record); },
+          }, createdFolders, bundleCache);
+        } catch (error) {
+          // A page that is already missing before the copy stays linked to where it was (its own namespace, as a missing
+          // image does), so it can't bind to an unrelated file of the destination; the note itself still moves.
+          // A copy that failed part way is not that: it removed its partial bundle and fails the copy (409).
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            if (!rawPath) {
+              const target = markdownAssetSourceTarget(from, source);
+              const hash = /#.*$/.exec(source)?.[0] ?? "";
+              if (target) imageSources[source] = `/api/markdown-assets/raw?document=${encodeURIComponent(target.documentPath)}&asset=${encodeURIComponent(htmlEmbedMarkdownPath(target.assetPath))}${hash}`;
+            }
+            continue;
+          }
+          if (error instanceof StorageError && error.status < 409) continue;
+          throw error;
+        }
+        imageSources[source] = address + suffix;
+        continue;
+      }
       let asset;
       try { asset = await getMarkdownImageAssetBySource(from, source, { authoritative: true }); }
       catch (error) {
@@ -693,7 +1146,7 @@ export async function copyMarkdownImageAssets(from: string, to: string, markdown
           const target = markdownAssetSourceTarget(from, source);
           // Keep its original namespace so an unrelated destination image at
           // the same relative path cannot silently replace the missing image.
-          if (target) imageSources[source] = `/api/markdown-assets/raw?document=${encodeURIComponent(target.documentPath)}&asset=${encodeURIComponent(target.assetPath)}${suffix}`;
+          if (target) imageSources[source] = `/api/markdown-assets/raw?document=${encodeURIComponent(target.documentPath)}&asset=${encodeURIComponent(htmlEmbedMarkdownPath(target.assetPath))}${suffix}`;
           continue;
         }
         // A host that cannot answer (409 and up) is not a missing image: the copy waits rather than leave a stale or absent one.
@@ -844,6 +1297,7 @@ export async function pruneUnusedMarkdownImageAssets(
   documentPath: string,
   markdown: string,
   previousMarkdown = markdown,
+  options: AssetCleanupOptions = {},
 ) {
   await ensureAdminRoot();
   const { notebook, name, pathParts } = splitFilePath(documentPath);
@@ -851,18 +1305,20 @@ export async function pruneUnusedMarkdownImageAssets(
   assertNotSharedItem(notebook, [MARKDOWN_ASSETS_DIR]);
   await stat(filePathFromParts(notebook, pathParts));
 
-  await cleanupMarkdownImageAssets(notebook, [{ documentPath, content: previousMarkdown }], [{ documentPath, content: markdown }]);
+  await cleanupMarkdownImageAssets(notebook, [{ documentPath, content: previousMarkdown }], [{ documentPath, content: markdown }], options);
 }
 
 export async function deleteMarkdownImageSource({
   documentPath,
   imageSource,
   nextMarkdown,
+  keepRecentBundles = true,
+  now,
 }: {
   documentPath: string;
   imageSource: string;
   nextMarkdown?: string;
-}) {
+} & AssetCleanupOptions) {
   await ensureAdminRoot();
 
   const source = imageSource.trim();
@@ -874,6 +1330,13 @@ export async function deleteMarkdownImageSource({
   const rawPath = rawFileSourcePath(source);
 
   if (rawPath) {
+    // A page's bundle is one unit however it is addressed: the whole bundle, with the reference check of a relative address.
+    const [rawNotebook, ...rawRest] = rawPath.split("/");
+    if (rawRest[0] === MARKDOWN_ASSETS_DIR && htmlEmbedBundleFolder(rawRest.join("/"))) {
+      const normalized = markdownAssetPath(rawNotebook, rawRest.join("/")).normalized;
+      assertNotSharedItem(rawNotebook, normalized.split("/"));
+      return removeBundleOf({ documentPath, notebook: rawNotebook, assetPath: normalized, nextMarkdown, keepRecentBundles, now });
+    }
     if (nextMarkdown && referencedRawFilePaths(nextMarkdown).has(rawPath)) {
       return { deleted: false };
     }
@@ -908,6 +1371,7 @@ export async function deleteMarkdownImageSource({
   const { notebook } = splitFilePath(target.documentPath);
   const asset = markdownAssetPath(notebook, target.assetPath);
   assertNotSharedItem(notebook, asset.normalized.split("/"));
+  if (htmlEmbedBundleFolder(asset.normalized)) return removeBundleOf({ documentPath, notebook, assetPath: asset.normalized, nextMarkdown, keepRecentBundles, now });
   const scan = await readMarkdownAssetDocuments(notebook);
   if (!scan.complete || scan.documents.some((document) => document.documentPath !== documentPath &&
     [...referencedMarkdownAssetPaths(document.documentPath, document.content)].some((reference) => reference.toLowerCase() === asset.normalized.toLowerCase()))) {
@@ -918,6 +1382,91 @@ export async function deleteMarkdownImageSource({
   await removeEmptyAssetParents(notebook, path.dirname(asset.targetPath));
 
   return { deleted: true };
+}
+
+/**
+ * Whether any note of any local notebook shows or links to a library path
+ * (`notebook/…`), other than the notes in `except`. A file inside an embedded
+ * page's bundle counts as used when any file of that bundle is. Null when the
+ * notes could not all be read (a notebook that is cut or offline): not "unused".
+ */
+export async function libraryPathInUseByNotes(libraryPath: string, except: readonly string[] = []): Promise<boolean | null> {
+  if (offlineLinkedFolderNames().length) return null;
+  const key = assetPathKey(libraryPath);
+  const bundle = libraryBundleKey(libraryPath);
+  const matches = (candidate: string) => {
+    const other = assetPathKey(candidate);
+    return other === key || (bundle !== null && (other === bundle || other.startsWith(`${bundle}/`)));
+  };
+  for (const notebook of await libraryNotebookNames()) {
+    const { documents, complete } = await readMarkdownAssetDocuments(notebook).catch(() => ({ documents: [] as MarkdownDocument[], complete: false }));
+    if (!complete) return null;
+    for (const document of documents) {
+      if (except.includes(document.documentPath)) continue;
+      for (const asset of referencedMarkdownAssetPaths(document.documentPath, document.content)) if (matches(`${notebook}/${asset}`)) return true;
+      for (const address of libraryAddressedPaths(document.documentPath, document.content)) if (matches(address)) return true;
+      for (const occurrence of markdownPathOccurrences(document.content)) {
+        if (occurrence.kind !== "link" && occurrence.kind !== "html-link") continue;
+        let candidates: string[] = [];
+        try { candidates = linkCandidates(occurrence.value, document.documentPath); } catch { /* A link that can't be read points nowhere. */ }
+        // A link written as the file route's address names its library path too.
+        try { const raw = rawFileSourcePath(occurrence.value); if (raw) candidates.push(raw); } catch { /* Not an address. */ }
+        if (candidates.some(matches)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Removes a file an agent run created (Undo of the run, or rejecting its
+ * review), unless a note shows or links to it by now (`in-use`: it stays). A
+ * note it created goes through the note's own lifecycle: its side files, Python
+ * code and ink, and the images and bundles only it showed.
+ */
+export async function removeAgentCreatedFile(libraryPath: string, absolutePath: string, content: string | null): Promise<"removed" | "in-use"> {
+  const isNote = /\.(md|markdown)$/i.test(libraryPath);
+  if (!isNote && await libraryPathInUseByNotes(libraryPath) !== false) return "in-use";
+  await rm(absolutePath, { force: true });
+  try {
+    // A file inside a notebook's `_assets` is no user path (it has no side files); anything else may.
+    const { notebook, pathParts, name } = splitFilePath(libraryPath);
+    const { removeFileSidecars } = await import("@/lib/storage/sidecars");
+    const { getFileType } = await import("@/lib/storage/file-types");
+    const fileType = getFileType(name);
+    // A file of no known type has no side files.
+    if (fileType) await removeFileSidecars(notebook, pathParts, fileType);
+    if (isNote) await cleanupMarkdownImageAssets(notebook, [{ documentPath: libraryPath, content: content ?? "" }], [], { keepRecentBundles: false });
+  } catch { /* Nothing more to remove, or not a user path. */ }
+  return "removed";
+}
+
+/**
+ * Removes the bundle a file at `assetPath` is in (a delete from the editor,
+ * whatever address named the file): kept when any note, or any address in
+ * another notebook, shows any file of it; retired (recoverable) unless
+ * `keepRecentBundles` is false, and kept while brand new when it is true.
+ */
+async function removeBundleOf({ documentPath, notebook, assetPath, nextMarkdown, keepRecentBundles = true, now }: { documentPath: string; notebook: string; assetPath: string; nextMarkdown?: string } & AssetCleanupOptions) {
+  const bundle = htmlEmbedBundleFolder(assetPath)!;
+  return withBundleTurn(notebook, async () => {
+    const own = notebookAssetReferenceKeys(notebook, documentPath, nextMarkdown ?? "");
+    const scan = await readMarkdownAssetDocuments(notebook);
+    const elsewhere = await rawEmbedsInOtherNotebooks(notebook, { includeOwn: true });
+    const key = `${assetPathKey(bundle)}/`;
+    const shown = (keys: Iterable<string>) => [...keys].some((reference) => reference.startsWith(key));
+    if (!scan.complete || !elsewhere || shown(own) || isShownByAddress(elsewhere, `${notebook}/${assetPath}`) ||
+      scan.documents.some((document) => document.documentPath !== documentPath && shown(notebookAssetReferenceKeys(notebook, document.documentPath, document.content)))) return { deleted: false };
+    const folder = path.dirname(markdownAssetPath(notebook, `${bundle}/placeholder`).targetPath);
+    if (!(await pathExists(folder))) return { deleted: true };
+    const at = now ?? Date.now();
+    if (keepRecentBundles) {
+      if (isRecentBundle(await htmlEmbedBundleState(folder), at)) return { deleted: false };
+      if (!(await retireBundleFolder(notebook, bundle, folder, at))) return { deleted: false };
+    } else await rm(folder, { recursive: true, force: true });
+    await removeEmptyAssetParents(notebook, path.dirname(folder));
+    return { deleted: true };
+  });
 }
 
 function parseDataImageSource(source: string) {

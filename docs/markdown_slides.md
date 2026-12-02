@@ -157,7 +157,7 @@ $columns = [2, 3]
 - An empty column keeps its place, which leaves a gap.
 - Build steps carry across columns: put `--` before a `|||` to make the next
   column appear on a click.
-- Charts, diagrams and live HTML take the width of their column. A diagram is
+- Charts, diagrams and embedded HTML pages take the width of their column. A diagram is
   never taller than the slide body, so a tall one shrinks on its own instead
   of shrinking the slide's text.
 
@@ -187,11 +187,15 @@ Slide bodies use the same Markdown renderer as notes:
 - ```` ```chart ```` blocks: charts from a few lines of YAML or CSV.
 - ```` ```mermaid ```` blocks: flowcharts, sequence, class, state and ER
   diagrams, Gantt charts, pies, mind maps, timelines and more.
-- ```` ```html live ```` blocks: HTML, CSS and JavaScript run in a sandboxed
-  frame, for interactive figures, calculators or custom charts.
+- Embedded HTML pages: `![Title](_assets/<deck folder>/<name>@html/<name>.html)`
+  runs a whole web page (HTML, scripts, styles, data) in a sandboxed frame, for
+  interactive figures, calculators or custom charts. Drop the page, with its
+  files or folder, into the Visual editor to add one. A plain ```` ```html ````
+  block is just code.
 
-The three live blocks follow the deck's `$theme` and print in the PDF. See
-[Charts, diagrams and live HTML](features/charts-and-live-html.md) for their
+Charts, diagrams and embedded pages follow the deck's `$theme` (the page's
+`prefers-color-scheme` follows it too) and print in the PDF. See
+[Charts, diagrams and HTML embeds](features/charts-and-live-html.md) for their
 settings and safety rules.
 
 ### Fitting
@@ -228,7 +232,7 @@ need to save first).
 | ? | List the shortcuts |
 | Esc | Close an overlay, or end the presentation |
 
-Keys pressed inside a live HTML block still move the slides, unless focus is in
+Keys pressed inside an embedded HTML page still move the slides, unless focus is in
 a text field.
 
 ## PDF export
@@ -247,6 +251,6 @@ finish drawing first.
 - `src/components/libera/markdown-slides-viewer.tsx` holds the preview, the
   presenter and the PDF export pages.
 - `src/components/libera/slide-live-blocks.tsx` renders charts, diagrams and
-  live HTML.
+  HTML embeds.
 - The Libera agent's `slide-deck` skill (`src/lib/agent/skills/slide-deck.ts`)
   teaches the agent this format; see [the agent's skills](features/ai-agent.md#slide-deck).

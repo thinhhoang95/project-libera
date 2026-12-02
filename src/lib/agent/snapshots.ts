@@ -490,7 +490,15 @@ async function undoFiles(runId: string, manifest: Manifest, targets: string[]): 
       continue;
     }
     if (!file.existed) {
-      await rm(absolutePath, { force: true });
+      // A file the agent created may be something another note shows or links to by now (a page, a bundle's script): then it stays.
+      // A note it created is removed with its own assets, code and ink, through the note's sidecar lifecycle, not just the file.
+      if (current !== null) {
+        const { removeAgentCreatedFile } = await import("@/lib/storage/markdown-assets");
+        if (await removeAgentCreatedFile(diskPath, absolutePath, current) === "in-use") {
+          results.push({ path: filePath, ...moved, status: "conflict", message: `${diskPath} is shown or linked by a note now (or the notes could not all be read), so it was not removed.` });
+          continue;
+        }
+      } else await rm(absolutePath, { force: true });
       results.push({ path: filePath, ...moved, status: "deleted" });
     } else {
       await writeFile(absolutePath, file.original ?? "", "utf8");

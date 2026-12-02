@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api";
 import { contentDisposition } from "@/lib/content-disposition";
 import { getMarkdownImageAsset, toStorageError } from "@/lib/storage";
+import { decodeMarkdownAssetSource } from "@/lib/storage/paths";
 
 export const runtime = "nodejs";
 
@@ -14,7 +15,8 @@ export async function GET(request: NextRequest) {
 
   try {
     const documentPath = request.nextUrl.searchParams.get("document") ?? "";
-    const assetPath = request.nextUrl.searchParams.get("asset") ?? "";
+    // The parameter carries a Markdown source (searchParams removed the query's encoding); its own encoding is decoded here, once.
+    const assetPath = decodeMarkdownAssetSource(request.nextUrl.searchParams.get("asset") ?? "");
     const asset = await getMarkdownImageAsset(documentPath, assetPath);
 
     return new NextResponse(asset.body, {

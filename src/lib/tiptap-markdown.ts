@@ -417,9 +417,9 @@ const LiberaCodeBlock = CodeBlock.extend({
 export type MarkdownExtensionOptions = {
   /** The Visual editor's citation node view (references/tiptap-citation-view.tsx). */
   citationNodeView?: NodeViewRenderer;
-  /** The Visual editor's code block view, which draws ```chart, ```mermaid and ```html live blocks (tiptap-live-code-block-view.tsx). */
+  /** The Visual editor's code block view, which draws ```chart and ```mermaid blocks (tiptap-live-code-block-view.tsx). */
   codeBlockNodeView?: NodeViewRenderer;
-  /** The Visual editor's image view, which adds Re-run and Code to figures made by a note's Python (tiptap-python-figure-view.ts). */
+  /** The Visual editor's image view: ink blocks, embedded HTML pages (tiptap-html-embed-view.tsx), and Re-run and Code on figures made by a note's Python (tiptap-python-figure-view.ts). */
   imageNodeView?: NodeViewRenderer;
   /** The front matter block's tooltip, in the interface language (lib.tiptapFrontMatter.frontMatterTitle). */
   frontMatterTitle?: string;
@@ -436,7 +436,7 @@ export function createMarkdownExtensions(documentPath: string, options: Markdown
     Code.extend({ excludes: "" }),
     LiberaListItem,
     LiberaOrderedList,
-    // The language attribute keeps the whole info string (`html live`), so it round-trips.
+    // The language attribute keeps the whole info string (`chart height=300`), so it round-trips.
     LiberaCodeBlock.extend(options.codeBlockNodeView ? { addNodeView: () => options.codeBlockNodeView! } : {}),
     LiberaLink.configure({ openOnClick: false }),
     // Before the citation node so `[^1]` is a footnote, not a bracket run.

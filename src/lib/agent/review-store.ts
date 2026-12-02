@@ -260,8 +260,11 @@ export async function revertReviews(paths: string[], baselines: Record<string, s
       const baseline = typeof baselines[filePath] === "string" ? baselines[filePath] : entry.baseline;
       assertNotSharedPath(filePath);
       const deleted = entry.created && baseline === "";
-      if (deleted) await rm(absolutePath, { force: true });
-      else await writeFile(absolutePath, baseline, "utf8");
+      if (deleted) {
+        // A page or bundle file another note shows by now stays; a note goes with its own assets and code.
+        const { removeAgentCreatedFile } = await import("@/lib/storage/markdown-assets");
+        if (await removeAgentCreatedFile(filePath, absolutePath, await readDisk(filePath)) === "in-use") throw new StorageError(`${filePath} is shown or linked by a note now, so it was not removed.`, 409);
+      } else await writeFile(absolutePath, baseline, "utf8");
       await removeEntry(filePath);
       notifySearchChanges([filePath]);
       return deleted ? { path: filePath, status: "deleted" } : { path: filePath, status: "restored", content: baseline };

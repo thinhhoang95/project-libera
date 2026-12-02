@@ -1,4 +1,5 @@
-const { normalizeMathMarkers, DEFAULT_INLINE_MATH_MARKERS, DEFAULT_BLOCK_MATH_MARKERS } = require("./math-markers.cjs");
+const { embedFrameNavigationAllowed, embedPopupAction } = require("./html-embed-policy.cjs");
+const { normalizeMathMarkers,DEFAULT_INLINE_MATH_MARKERS, DEFAULT_BLOCK_MATH_MARKERS } = require("./math-markers.cjs");
 const { normalizeMarkdownHeadingColor, normalizeMarkdownHeadingPalette, normalizeMarkdownBoldLeadIns } = require("./markdown-accents.cjs");
 const { BUILT_IN_EDITOR_THEMES, normalizeEditorThemes, resolveEditorThemes, createEditorThemesFile, parseEditorThemesFile } = require("./editor-themes.cjs");
 const { BUILT_IN_ILLUSTRATION_SETS, normalizeNotebookIllustrations, resolveNotebookIllustrations } = require("./notebook-illustrations.cjs");
@@ -1532,6 +1533,7 @@ function normalizeMarkdownPdfExportInput(input) {
     fileName: sanitizePdfFileName(input.fileName),
     kind: input.kind === "slides" ? "slides" : "document",
     title: typeof input.title === "string" ? input.title : "",
+    trust: input.trust === "local" ? "local" : "shared",
   };
 }
 
@@ -1612,6 +1614,9 @@ async function exportMarkdownPdf(event, input) {
 
   try {
     const exportUrl = new URL("/markdown-export", getRendererOrigin(event.sender));
+    // The hidden window only prints: an embed in it may follow links within its bundle, and opens nothing.
+    guardEmbedFrames(exportWindow.webContents, exportUrl.toString());
+    exportWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
 
     await exportWindow.loadURL(exportUrl.toString());
     await waitForMarkdownPdfExportPage(exportWindow.webContents);
@@ -1620,6 +1625,7 @@ async function exportMarkdownPdf(event, input) {
       documentPath: payload.documentPath,
       kind: payload.kind,
       title: payload.title,
+      trust: payload.trust,
     });
 
     // A deck's page size comes from its slides (@page in the export page);
@@ -2507,6 +2513,20 @@ function applyServerEnv(env) {
   }
 }
 
+/**
+ * An HTML embed's frame may navigate only within its bundle (electron/
+ * html-embed-policy.cjs). Applied to every window that can render embeds.
+ */
+function guardEmbedFrames(contents, appUrl) {
+  contents.on("will-frame-navigate", (event) => {
+    const allowed = embedFrameNavigationAllowed(
+      { frameUrl: event.frame?.url ?? "", initiatorUrl: event.initiator?.url ?? "", targetUrl: event.url },
+      appUrl,
+    );
+    if (!allowed) event.preventDefault();
+  });
+}
+
 function isExternalBrowserUrl(url) {
   try {
     const parsedUrl = new URL(url);
@@ -2804,7 +2824,8 @@ async function createMainWindow(url) {
   const childWindowSizes = new Map([["/markdown-preview", [900, 800]], ["/file-window", [1000, 850]], ["/latex-pdf-window", [900, 1000]]]);
   const childWindowSize = (targetUrl) =>
     isSameOrigin(targetUrl, url) ? childWindowSizes.get(new URL(targetUrl).pathname) : undefined;
-  mainWindow.webContents.setWindowOpenHandler(({ url: targetUrl, frameName }) => {
+  guardEmbedFrames(mainWindow.webContents, url);
+  mainWindow.webContents.setWindowOpenHandler(({ url: targetUrl, frameName, referrer }) => {
     // The detached AI panel: an empty window the page renders the panel into.
     if (DETACHED_PANEL_FRAME_NAMES.has(frameName) && (targetUrl === "about:blank" || targetUrl === "")) {
       return {
@@ -2829,6 +2850,12 @@ async function createMainWindow(url) {
           },
         },
       };
+    }
+    // A popup of an embedded page: https goes to the system browser, nothing else opens.
+    const embedPopup = embedPopupAction({ url: targetUrl, referrerUrl: referrer?.url }, url);
+    if (embedPopup) {
+      if (embedPopup === "external") void shell.openExternal(targetUrl);
+      return { action: "deny" };
     }
     const size = childWindowSize(targetUrl);
     if (size) {
@@ -2869,7 +2896,13 @@ async function createMainWindow(url) {
     }
     enableNativePinch(child.webContents);
     child.setMenuBarVisibility(false);
-    child.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
+    guardEmbedFrames(child.webContents, url);
+    child.webContents.setWindowOpenHandler(({ url: targetUrl, referrer }) => {
+      const embedPopup = embedPopupAction({ url: targetUrl, referrerUrl: referrer?.url }, url);
+      if (embedPopup) {
+        if (embedPopup === "external") void shell.openExternal(targetUrl);
+        return { action: "deny" };
+      }
       if (isExternalBrowserUrl(targetUrl) && !isSameOrigin(targetUrl, url)) {
         void shell.openExternal(targetUrl);
       }

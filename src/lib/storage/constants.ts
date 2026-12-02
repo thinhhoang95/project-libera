@@ -48,6 +48,8 @@ export const PDF_OUTLINES_DIR = "outlines";
 /** Side-cars whose file went away outside Libera, kept until it comes back or for recovery. */
 export const ORPHANED_SIDECARS_DIR = "orphaned-sidecars";
 export const PDF_TEXT_CACHE_DIR = "pdf-text";
+/** HTML embed bundles a save pruned, kept in `.libera/` for a while so an Undo (or a draft) can bring them back (storage/markdown-assets.ts). */
+export const RETIRED_HTML_EMBEDS_DIR = "retired-html-embeds";
 export const ARCHIVE_DIR = "_archive";
 export const MARKDOWN_ASSETS_DIR = "_assets";
 /** Pen strokes for notebook files, mirroring their paths (storage/ink.ts). */

@@ -1,4 +1,5 @@
 import type { EditorView } from "@tiptap/pm/view";
+import { HTML_EMBED_BOX_CLASS, HTML_EMBED_MOUNT_EVENT } from "./html-embeds";
 
 /** The top-level block at the top of the Visual editor's viewport, and how far
  * its top edge sits from the viewport's top edge (negative once scrolled past). */
@@ -39,6 +40,23 @@ export function captureVisualScrollAnchor(view: EditorView, container: HTMLEleme
   return found ? { pos: found.pos, offset: found.rect.top - top } : null;
 }
 
+/**
+ * Asks the embedded pages in the anchor's block to mount now. A frame mounts
+ * when its box is near the viewport, but while the restore is still sizing
+ * things the box that holds the anchor can lie far outside it (a 240 px
+ * placeholder for a page whose saved offset is deep inside it), and then it
+ * would never load and never correct the position. Returns whether there was one.
+ */
+export function mountAnchorEmbeds(view: EditorView, anchor: VisualScrollAnchor) {
+  if (view.isDestroyed || anchor.pos < 0 || anchor.pos >= view.state.doc.content.size) return false;
+  const dom = view.nodeDOM(anchor.pos);
+  if (dom?.nodeType !== 1) return false;
+  const element = dom as Element;
+  const boxes = [...(element.matches(`.${HTML_EMBED_BOX_CLASS}`) ? [element] : []), ...element.querySelectorAll(`.${HTML_EMBED_BOX_CLASS}`)];
+  for (const box of boxes) box.dispatchEvent(new CustomEvent(HTML_EMBED_MOUNT_EVENT));
+  return boxes.length > 0;
+}
+
 /** Scrolls so the anchor's block is back at its saved offset. False when the
  * document no longer has a top-level block at that position. */
 export function applyVisualScrollAnchor(view: EditorView, container: HTMLElement, anchor: VisualScrollAnchor): boolean {
@@ -67,6 +85,8 @@ export function startVisualScrollRestore(
   let active = true;
   function apply() {
     container.scrollLeft = target.left;
+    // Node views mount after the editor does, so this runs again on every resize.
+    if (target.anchor) mountAnchorEmbeds(view, target.anchor);
     if (target.anchor && applyVisualScrollAnchor(view, container, target.anchor)) return;
     container.scrollTop = target.top;
   }

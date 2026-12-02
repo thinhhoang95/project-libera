@@ -32,6 +32,20 @@ test("Markdown and reference images resolve once, while code examples stay untou
   assertLatexImagesIncluded(String.raw`\includegraphics[width=0.75\textwidth]{image-1.png}`, result.images);
 });
 
+test("an embedded HTML page is left out with a note instead of failing the export", async () => {
+  const sources: string[] = [];
+  const body = await photo();
+  const markdown = "![Route graph](_assets/notes/route@html/route.html)\n\n![](/api/files/raw/Course/my_applet.htm)\n\n![Photo](_assets/notes/photo.png)";
+  const result = await prepareLatexImages(markdown, "Course/notes.md", signal, async (_document, source) => {
+    sources.push(source); return { body };
+  });
+  assert.deepEqual(sources, ["_assets/notes/photo.png"], "pages are never loaded as images");
+  assert.equal(result.images.length, 1);
+  assert.ok(result.markdown.includes("*(Interactive page left out: Route graph)*"));
+  assert.ok(result.markdown.includes("*(Interactive page left out: my\\_applet.htm)*"));
+  assert.ok(result.markdown.includes("![Photo](image-1.png)"));
+});
+
 test("image width defaults migrate old preferences and reject invalid widths", () => {
   assert.equal(parseLatexOptions({ ...DEFAULT_LATEX_OPTIONS, imageWidth: undefined }).imageWidth, 0.75);
   for (const imageWidth of [0, -1, 2, NaN, "0.5"]) {

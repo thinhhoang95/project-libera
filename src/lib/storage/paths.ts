@@ -552,14 +552,33 @@ export function rawFileUrl(relativePath: string) {
   return `/api/files/raw/${relativePath.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-export function normalizeMarkdownAssetPath(assetPath: string) {
-  let normalized = assetPath.trim().replace(/^\.\/+/, "");
+/**
+ * A Markdown image source's path as the file path it names: the source is
+ * percent-encoded once (spaces, `%`, parentheses), so each segment is decoded
+ * once, here, and nowhere after. A segment that is not valid percent-encoding
+ * stays as written; one that decodes to a separator is refused.
+ */
+export function decodeMarkdownAssetSource(source: string) {
+  return source
+    .trim()
+    .replace(/^\.\/+/, "")
+    .split("/")
+    .map((part) => {
+      let decoded = part;
+      try {
+        decoded = decodeURIComponent(part);
+      } catch {
+        // Not percent-encoded (a lone `%`): the name as written.
+      }
+      if (/[\\/]/.test(decoded)) throw new StorageError("Markdown asset path is invalid.");
+      return decoded;
+    })
+    .join("/");
+}
 
-  try {
-    normalized = decodeURIComponent(normalized);
-  } catch {
-    // Keep the original string if it is not URI-encoded.
-  }
+/** Checks an asset path that is already decoded (a file path, not a Markdown source); it decodes nothing. */
+export function normalizeMarkdownAssetPath(assetPath: string) {
+  const normalized = assetPath.trim().replace(/^\.\/+/, "");
 
   if (
     !normalized ||

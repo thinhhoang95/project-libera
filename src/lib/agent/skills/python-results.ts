@@ -2,7 +2,7 @@ import { isSharedNotebookPath } from "@/lib/collab/shared-notebook";
 import { markdownImageSources, rewriteMarkdownImageSources } from "@/lib/markdown-image-sources";
 import { getFileType } from "@/lib/storage/file-types";
 import { pathExists } from "@/lib/storage/fs-utils";
-import { markdownAssetPath } from "@/lib/storage/paths";
+import { decodeMarkdownAssetSource, markdownAssetPath } from "@/lib/storage/paths";
 import { migratePythonSidecar } from "@/lib/storage/markdown-assets";
 import { DEFAULT_PYTHON_TIMEOUT_MS, MAX_PYTHON_TIMEOUT_MS, PythonRunError, runPythonSidecar, type PythonCellResult, type PythonRunResult } from "@/lib/python/execute";
 import { installPythonPackages, PYTHON_RUNTIME } from "@/lib/python/runtime";
@@ -232,7 +232,7 @@ function runFigures(context: ToolContext) {
 }
 
 async function figureExists(notebook: string, source: string) {
-  try { return await pathExists(markdownAssetPath(notebook, source.split(/[?#]/, 1)[0]).targetPath); }
+  try { return await pathExists(markdownAssetPath(notebook, decodeMarkdownAssetSource(source.split(/[?#]/, 1)[0])).targetPath); }
   catch { return false; }
 }
 

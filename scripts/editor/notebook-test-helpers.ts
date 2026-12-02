@@ -151,7 +151,7 @@ const describe = (finding: IntegrityFinding) => `${finding.severity} ${finding.c
 // The link and citation indexes are brought up to date lazily by design (when the notebook is next opened, when
 // citations are next listed), so being out of date right after a move is not something it left behind.
 export const LEFTOVER_INFO_CODES: ReadonlySet<string> = new Set([
-  "reviewFileMissing", "agentRunFileMissing", "imageLeftBehind", "imageUnused", "sharedFileNotListed",
+  "reviewFileMissing", "agentRunFileMissing", "imageLeftBehind", "imageUnused", "htmlEmbedUnused", "sharedFileNotListed",
   "indexCorrupt", "globalSearchStale", "globalSearchChanged",
 ]);
 

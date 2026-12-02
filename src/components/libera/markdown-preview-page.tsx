@@ -4,7 +4,7 @@ import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
-import { useNotebookCodeBlockRenderer } from "@/components/libera/slide-live-blocks";
+import { useNotebookCodeBlockRenderer, useNotebookHtmlEmbedRenderer } from "@/components/libera/slide-live-blocks";
 import { useMarkdownAccents } from "@/components/libera/use-markdown-accents";
 import { editorThemeFontStacks, useEditorThemes } from "@/components/libera/use-editor-themes";
 import type { ResolvedEditorThemes } from "../../../electron/editor-themes.cjs";
@@ -32,6 +32,7 @@ export function MarkdownPreviewPage({
   const themes = useEditorThemes(editorThemes);
   const fontFamily = editorThemeFontStacks(themes).rendered;
   const renderCodeBlock = useNotebookCodeBlockRenderer(snapshot?.documentPath, fontFamily);
+  const renderHtmlEmbed = useNotebookHtmlEmbedRenderer(snapshot?.documentPath);
 
   const refresh = useCallback(() => {
     if (!window.opener || window.opener.closed) {
@@ -92,6 +93,7 @@ export function MarkdownPreviewPage({
                 documentPath={snapshot.documentPath}
                 fontFamily={fontFamily}
                 renderCodeBlock={renderCodeBlock}
+                renderHtmlEmbed={renderHtmlEmbed}
               />
             </ReferenceRenderProvider>
           ) : (

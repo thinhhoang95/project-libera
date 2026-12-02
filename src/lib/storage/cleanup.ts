@@ -13,7 +13,7 @@ import { inkFolderPath } from "@/lib/storage/ink";
 import { sharedMayClear, verifyNotebook, type CleanupAction, type IntegrityFinding, type IntegrityLimits } from "@/lib/storage/integrity";
 import { manifestHasFile, readManifestView, type ManifestView } from "@/lib/storage/shared-manifest-view";
 import { fileExistence } from "@/lib/storage/library-links";
-import { assetPathKey, rawEmbedsInOtherNotebooks, unreferencedMarkdownAssets } from "@/lib/storage/markdown-assets";
+import { assetPathKey, isHtmlEmbedBundlePath, isShownByAddress, rawEmbedsInOtherNotebooks, unreferencedMarkdownAssets } from "@/lib/storage/markdown-assets";
 import { deleteReviewKey, findReview, reviewVersion } from "@/lib/storage/markdown-reviews";
 import { assertSafeSegment, getAdminRoot, notebookPath, notebookSystemDirectoryPath, splitFilePath, withReadOnlyStorage } from "@/lib/storage/paths";
 import { refreshNotebookCitations } from "@/lib/storage/reference-citations";
@@ -85,7 +85,7 @@ export type CleanupOutcomes = { removed: number; alreadyAbsent: number; unreadab
 export type CleanupResult = { notebook: string; cleared: number; problems: string[]; outcomes: CleanupOutcomes };
 
 /** For tests: the check's limits, to reproduce a check that could only partly run. */
-export type CleanupOptions = { limits?: Partial<IntegrityLimits> };
+export type CleanupOptions = { limits?: Partial<IntegrityLimits>; /** The clock the grace of an unsaved HTML bundle is measured against. */ now?: number };
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
@@ -116,7 +116,9 @@ function describe(actions: CleanupAction[]): { consequence: string; lost: boolea
     // Ink files of a page the file doesn't have, or drawn on another version of it: the finding says which.
     case "ink-files": return { consequence: `${plural(first.names.length, "ink file")} ${first.names.length === 1 ? "is" : "are"} deleted for good; the file's other ink is kept.`, lost: true };
     case "set-aside": return { consequence: `${plural(actions.length, "side file")} (annotations, outlines, definitions, ink) ${actions.length === 1 ? "is" : "are"} deleted for good: ${actions.length === 1 ? "it" : "they"} no longer come back with ${actions.length === 1 ? "its file" : "their files"}.`, lost: true };
-    case "asset": return first.path.toLowerCase().endsWith(".py")
+    case "asset": return isHtmlEmbedBundlePath(first.path)
+      ? { consequence: "The embedded page and all its files are deleted for good. An open note that is not saved yet and shows it loses it.", lost: true }
+      : first.path.toLowerCase().endsWith(".py")
       ? { consequence: "The Python code is deleted for good.", lost: true }
       : { consequence: "The image is deleted for good. An open note that is not saved yet and shows it loses it.", lost: true };
     case "star": return { consequence: "The star is removed.", lost: false };
@@ -312,7 +314,7 @@ async function subjectOf(notebook: string, action: CleanupAction) {
 }
 
 async function collect(notebook: string, repair: RepairPlan, options: CleanupOptions) {
-  const report = await verifyNotebook(notebook, { limits: options.limits });
+  const report = await verifyNotebook(notebook, { limits: options.limits, now: options.now });
   // What a check that ran only in part found can't be told stale: a loop that protects records may not have run.
   const partial = new Set(report.checks.filter((check) => check.status === "incomplete" || check.status === "failed").map((check) => check.id));
   // Records of a name Try to fix did not pair though a file has the name, and why: several files have it (one of them may be the file; held), or the one file has records of its own
@@ -344,7 +346,8 @@ async function collect(notebook: string, repair: RepairPlan, options: CleanupOpt
       if (isImage(action)) {
         if (embeds === undefined) embeds = await rawEmbedsInOtherNotebooks(notebook, { includeOwn: true });
         if (!embeds) { hold("images-unscanned"); continue; }
-        if (embeds.has(assetPathKey((action as { path: string }).path))) { hold("image-used"); continue; }
+        // A bundle is one unit: an address naming any file of it keeps all of it.
+        if (isShownByAddress(embeds, (action as { path: string }).path)) { hold("image-used"); continue; }
       }
       clear.push(action);
     }
@@ -521,9 +524,10 @@ async function perform(notebook: string, action: CleanupAction, context: Context
         const fresh = await context.images();
         if (!fresh) throw new NoLongerStale(`${action.path}: the notes could not all be read, so it can't be ruled out that one shows it; it is kept.`);
         const key = assetPathKey(action.path);
-        if (fresh.embeds.has(key) || !fresh.unused.has(key)) throw new NoLongerStale(`${action.path} is shown by a note now; it is kept.`);
+        if (isShownByAddress(fresh.embeds, action.path) || !fresh.unused.has(key)) throw new NoLongerStale(`${action.path} is shown by a note now; it is kept.`);
       }
-      const outcome = await remove(notebook, file, version(file), recheck);
+      // A bundle folder goes whole, if it is still the folder (and files) the plan showed.
+      const outcome = await remove(notebook, file, version(file), recheck, { recursive: isHtmlEmbedBundlePath(action.path) });
       if (outcome === "removed") await removeEmptyParents(file, path.join(notebookPath(notebook), MARKDOWN_ASSETS_DIR));
       return outcome;
     }
@@ -610,7 +614,7 @@ async function applyCleanup(name: string, token: string, options: CleanupOptions
     view,
     versions: current.versions,
     images: () => fresh ??= (async () => {
-      const unused = await unreferencedMarkdownAssets(notebook);
+      const unused = await unreferencedMarkdownAssets(notebook, undefined, { now: options.now });
       const embeds = await rawEmbedsInOtherNotebooks(notebook, { includeOwn: true });
       return unused && embeds ? { unused: new Set(unused.map(assetPathKey)), embeds } : null;
     })(),

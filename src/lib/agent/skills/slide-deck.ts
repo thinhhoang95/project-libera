@@ -2,8 +2,8 @@ import type { AgentSkill } from "../tools";
 import { finishLiveBlocks, LIVE_BLOCKS_CHECK, LIVE_BLOCKS_GUIDE } from "./live-blocks";
 
 // Making and editing Markdown Slides decks (*.slides.md): the format, layouts,
-// columns, builds and notes, and the three live blocks (charts, Mermaid
-// diagrams, live HTML; shared with visualization-interactivity-in-markdown in
+// columns, builds and notes, and the live visuals (charts, Mermaid
+// diagrams, embedded HTML pages; shared with visualization-interactivity-in-markdown in
 // live-blocks.ts). The agent writes decks with Edit and Write; its finish pass
 // sends back the deck's warnings and broken ```chart blocks to fix.
 
@@ -19,7 +19,7 @@ A Libera slide deck is one Markdown file named \`*.slides.md\`. It opens in the 
 1. Editing a deck: Read the whole file first. Keep its settings, theme, title style and the way it writes slides; change only what the user asked for.
 2. New deck: Write a file named \`<Name>.slides.md\` in the current notebook (a name without \`.slides.md\` is a normal note, not a deck). Turning a note or document into a deck: Read it, then write a new deck next to it unless the user asks you to replace it.
 3. Plan the talk before writing: a title slide, then one idea per slide, with section dividers for a long deck. Put detail in speaker notes, not on the slide.
-4. Choose the visual for each idea: bullets, a table, an image, a chart for numbers, a Mermaid diagram for a process, structure or timeline, live HTML only for something interactive.
+4. Choose the visual for each idea: bullets, a table, an image, a chart for numbers, a Mermaid diagram for a process, structure or timeline, an embedded HTML page only for something interactive.
 5. After writing, tell the user what the deck contains and that they can present it with **Present slides** or check it in the preview beside the source.
 
 ## Structure
@@ -89,7 +89,7 @@ $columns = [2, 3]
 ![Workflow](images/workflow.png)
 \`\`\`
 
-Any number of columns; equal widths unless \`$columns\` lists relative widths. Charts, diagrams and live HTML take their column's width. A build step before \`|||\` makes the next column appear on a click.
+Any number of columns; equal widths unless \`$columns\` lists relative widths. Charts, diagrams and embedded pages take their column's width. A build step before \`|||\` makes the next column appear on a click.
 
 ## Fitting
 
@@ -104,8 +104,8 @@ ${LIVE_BLOCKS_GUIDE}
 
 - Under a slide title there is room for a chart about 220–280 pixels high; set \`height\` to fit.
 - A wide slide suits \`flowchart LR\`; a diagram in a narrow column suits \`flowchart TD\`. A diagram is never taller than the slide body; a tall one shrinks on its own.
-- Charts, diagrams and live HTML take the width of their column.
-- In the presentation, keys pressed inside live HTML still move the slides, unless focus is in a text field.
+- Charts, diagrams and embedded pages take the width of their column. A deck's pages go in the deck's own assets folder (\`_assets/<folders>/<deck name without .md>\`, as for a note).
+- In the presentation, keys pressed inside an embedded page still move the slides, unless focus is in a text field.
 ${LIVE_BLOCKS_CHECK}`;
 
 export const slideDeckSkill: AgentSkill = {

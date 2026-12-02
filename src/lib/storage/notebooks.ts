@@ -46,7 +46,7 @@ import {
 import type { LiberaNotebookMetadata, LiberaTree } from "@/lib/types";
 import { notifySearchChanges } from "@/lib/storage/search-updates";
 import { remapLastNotebookName } from "@/lib/storage/last-notebook";
-import { assertNotSharedItem, SharedDocumentError, sharedNotebookMarker } from "@/lib/collab/shared-notebook";
+import { assertNotSharedItem, isSharedNotebookPath, SharedDocumentError, sharedNotebookMarker } from "@/lib/collab/shared-notebook";
 
 /** Whether two paths are the same directory on disk (a case-insensitive disk answers for both spellings of a name). */
 async function isSameDirectory(first: string, second: string) {
@@ -151,7 +151,7 @@ function rewriteAssetAddresses(text: string, from: string, to: string) {
  * image by `/api/markdown-assets/raw?document=<note of the renamed notebook>` gets the new name, under the
  * note's own lock and only over the text just read. Returns what failed, or null.
  */
-async function followAssetAddresses(from: string, to: string): Promise<string | null> {
+export async function followAssetAddresses(from: string, to: string): Promise<string | null> {
   const changed: string[] = [];
   const failures: string[] = [];
   for (const notebook of await libraryNotebookNames()) {
@@ -163,6 +163,12 @@ async function followAssetAddresses(from: string, to: string): Promise<string | 
       const { notebook: owner, pathParts } = splitFilePath(document.documentPath);
       const target = filePathFromParts(owner, pathParts);
       try {
+        // A shared note's text changes only through the host, with the text just read as the precondition.
+        if (isSharedNotebookPath(document.documentPath)) {
+          const { rewriteSharedNoteText } = await import("@/lib/storage/shared-move-links");
+          if (await rewriteSharedNoteText(document.documentPath, (text) => rewriteAssetAddresses(text, from, to))) changed.push(document.documentPath);
+          continue;
+        }
         await withPathLocks([target], async () => {
           const bytes = await readFile(target);
           const text = bytes.toString("utf8");

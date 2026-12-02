@@ -305,9 +305,9 @@ Preferences → Markdown → **Accent color** colors headings, list bullets and 
 
 Run the editor's Markdown round-trip regression tests with `npm run test:editor`.
 
-### Charts and live HTML in notes
+### Charts, diagrams and HTML pages in notes
 
-Notes can hold the same charts and interactive HTML as slides. A fenced block tagged `chart` draws a chart from a few lines of settings, one tagged `mermaid` draws a Mermaid diagram (flowcharts, sequence diagrams, Gantt charts, mind maps and more), and one tagged `html live` runs its HTML, CSS, and JavaScript in a sandboxed frame, with Chart.js loaded. In the Visual editor the drawing appears under the block's code, which stays editable; **Insert chart**, **Insert diagram** and **Insert interactive HTML** in the toolbar add a starter block. The Source editor shows them in its preview, and they print in PDF exports. In notes they follow the app's light or dark theme. Shared notebooks get the same protection as slides: a live block waits for **Run** and never has network access. The AI chat and search results show these blocks as code.
+Notes can hold the same charts and diagrams as slides, and whole HTML pages that run. A fenced block tagged `chart` draws a chart from a few lines of settings, and one tagged `mermaid` draws a Mermaid diagram (flowcharts, sequence diagrams, Gantt charts, mind maps and more). In the Visual editor the drawing appears under the block's code, which stays editable; **Insert chart** and **Insert diagram** in the toolbar add a starter block. The Source editor shows them in its preview, and they print in PDF exports. In notes they follow the app's light or dark theme. The AI chat and search results show these blocks as code.
 
 ````markdown
 ```chart
@@ -318,7 +318,15 @@ series: [32, 41, 38, 57]
 ```
 ````
 
-See [Charts and live HTML in slides](#charts-and-live-html-in-slides) for the settings, and [docs/features/charts-and-live-html.md](docs/features/charts-and-live-html.md) for the full guide.
+To run a complete HTML page in a note, such as an interactive visualization saved from an AI chat, drop its `.html` file into the Visual editor, together with the `.js`, `.css` or data files it loads, or drop the whole folder; **Insert → HTML Page…** picks the files instead. Libera copies them into a folder beside the note's other assets and embeds the page as an image of its `.html` file:
+
+```markdown
+![Route graph extraction](_assets/my-note/route-graph@html/route-graph.html)
+```
+
+The page runs, interactive, in a sandboxed frame that grows to fit it: in the Visual editor, the preview, slides and PDF exports. It can load the files in its folder and, in your own notebooks, scripts, styles and data over https; it has no access to Libera, your other files, or your session. In the Visual editor, **Reload** runs it again and **Edit HTML** opens its source. Removing the embed and saving deletes its folder. Shared notebooks cannot add pages yet; a page already in one waits for **Run** and has no network access. The ```` ```html live ```` blocks of earlier versions are retired and now show as code.
+
+See [Charts, diagrams and HTML pages in slides](#charts-diagrams-and-html-pages-in-slides) for the chart settings, and [docs/features/charts-and-live-html.md](docs/features/charts-and-live-html.md) for the full guide.
 
 ### Markdown macros
 
@@ -382,7 +390,7 @@ Right column
 
 Deck settings: `$theme` (`light`, `dark`, `paper`, `night`), `$accent` (any CSS color), `$aspect` (`16:9`, `16:10`, `4:3`), `$fontsize` (body size in canvas pixels, 21 by default), `$footer` (text, or `false` to hide it; author and title by default), `$paginate` (`false` hides slide numbers), `$transition` (`fade`, `slide`, `none`), `$fit` (`false` turns off shrink-to-fit), and `citation-style`. Slide settings: `$title`, `$layout` (`default`, `top`, `center`, `section` for a divider, `blank` for a full-bleed image), `$columns`, `$fontsize`, `$background` (a CSS color), `$fit`, and `$hidden = true`, which keeps a backup slide in the file but out of the presentation and the PDF. Unknown values are listed above the preview.
 
-### Charts and live HTML in slides
+### Charts, diagrams and HTML pages in slides
 
 A fenced code block tagged `chart` draws a chart from a few lines of settings, in YAML or JSON. Charts use the slide's theme and a colorblind-safe palette. They have hover tooltips, show a legend when there are two or more series, and include a table of the data for screen readers. They render in every notebook, shared ones included, because they contain only data.
 
@@ -403,25 +411,11 @@ series:
 - For anything else, `options` is merged into Chart.js's own options, and `datasets` replaces `series` with Chart.js datasets.
 - A mistake in the settings, or a data file that can't be read, shows a message on the slide in place of the chart.
 
-A fenced block tagged `html live` runs its HTML, CSS, and JavaScript like a small web page inside the slide. Chart.js is already loaded as `Chart`. `libera.colors` holds the slide's series palette, and `libera.theme` its colors and whether it is dark. The block grows to fit its content; add `height=400` after `live` for a fixed height. The code runs in a sandboxed frame with no access to Libera, your files, or your session. In your own notebooks it may load scripts, images, and data over https; it cannot reach other addresses, so pictures from the notebook need an https or `data:` URL. Each block starts when it first scrolls into view. Keys pressed inside the frame still move the presentation, unless focus is in a text field. Script errors show under the block in the editor preview.
-
-A responsive Chart.js canvas is half as tall as it is wide, so a full-width one can make the slide shrink to fit. Wrap the canvas in a `<div style="height:300px">` and pass `maintainAspectRatio: false` to set its height yourself.
-
-````markdown
-```html live
-<canvas id="growth"></canvas>
-<script>
-  new Chart(document.getElementById("growth"), {
-    type: "line",
-    data: { labels: [1, 2, 3, 4], datasets: [{ label: "Users", data: [3, 7, 12, 20], borderColor: libera.colors[0] }] },
-  });
-</script>
-```
-````
+An embedded HTML page (see [Charts, diagrams and HTML pages in notes](#charts-diagrams-and-html-pages-in-notes)) runs on a slide too, written the same way: `![Title](_assets/…/name@html/name.html)`. Its color scheme follows the deck's theme, so a page that honors `prefers-color-scheme` matches the slide. The frame grows to fit the page, and each page starts when it first scrolls into view. Keys pressed inside it still move the presentation, unless focus is in a text field. Script errors show under the page in the editor preview.
 
 A fenced block tagged `mermaid` draws a [Mermaid](https://mermaid.js.org/intro/) diagram in the slide's theme: flowcharts, sequence, class, state and ER diagrams, Gantt charts, pies, mind maps, timelines and more. Mermaid runs in strict mode (no scripted clicks or HTML labels), so diagrams render in every notebook, shared ones included.
 
-In a shared notebook, a live block shows a **Run** button instead of running on its own. Once run, it still has no network access. Charts and live blocks print in PDF exports; Libera waits for them to finish drawing first. The same blocks work in notes (see [Charts and live HTML in notes](#charts-and-live-html-in-notes) and [docs/features/charts-and-live-html.md](docs/features/charts-and-live-html.md)).
+In a shared notebook, an embedded page shows a **Run** button instead of running on its own. Once run, it still has no network access. Charts, diagrams and embedded pages print in PDF exports; Libera waits for them to finish drawing first. The same blocks work in notes (see [Charts, diagrams and HTML pages in notes](#charts-diagrams-and-html-pages-in-notes) and [docs/features/charts-and-live-html.md](docs/features/charts-and-live-html.md)).
 
 **Present slides** in the toolbar, or **Present from here** above any slide, starts the presentation in full screen. Advance with →, Space, PageDown, N, or a click; go back with ←, PageUp, P, or a right-click. ↓/↑ skip build steps, and Home/End jump to the first and last slide. Type a number and press Enter to jump to that slide. G opens an overview of every slide, S switches to speaker view (current slide, next step, notes, timer, and clock; T resets the timer), B or `.` blanks the screen black, W or `,` blanks it white, and ? lists the shortcuts. Esc closes an overlay or ends the presentation.
 

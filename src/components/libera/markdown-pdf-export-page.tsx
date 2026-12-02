@@ -4,8 +4,9 @@ import { useTranslations } from "next-intl";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MarkdownRenderer } from "@/components/markdown-renderer";
 import { MarkdownSlidesPrintDocument } from "@/components/libera/markdown-slides-viewer";
-import { useNotebookCodeBlockRenderer, waitForSlideBlocksReady } from "@/components/libera/slide-live-blocks";
+import { useNotebookCodeBlockRenderer, useNotebookHtmlEmbedRenderer, waitForSlideBlocksReady } from "@/components/libera/slide-live-blocks";
 import { parseMarkdownSlides } from "@/lib/markdown-slides";
+import type { ContentTrust } from "@/lib/markdown-sanitize";
 import { ensureUserFonts, whenUserFontsLoaded } from "@/lib/user-fonts";
 import {
   ReferenceRenderProvider,
@@ -23,6 +24,8 @@ type MarkdownPdfExportPayload = {
   documentPath?: string;
   kind?: "document" | "slides";
   title?: string;
+  /** Whether the note is in a shared notebook, when the caller knows; the export window cannot tell. */
+  trust?: ContentTrust;
 };
 
 type PendingRender = {
@@ -43,6 +46,7 @@ function normalizePayload(payload: MarkdownPdfExportPayload): MarkdownPdfExportP
       typeof payload.documentPath === "string" ? payload.documentPath : undefined,
     kind: payload.kind === "slides" ? "slides" : "document",
     title: typeof payload.title === "string" ? payload.title : undefined,
+    trust: payload.trust === "shared" || payload.trust === "local" ? payload.trust : undefined,
   };
 }
 
@@ -128,6 +132,7 @@ export function MarkdownPdfExportPage({
   );
   const documentFontFamily = getRenderedMarkdownFontStack(textFont || DEFAULT_RENDERED_MARKDOWN_FONT_FAMILY);
   const renderCodeBlock = useNotebookCodeBlockRenderer(payload?.documentPath, documentFontFamily, "export");
+  const renderHtmlEmbed = useNotebookHtmlEmbedRenderer(payload?.documentPath, "export", payload?.trust);
 
   useEffect(() => {
     void ensureUserFonts([textFont]);
@@ -208,6 +213,7 @@ export function MarkdownPdfExportPage({
             documentPath={payload.documentPath}
             fontFamily={documentFontFamily}
             mathMarkers={markdownPreferences}
+            trust={payload.trust}
           />
         </ReferenceRenderProvider>
       </main>
@@ -227,6 +233,7 @@ export function MarkdownPdfExportPage({
               documentPath={payload.documentPath}
               fontFamily={documentFontFamily}
               renderCodeBlock={renderCodeBlock}
+              renderHtmlEmbed={renderHtmlEmbed}
             />
           </ReferenceRenderProvider>
         ) : (

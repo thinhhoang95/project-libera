@@ -69,6 +69,12 @@ import type { SmartPasteMode } from "@/lib/markdown-smart-paste";
 import { useHeadingNumbering } from "./heading-numbering-state";
 import { LIVE_BLOCK_TEMPLATES, createLiveCodeBlockNodeView } from "./tiptap-live-code-block-view";
 import { PYTHON_FIGURE_OPEN_CODE_EVENT, createPythonFigureNodeView } from "./tiptap-python-figure-view";
+import { HTML_EMBED_OPEN_SOURCE_EVENT, createHtmlEmbedImageNodeView } from "./tiptap-html-embed-view";
+import { DroppedFolderTooLargeError, droppedFolderEntries, holdsHtmlPage, readDroppedEntries, type DroppedFile } from "./html-embed-drop";
+import { HTML_EMBED_SOURCE_NOTE_MIME, embedSourcesToBringAlong, holdsRelativeHtmlEmbed } from "./html-embed-paste";
+import { htmlEmbedErrorInfo } from "./html-embed-errors";
+import { rewriteMarkdownImageSources } from "@/lib/markdown-image-sources";
+import type { HtmlEmbedPayload } from "@/lib/html-embeds";
 import { createInkImageNodeView } from "./ink/tiptap-ink-block";
 import { inkBlockSource } from "@/lib/ink/block";
 import { createInkId } from "@/lib/ink/types";
@@ -242,6 +248,7 @@ function cachedListHistoryState(current: Editor, shared: boolean): ToolbarListHi
 export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = false, untitled = false, documentPath, value, fontFamily = "system-ui, sans-serif", fontSizePx, lineHeight, markdownZoom, initialViewState, onViewStateChange, onMarkdownZoomChange, onChange, onRegisterDraft, onSave, onOpenFileLink, readSelectionLinks, canStartScreenshotSnip = false, onStartScreenshotSnip, pendingInsertion, onPendingInsertionHandled, collab, sharedStatus, onExpandMacros }: Props) {
   const t = useTranslations("tiptapMarkdownEditor");
   const tPython = useTranslations("tiptapPythonFigureView");
+  const tEmbed = useTranslations("htmlEmbed");
   const frontMatterTitle = useTranslations("lib.tiptapFrontMatter")("frontMatterTitle");
   const tColor = useTranslations("lib.markdownColors.color");
   const tAppMenu = useTranslations("appMenu");
@@ -266,6 +273,7 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
   const [replaceSummary, setReplaceSummary] = useState<{ replaced: number; skipped: number; key: string } | null>(null);
   const replaceSummaryKey = `${find.finder?.key ?? ""}\u0000${find.replacement}`;
   const imageInput = useRef<HTMLInputElement>(null);
+  const htmlInput = useRef<HTMLInputElement>(null);
   const toolbarRef = useHorizontalToolbarScroll();
   const rootRef = useRef<HTMLDivElement>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
@@ -314,11 +322,12 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
   const appliedNumberingRef = useRef<{ editor: Editor; settings: HeadingNumberingSettings } | null>(null);
   // Citation nodes, the `@` popup and the citation popover (references lane).
   const citations = useTiptapCitations();
-  // ```chart and ```html live blocks draw under their code, as in the preview.
+  // ```chart and ```mermaid blocks draw under their code, as in the preview.
   const codeBlockNodeView = useMemo(() => createLiveCodeBlockNodeView(documentPath), [documentPath]);
   // Figures made by the note's Python get Re-run and Code (lib/python/sidecar.ts).
-  // Ink blocks draw as ink surfaces; other images, Python figures included, as before.
-  const imageNodeView = useMemo(() => createInkImageNodeView(documentPath, createPythonFigureNodeView(documentPath, tPython)), [documentPath, tPython]);
+  // Ink blocks draw as ink surfaces, embedded HTML pages run in frames
+  // (lib/html-embeds.ts); other images, Python figures included, as before.
+  const imageNodeView = useMemo(() => createInkImageNodeView(documentPath, createHtmlEmbedImageNodeView(documentPath, createPythonFigureNodeView(documentPath, tPython), untitled)), [documentPath, tPython, untitled]);
   // A quote dragged from a PDF is quoted and cited at the drop point (set below, once the editor exists).
   const referenceNotebook = useReferenceRender()?.notebook ?? null;
   const dropQuoteRef = useRef<(source: PdfQuoteSource, pos: number) => void>(() => undefined);
@@ -368,7 +377,10 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
           // rectangular table selections as well as text and node selections.
           const content = view.state.selection.content().content.toJSON();
           const markdown = editor.markdown?.serialize({ type: "doc", content: content ?? [] }) ?? "";
-          return writeMarkdownClipboard(event, markdown);
+          const written = writeMarkdownClipboard(event, markdown);
+          // A copied embed's path is relative to its notebook: remember the note, so a paste elsewhere can bring the page along.
+          if (written && holdsRelativeHtmlEmbed(markdown)) event.clipboardData?.setData(HTML_EMBED_SOURCE_NOTE_MIME, documentPath);
+          return written;
         },
       },
       handleDrop(view, event, _slice, moved) {
@@ -389,14 +401,20 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
         event.preventDefault();
         setDragging(false);
         const pos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? view.state.selection.from;
-        void insertImages(Array.from(event.dataTransfer.files), pos);
+        void insertDroppedFiles(Array.from(event.dataTransfer.files), droppedFolderEntries(event.dataTransfer), pos);
         return true;
       },
       handlePaste(view, event): boolean {
         const files = Array.from(event.clipboardData?.files ?? []);
+        if (holdsHtmlPage(files)) {
+          event.preventDefault();
+          const dropped = files.map((file) => ({ file, path: file.name }));
+          void withUpload(view.state.selection.from, (upload) => insertHtmlEmbed(dropped, upload));
+          return true;
+        }
         if (files.some(isImage)) {
           event.preventDefault();
-          void insertImages(files, view.state.selection.from);
+          void insertImagesAt(files, view.state.selection.from);
           return true;
         }
         if (!editor || editor.isActive("codeBlock") || editor.isActive("code")) return false;
@@ -404,6 +422,16 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
         // them so the shared history records a paste.
         markPaste();
         const markdown = event.clipboardData?.getData("text/markdown");
+        // Embedded pages copied from a note of another notebook come along: copied into this note's assets first.
+        const pastedText = markdown || event.clipboardData?.getData("text/plain") || "";
+        const copiedFrom = event.clipboardData?.getData(HTML_EMBED_SOURCE_NOTE_MIME);
+        const bringAlong = embedSourcesToBringAlong(pastedText, copiedFrom, documentPath);
+        if (copiedFrom && bringAlong.length) {
+          event.preventDefault();
+          const { from, to } = view.state.selection;
+          void pasteEmbedsFromNote(pastedText, copiedFrom, bringAlong, { from, to });
+          return true;
+        }
         // A throw here would skip preventDefault and leave the paste to the
         // browser, which drops the source (or its colour spans) in unparsed;
         // returning false hands it to ProseMirror's own paste instead.
@@ -474,8 +502,19 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
     if (!dom) return;
     const open = (event: Event) => void onOpenFileLink((event as CustomEvent<{ href: string }>).detail.href);
     dom.addEventListener(PYTHON_FIGURE_OPEN_CODE_EVENT, open);
-    return () => dom.removeEventListener(PYTHON_FIGURE_OPEN_CODE_EVENT, open);
-  }, [editor, onOpenFileLink]);
+    // An embedded page's Edit HTML opens the page's file (a library path) the same way, and says when it cannot.
+    const openHtml = (event: Event) => {
+      void onOpenFileLink((event as CustomEvent<{ href: string }>).detail.href).then(
+        (opened) => { if (!opened) setError(t("couldNotOpenHtmlSource")); },
+        () => setError(t("couldNotOpenHtmlSource")),
+      );
+    };
+    dom.addEventListener(HTML_EMBED_OPEN_SOURCE_EVENT, openHtml);
+    return () => {
+      dom.removeEventListener(PYTHON_FIGURE_OPEN_CODE_EVENT, open);
+      dom.removeEventListener(HTML_EMBED_OPEN_SOURCE_EVENT, openHtml);
+    };
+  }, [editor, onOpenFileLink, t]);
 
   useLayoutEffect(() => {
     if (!editor || !collab) return;
@@ -796,14 +835,129 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
     });
   }
 
-  async function insertImages(files: File[], pos: number) {
+  /**
+   * Runs an upload that ends in an insertion. Its position is registered with
+   * the transaction mapping (`onTransaction`) from the start, so edits made
+   * while a folder is read or files are sent move it.
+   */
+  async function withUpload(pos: number, run: (upload: { pos: number; controller: AbortController }) => Promise<void>) {
+    if (!editor || editor.isDestroyed) return;
+    const upload = { pos, controller: new AbortController() };
+    uploads.current.add(upload);
+    setUploadCount((count) => count + 1);
+    try {
+      await run(upload);
+    } finally {
+      uploads.current.delete(upload);
+      if (!editor.isDestroyed) setUploadCount((count) => count - 1);
+    }
+  }
+
+  /**
+   * A drop or a file choice: an HTML page (with the files dropped with it)
+   * becomes an embed, anything else images. `htmlOnly` (Insert → HTML Page…)
+   * asks for a page, and says so when the choice holds none.
+   */
+  async function insertDroppedFiles(files: File[], folderEntries: FileSystemEntry[] | null, pos: number, htmlOnly = false) {
+    await withUpload(pos, async (upload) => {
+      let dropped: DroppedFile[];
+      try {
+        dropped = folderEntries ? await readDroppedEntries(folderEntries) : files.map((file) => ({ file, path: file.name }));
+      } catch (cause) {
+        if (cause instanceof DroppedFolderTooLargeError) setError(t("droppedFolderTooLarge", { limit: cause.limit }));
+        else setError(t("couldNotReadDroppedFolder"));
+        return;
+      }
+      if (upload.controller.signal.aborted) return;
+      if (holdsHtmlPage(dropped)) await insertHtmlEmbed(dropped, upload);
+      else if (htmlOnly) setError(t("chooseHtmlFile"));
+      else await insertImages(dropped.map((item) => item.file), upload);
+    });
+  }
+
+  /**
+   * Copies an HTML page, and the scripts, styles and data that came with it,
+   * to the note's assets and embeds the page where it was dropped
+   * (lib/html-embeds.ts).
+   */
+  async function insertHtmlEmbed(dropped: DroppedFile[], upload: { pos: number; controller: AbortController }) {
+    if (!editor || editor.isDestroyed) return;
+    if (untitled) { setError(t("saveNoteToEmbedHtml")); return; }
+    setError("");
+    try {
+      const formData = new FormData();
+      formData.append("documentPath", documentPath);
+      for (const item of dropped) {
+        formData.append("file", item.file);
+        formData.append("path", item.path);
+      }
+      const payload = await apiRequest<HtmlEmbedPayload>("/api/html-embeds", { method: "POST", body: formData, signal: upload.controller.signal });
+      if (editor.isDestroyed || upload.controller.signal.aborted) return;
+      // The position is mapped through edits made while the upload is pending.
+      // A page sits between blocks: dropped in a paragraph it goes before or
+      // after it (whichever end is nearer), and it takes an empty one's place.
+      const clamped = Math.max(0, Math.min(upload.pos, editor.state.doc.content.size));
+      const $pos = editor.state.doc.resolve(clamped);
+      let at: number | { from: number; to: number } = clamped;
+      if ($pos.depth > 0 && $pos.parent.isTextblock) {
+        if (!$pos.parent.content.size) at = { from: $pos.before(), to: $pos.after() };
+        else at = $pos.parentOffset * 2 < $pos.parent.content.size ? $pos.before() : $pos.after();
+      }
+      markPaste();
+      const inserted = editor.chain().insertContentAt(at, { type: "image", attrs: { src: payload.assetPath, alt: payload.alt } }).run();
+      // The page is in the note's assets by now; say so, so it is not uploaded again blind.
+      if (!inserted) setError(t("couldNotPlaceEmbed"));
+    } catch (cause) {
+      if (!upload.controller.signal.aborted) setError(embedErrorText(cause, t("couldNotEmbedHtml")));
+    }
+  }
+
+  /** An embed route's refusal in the reader's language (its stable code), else the server's own message. */
+  function embedErrorText(cause: unknown, fallback: string) {
+    const info = htmlEmbedErrorInfo(cause);
+    if (info) return tEmbed(info.key, info.values);
+    return cause instanceof Error ? cause.message : fallback;
+  }
+
+  /**
+   * Pastes Markdown copied from a note of another notebook, with the pages it
+   * embeds: they are copied into this note's assets first (the server reuses
+   * the migration's bundle copy), and the pasted sources point at the copies.
+   * Nothing is pasted when a page cannot come along (a shared notebook, a page
+   * that is gone), so no broken embed is left behind.
+   */
+  async function pasteEmbedsFromNote(text: string, fromDocument: string, sources: string[], range: { from: number; to: number }) {
+    if (!editor || editor.isDestroyed) return;
+    if (untitled) { setError(tEmbed("errorUntitled")); return; }
+    await withUpload(range.from, async (upload) => {
+      setError("");
+      try {
+        const { sources: copied } = await apiRequest<{ sources: Record<string, string> }>("/api/html-embeds/paste", {
+          method: "POST",
+          body: JSON.stringify({ from: fromDocument, to: documentPath, sources }),
+          signal: upload.controller.signal,
+        });
+        if (editor.isDestroyed || upload.controller.signal.aborted) return;
+        const size = editor.state.doc.content.size;
+        const from = Math.max(0, Math.min(upload.pos, size));
+        const to = Math.min(size, from + (range.to - range.from));
+        markPaste();
+        if (!replaceTiptapRangeWithMarkdown(editor, { from, to }, rewriteMarkdownImageSources(text, copied))) setError(t("couldNotPlaceEmbed"));
+      } catch (cause) {
+        if (!upload.controller.signal.aborted) setError(embedErrorText(cause, t("couldNotEmbedHtml")));
+      }
+    });
+  }
+
+  function insertImagesAt(files: File[], pos: number) {
+    return withUpload(pos, (upload) => insertImages(files, upload));
+  }
+
+  async function insertImages(files: File[], upload:{ pos: number; controller: AbortController }) {
     if (!editor || editor.isDestroyed) return;
     const images = files.filter(isImage);
     if (!images.length) { setError(t("chooseImageFormats")); return; }
     setError("");
-    const upload = { pos, controller: new AbortController() };
-    uploads.current.add(upload);
-    setUploadCount((count) => count + 1);
     try {
       for (const file of images) {
         const formData = new FormData();
@@ -824,9 +978,6 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
       }
     } catch (cause) {
       if (!upload.controller.signal.aborted) setError(cause instanceof Error ? cause.message : t("couldNotInsertImage"));
-    } finally {
-      uploads.current.delete(upload);
-      if (!editor.isDestroyed) setUploadCount((count) => count - 1);
     }
   }
 
@@ -938,7 +1089,7 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
         { id: "chart", label: t("menuChart"), onSelect: () => editor.chain().focus().insertContent(LIVE_BLOCK_TEMPLATES.chart).run() },
         { id: "diagram", label: t("menuDiagram"), onSelect: () => editor.chain().focus().insertContent(LIVE_BLOCK_TEMPLATES.diagram).run() },
         { id: "macro-block", label: t("menuMacroBlock"), onSelect: () => editor.chain().focus().insertContent(LIVE_BLOCK_TEMPLATES.macro).run() },
-        { id: "interactive-html", label: t("menuInteractiveHtml"), onSelect: () => editor.chain().focus().insertContent(LIVE_BLOCK_TEMPLATES.html).run() },
+        { id: "interactive-html", label: t("menuInteractiveHtml"), enabled: !untitled, onSelect: () => htmlInput.current?.click() },
       ],
     };
   });
@@ -1162,7 +1313,7 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
           { title: t("insertChart"), icon: ChartColumn, active: false, run: () => editor.chain().focus().insertContent(LIVE_BLOCK_TEMPLATES.chart).run() },
           { title: t("insertDiagram"), icon: Workflow, active: false, run: () => editor.chain().focus().insertContent(LIVE_BLOCK_TEMPLATES.diagram).run() },
           { title: t("insertMacroBlock"), icon: Braces, active: false, run: () => editor.chain().focus().insertContent(LIVE_BLOCK_TEMPLATES.macro).run() },
-          { title: t("insertInteractiveHtml"), icon: CodeXml, active: false, run: () => editor.chain().focus().insertContent(LIVE_BLOCK_TEMPLATES.html).run() },
+          { title: untitled ? t("saveNoteToEmbedHtml") : t("insertInteractiveHtml"), icon: CodeXml, active: false, disabled: untitled, run: () => htmlInput.current?.click() },
         ].map(({ title, icon: Icon, active, disabled, run }: { title: string; icon: typeof List; active: boolean; disabled?: boolean; run: () => void }) => <button key={title} type="button" title={title} aria-label={title} aria-pressed={active} disabled={disabled} className={`${buttonClass} disabled:opacity-40`} onMouseDown={(event) => event.preventDefault()} onClick={run}><Icon className="h-4 w-4" /></button>)}
         <button type="button" title={t("quote")} aria-label={t("quote")} aria-pressed={state.blockquote} className={buttonClass} onMouseDown={(event) => event.preventDefault()} onClick={() => editor.chain().focus().toggleBlockquote().run()}><Quote className="h-4 w-4" /></button>
         <select aria-label={t("boxColor")} className={selectClass} value={state.boxColor} onChange={(event) => {
@@ -1203,14 +1354,15 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
         <FactCheckButton className={buttonClass} documentPath={documentPath} markdown={value} disabled={untitled} />
         <ExpandMacrosButton className={buttonClass} markdown={value} getMarkdown={readMarkdown} onExpand={onExpandMacros} />
         <LatexExportButton documentPath={documentPath} getMarkdown={() => editor.getMarkdown()} />
-        <input ref={imageInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple className="hidden" aria-label={t("chooseImages")} onChange={(event) => { void insertImages(Array.from(event.target.files ?? []), editor.state.selection.from); event.target.value = ""; }} />
+        <input ref={imageInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple className="hidden" aria-label={t("chooseImages")} onChange={(event) => { void insertImagesAt(Array.from(event.target.files ?? []), editor.state.selection.from); event.target.value = ""; }} />
+        <input ref={htmlInput} type="file" accept=".html,.htm,.js,.mjs,.css,.json,.csv,.tsv,.txt,.svg,.png,.jpg,.jpeg,.gif,.webp,.woff,.woff2,.ttf,.otf,.wasm" multiple className="hidden" aria-label={t("chooseHtmlPage")} onChange={(event) => { void insertDroppedFiles(Array.from(event.target.files ?? []), null, editor.state.selection.from, true); event.target.value = ""; }} />
       </div>
       <GalleryPhotoPicker open={galleryPickerOpen} onClose={() => setGalleryPickerOpen(false)} onInsert={async (photos) => {
         // Read the selection first: the photos download before they are placed.
         const pos = editor.state.selection.from;
         const files = await Promise.all(photos.map(galleryPhotoFile));
         setGalleryPickerOpen(false);
-        await insertImages(files, pos);
+        await insertImagesAt(files, pos);
       }} />
       {error ? <div role="alert" className="flex items-center justify-between bg-destructive-muted px-4 py-2 text-sm text-destructive">{error}<button type="button" onClick={() => setError("")}>{t("dismiss")}</button></div> : null}
       <MarkdownTextWidth canvasRef={scrollContainerRef} />
@@ -1225,7 +1377,7 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
             if (!event.defaultPrevented && event.dataTransfer.files.length) {
               event.preventDefault();
               const pos = editor.view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? editor.state.doc.content.size;
-              void insertImages(Array.from(event.dataTransfer.files), pos);
+              void insertDroppedFiles(Array.from(event.dataTransfer.files), droppedFolderEntries(event.dataTransfer), pos);
             }
           }}>
           <TiptapCitationLayer editor={editor} citations={citations}>

@@ -5,6 +5,8 @@ type LiberaMarkdownPdfExportInput = {
   /** "slides" prints a Markdown Slides deck, one slide per page. */
   kind?: "document" | "slides";
   title?: string;
+  /** Whether the note is in a shared notebook: the export window cannot tell, so embedded pages stay gated for "shared". */
+  trust?: "local" | "shared";
 };
 
 type LiberaMarkdownPdfExportResult = {

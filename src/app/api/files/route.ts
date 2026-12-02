@@ -29,7 +29,9 @@ function handleError(error: unknown) {
   const storageError = toStorageError(error);
   // A move that happened but whose result could not be built: say where the file is, so the caller can still retarget.
   const committed = storageError instanceof MoveCommittedError ? { moved: storageError.moved, unfinished: storageError.unfinished, ...(storageError.links ? { links: storageError.links } : {}) } : {};
-  return NextResponse.json({ error: storageError.message, ...committed }, { status: storageError.status });
+  // A refusal the interface words itself (in its language) names a code; the message stays the English text.
+  const clientCode = (storageError as { clientCode?: unknown }).clientCode;
+  return NextResponse.json({ error: storageError.message, ...(typeof clientCode === "string" ? { code: clientCode } : {}), ...committed }, { status: storageError.status });
 }
 
 /**

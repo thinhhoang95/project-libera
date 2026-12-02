@@ -1,5 +1,6 @@
 import type { EditorView as CodeMirrorView } from "@codemirror/view";
 import type { EditorView as ProseMirrorView } from "@tiptap/pm/view";
+import { embedBoxesHeight, embedHeightDriven } from "./embed-scroll-follow";
 import { applyVisualScrollAnchor, captureVisualScrollAnchor } from "./tiptap-scroll-anchor";
 
 /** A position in an editor's text and how far its line sits below the top of
@@ -49,7 +50,10 @@ const CAPTURE_EVENTS = ["scroll", "keyup", "pointerup", "input"] as const;
  * anchor is captured as the reader scrolls or moves the caret, then re-applied
  * on every width change until the width settles or the user takes over, and
  * on content height changes within that window (never outside it, so typing
- * and late-loading images are left alone). Changes to or from zero width (hidden tabs) are left to the tab restore, and
+ * and late-loading images are left alone). The exception is embedded pages:
+ * their frames report their height late, so a height change that comes from
+ * embeds alone is followed, outside the window too, until the reader scrolls,
+ * clicks or types. Changes to or from zero width (hidden tabs) are left to the tab restore, and
  * nothing is applied while `paused()` says another restore is running.
  */
 export function keepScrollOnReflow<Anchor>(container: HTMLElement, adapter: ReflowScrollAnchorAdapter<Anchor>) {
@@ -59,11 +63,14 @@ export function keepScrollOnReflow<Anchor>(container: HTMLElement, adapter: Refl
   const { content } = adapter;
   let width = container.clientWidth;
   let contentHeight = content?.offsetHeight ?? 0;
+  let embedHeight = content ? embedBoxesHeight(content) : 0;
+  // Embed boxes settle late; their height changes are followed until the reader takes over.
+  let followEmbeds = true;
   let followUntil = 0;
   let frame: number | null = null;
 
   const following = () => followUntil > Date.now();
-  const stopFollowing = () => { followUntil = 0; };
+  const stopFollowing = () => { followUntil = 0; followEmbeds = false; };
   function capture() {
     frame = null;
     // Scrolls caused by re-applying the anchor must not replace it.
@@ -90,11 +97,15 @@ export function keepScrollOnReflow<Anchor>(container: HTMLElement, adapter: Refl
   const observer = new ownerWindow.ResizeObserver(() => {
     const previous = width;
     const previousContentHeight = contentHeight;
+    const previousEmbedHeight = embedHeight;
     width = container.clientWidth;
     contentHeight = content?.offsetHeight ?? 0;
+    embedHeight = content ? embedBoxesHeight(content) : 0;
     if (width === previous) {
       // A block settling its height after the width change; does not extend the window.
-      if (contentHeight !== previousContentHeight && anchor && following() && !adapter.paused?.()) apply();
+      const settling = contentHeight !== previousContentHeight && following();
+      const embedsSettling = followEmbeds && embedHeightDriven({ embed: previousEmbedHeight, total: previousContentHeight }, { embed: embedHeight, total: contentHeight });
+      if ((settling || embedsSettling) && anchor && !adapter.paused?.()) apply();
       return;
     }
     if (!width || !previous) {

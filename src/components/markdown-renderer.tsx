@@ -2,7 +2,7 @@
 import { markdownBoxStyle } from "@/lib/markdown-boxes";
 
 import type { CSSProperties, ReactNode } from "react";
-import { memo, useCallback, useMemo, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { createContext, memo, useCallback, useContext, useMemo, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { useTranslations } from "next-intl";
 import type { PreviewCitation, PreviewSourcePosition } from "@/lib/markdown-preview-patch";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
@@ -26,6 +26,7 @@ import {
 } from "@/lib/markdown-file-links";
 import { rehypeLiberaSanitize, type ContentTrust, type SanitizeMessages } from "@/lib/markdown-sanitize";
 import { rehypeBoldLeadIns } from "@/lib/markdown-lead-in";
+import { htmlEmbedFileName, isHtmlEmbedSource } from "@/lib/html-embeds";
 import { getCollabBridge } from "@/lib/collab/ui/bridge";
 import { getCollabStatusStore } from "@/lib/collab/ui/status-store";
 import {
@@ -62,6 +63,12 @@ type MarkdownRendererProps = {
    * returns null for the usual code block.
    */
   renderCodeBlock?: (block: MarkdownCodeBlock) => ReactNode;
+  /**
+   * Renders an HTML embed, an image whose source is an .html page
+   * (lib/html-embeds.ts): notes, the preview window, PDF export and slides
+   * run it in a frame. Without it the page is named, never run.
+   */
+  renderHtmlEmbed?: (embed: { source: string; title: string }) => ReactNode;
   documentPath?: string;
   fontFamily?: string;
   onOpenExternalLink?: (href: string) => void;
@@ -81,7 +88,7 @@ type MarkdownRendererProps = {
 export type MarkdownCodeBlock = {
   code: string;
   language?: string;
-  /** The info string after the language: `html live` has meta "live". */
+  /** The rest of the info string, after the language (`js title="a"` has meta `title="a"`). */
   meta?: string;
 };
 
@@ -107,6 +114,44 @@ function fencedCodeBlock(node: unknown): MarkdownCodeBlock | null {
   const meta = typeof code.data?.meta === "string" ? code.data.meta : undefined;
 
   return { code: hastText(code).replace(/\n$/, ""), language, meta };
+}
+
+/** Whether a paragraph holds images of HTML pages and nothing else but spaces: a page, or several, on their own. */
+function paragraphHoldsOnlyHtmlEmbeds(node: unknown) {
+  const children = ((node as { children?: unknown[] } | undefined)?.children ?? []) as Array<{
+    properties?: { src?: unknown };
+    tagName?: string;
+    type?: string;
+    value?: string;
+  }>;
+  const content = children.filter((child) => !(child.type === "text" && !child.value?.trim()));
+  return content.length > 0 && content.every((child) => child.type === "element" && child.tagName === "img" && isHtmlEmbedSource(String(child.properties?.src ?? "")));
+}
+
+/**
+ * Whether an embed sits where only text may go (inside a paragraph with other
+ * content, a heading or a link). A running page is a block with buttons, which
+ * cannot nest there, so such an embed shows as its `[title]` text instead; a
+ * page on a line of its own (or several, one per line or space-separated)
+ * is promoted to a block by the paragraph renderer.
+ */
+const InlineEmbedContext = createContext(false);
+
+function PhrasingScope({ children }: { children?: ReactNode }) {
+  return <InlineEmbedContext.Provider value={true}>{children}</InlineEmbedContext.Provider>;
+}
+
+/** The image renderer for an HTML page's source. */
+function HtmlEmbedImage({ renderHtmlEmbed, renderImages, source, title }: { renderHtmlEmbed?: (embed: { source: string; title: string }) => ReactNode; renderImages: boolean; source: string; title: string }) {
+  const inline = useContext(InlineEmbedContext);
+  const rendered = renderImages && !inline ? renderHtmlEmbed?.({ source, title }) : undefined;
+  if (rendered) return <>{rendered}</>;
+  // Places that pass no renderHtmlEmbed or no images (chat, search), and embeds among text, name the page instead of running it.
+  return (
+    <span className="markdown-html-embed-placeholder" title={htmlEmbedFileName(source)}>
+      {title ? `[${title}]` : `[${htmlEmbedFileName(source)}]`}
+    </span>
+  );
 }
 
 const NO_SUBSCRIPTION = () => () => {};
@@ -284,6 +329,7 @@ function MarkdownRendererContent({
   renderImages = true,
   contentTrust,
   renderCodeBlock,
+  renderHtmlEmbed,
   macroScope,
 }: MarkdownRendererProps) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -319,7 +365,7 @@ function MarkdownRendererContent({
               {...markdownElementProps(props)}
               className={markdownHeadingClassName(1, className)}
             >
-              {children}
+              <PhrasingScope>{children}</PhrasingScope>
             </h1>
           ),
           h2: ({ children, className, ...props }) => (
@@ -327,7 +373,7 @@ function MarkdownRendererContent({
               {...markdownElementProps(props)}
               className={markdownHeadingClassName(2, className)}
             >
-              {children}
+              <PhrasingScope>{children}</PhrasingScope>
             </h2>
           ),
           h3: ({ children, className, ...props }) => (
@@ -335,7 +381,7 @@ function MarkdownRendererContent({
               {...markdownElementProps(props)}
               className={markdownHeadingClassName(3, className)}
             >
-              {children}
+              <PhrasingScope>{children}</PhrasingScope>
             </h3>
           ),
           h4: ({ children, className, ...props }) => (
@@ -343,7 +389,7 @@ function MarkdownRendererContent({
               {...markdownElementProps(props)}
               className={markdownHeadingClassName(4, className)}
             >
-              {children}
+              <PhrasingScope>{children}</PhrasingScope>
             </h4>
           ),
           h5: ({ children, className, ...props }) => (
@@ -351,7 +397,7 @@ function MarkdownRendererContent({
               {...markdownElementProps(props)}
               className={markdownHeadingClassName(5, className)}
             >
-              {children}
+              <PhrasingScope>{children}</PhrasingScope>
             </h5>
           ),
           h6: ({ children, className, ...props }) => (
@@ -359,10 +405,15 @@ function MarkdownRendererContent({
               {...markdownElementProps(props)}
               className={markdownHeadingClassName(6, className)}
             >
-              {children}
+              <PhrasingScope>{children}</PhrasingScope>
             </h6>
           ),
           p: ({ children, className, ...props }) => {
+            // Embedded pages on their own are blocks, not text in a paragraph.
+            if (paragraphHoldsOnlyHtmlEmbeds(props.node)) {
+              return <div {...markdownElementProps(props)} className={className}>{children}</div>;
+            }
+
             const extendedHeading = parseExtendedMarkdownHeading(children);
 
             if (extendedHeading) {
@@ -389,7 +440,7 @@ function MarkdownRendererContent({
                   className,
                 )}
               >
-                {children}
+                <PhrasingScope>{children}</PhrasingScope>
               </p>
             );
           },
@@ -591,7 +642,9 @@ function MarkdownRendererContent({
               {children}
             </tr>
           ),
-          img: ({ alt, className, src, ...props }) => renderImages ? (
+          img: ({ alt, className, src, ...props }) => isHtmlEmbedSource(typeof src === "string" ? src : "") ? (
+            <HtmlEmbedImage renderHtmlEmbed={renderHtmlEmbed} renderImages={renderImages} source={String(src)} title={alt ?? ""} />
+          ) : renderImages ? (
             // eslint-disable-next-line @next/next/no-img-element -- Markdown images may be authenticated local assets.
             <img
               {...markdownElementProps(props)}
@@ -638,10 +691,10 @@ function MarkdownRendererContent({
                 }
               }}
             >
-              {children}
+              <PhrasingScope>{children}</PhrasingScope>
             </a>
           ),
-  }), [documentPath, onOpenFileLink, onOpenExternalLink, renderCodeBlock, renderImages, textScale]);
+  }), [documentPath, onOpenFileLink, onOpenExternalLink, renderCodeBlock, renderHtmlEmbed, renderImages, textScale]);
 
   useLayoutEffect(() => {
     if (!preparedSources || !rootRef.current) return;

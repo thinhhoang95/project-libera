@@ -31,7 +31,8 @@ import { mapReferencesForCopyText } from "@/lib/references/moves";
 import { rewriteCitationKeys } from "@/lib/references/citation-syntax";
 import { DEFINITIONS_FILE_TYPES } from "@/lib/definitions";
 import { rewriteMarkdownImageSources } from "@/lib/markdown-image-sources";
-import { pythonSidecarPath, withPreviousPythonFigureSources } from "@/lib/python/sidecar";
+import { htmlEmbedMarkdownPath, isHtmlEmbedSource } from "@/lib/html-embeds";
+import { ownsPythonFigureSource, parsePythonFigureSource, previousPythonFigureSources, pythonSidecarPath, withPreviousPythonFigureSources } from "@/lib/python/sidecar";
 import { followCommittedChange } from "@/lib/storage/shared-record-follow";
 import { assertDirectoryExists, copyFileIfExists, pathExists } from "@/lib/storage/fs-utils";
 import {
@@ -1182,6 +1183,11 @@ export async function copyFileIntoSharedDirectory(relativePath: string, destinat
     else sourceBytes = await readFile(filePathFromParts(current.notebook, current.pathParts));
   }
   if (textFile && sourceText === null) sourceText = (sourceBytes ?? Buffer.alloc(0)).toString("utf8");
+  // A shared notebook cannot hold new HTML bundles yet (its assets are shared blobs, one file each): a note embedding pages is
+  // refused before anything is written, never published with a link that goes nowhere.
+  if (fileType === "markdown" && sourceText !== null && markdownImageSources(sourceText).some((source) => isHtmlEmbedSource(source))) {
+    throw Object.assign(new StorageError(`${relativePath} embeds HTML pages, and a shared notebook can't hold them yet, so it was not copied. Copy it to a notebook that is not shared, or remove the embedded pages first.`, 409), { clientCode: "htmlEmbedSharedCopy" });
+  }
 
   const directory = itemPath(destination.notebook, destination.pathParts);
   if (destination.pathParts.length) await assertSharedDirectoryExists(directory, relativeFilePath(destination.notebook, destination.pathParts), "Destination folder was not found.", options);
@@ -1242,6 +1248,7 @@ export async function copyFileIntoSharedDirectory(relativePath: string, destinat
   let keyMap = new Map<string, string>();
   let pdfSeed: import("./protocol/pdf").PdfImportRequest | undefined;
   let copiedImages = 0;
+  const ownFigures: string[] = [];
   let placed: FileOpResult;
   try {
     if (fileType === "markdown" && content !== null) {
@@ -1267,7 +1274,7 @@ export async function copyFileIntoSharedDirectory(relativePath: string, destinat
           if ((error as NodeJS.ErrnoException).code === "ENOENT") {
             // Kept in its original namespace, so an unrelated image of the destination cannot take its place.
             const missingTarget = markdownAssetSourceTarget(relativePath, source);
-            if (missingTarget) imageSources[source] = `/api/markdown-assets/raw?document=${encodeURIComponent(missingTarget.documentPath)}&asset=${encodeURIComponent(missingTarget.assetPath)}`;
+            if (missingTarget) imageSources[source] = `/api/markdown-assets/raw?document=${encodeURIComponent(missingTarget.documentPath)}&asset=${encodeURIComponent(htmlEmbedMarkdownPath(missingTarget.assetPath))}`;
             missing += 1;
             continue;
           }
@@ -1284,6 +1291,12 @@ export async function copyFileIntoSharedDirectory(relativePath: string, destinat
         createdAssets.push({ path: writtenPath, ...(written.fileId ? { fileId: written.fileId } : {}) });
         imageSources[source] = writtenPath.slice(destination.notebook.length + 1);
         copied.set(key, imageSources[source]);
+      }
+      // Figures the source's Python owns keep being its figures in the copy: they sit under a subfolder of their own here, which the
+      // ownership rule (the code's figure folder) does not name, so the copied code lists them (as a move's code does).
+      const previousFigures = python !== null ? previousPythonFigureSources(python) : [];
+      for (const [source, address] of Object.entries(imageSources)) {
+        if (parsePythonFigureSource(source) && ownsPythonFigureSource(relativePath, source, previousFigures) && !address.startsWith("/api/")) ownFigures.push(address);
       }
       content = rewriteMarkdownImageSources(content, imageSources);
       copiedImages = createdAssets.length;
@@ -1343,7 +1356,7 @@ export async function copyFileIntoSharedDirectory(relativePath: string, destinat
   });
   if (owned) {
     const publish = async (what: string, filePath: string, bytes: Uint8Array) => { await step("metadata", what, () => writeSharedBlob(filePath, bytes, { ...options, createOnly: true, ...(placed.fileId ? { ownerFileId: placed.fileId } : {}) })); };
-    if (python !== null) await publish("The Python code", pythonSidecarPath(placedPath), new TextEncoder().encode(withPreviousPythonFigureSources(python, [])));
+    if (python !== null) await publish("The Python code", pythonSidecarPath(placedPath), new TextEncoder().encode(withPreviousPythonFigureSources(python, ownFigures)));
     for (const file of ink) await publish("The ink", `${inkLibraryPath(destination.notebook, placedParts)}/${file.name}`, new Uint8Array(file.bytes));
     if (fileType === "audio") await step("metadata", "The transcript", () => copyTranscript(relativePath, placedPath));
     const copyLocal = (what: string, from: string, to: string) => step("metadata", what, () => copyFileIfExists(from, to, { exclusive: true }));

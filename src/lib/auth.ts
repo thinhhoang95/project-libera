@@ -135,6 +135,20 @@ function verifyToken(token: string | undefined, subject: TokenSubject) {
   }
 }
 
+/**
+ * A signature over `value` with the session secret, for one `purpose`, so a
+ * value signed for one use is never accepted for another. HTML embed frames
+ * (storage/html-embeds.ts) carry one in place of the session cookie, which
+ * their opaque origin cannot send.
+ */
+export function signPurposeValue(purpose: string, value: string) {
+  return createHmac("sha256", getSessionSecret()).update(`${purpose}\0${value}`).digest("base64url");
+}
+
+export function verifyPurposeValue(purpose: string, value: string, signature: string) {
+  return safeEqual(signature, signPurposeValue(purpose, value));
+}
+
 export function createSessionToken() {
   return createToken(SESSION_SUBJECT, SESSION_MAX_AGE_SECONDS);
 }

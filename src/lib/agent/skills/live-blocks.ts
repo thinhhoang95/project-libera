@@ -1,28 +1,32 @@
+import { stat } from "node:fs/promises";
+import { isHtmlEmbedSource } from "@/lib/html-embeds";
+import { markdownImageSources } from "@/lib/markdown-image-sources";
 import { isMarkdownSlidesPath, parseMarkdownSlides } from "@/lib/markdown-slides";
 import { parseSlideChartSpec, slideChartBlocks } from "@/lib/slide-charts";
 import { getFileType } from "@/lib/storage/file-types";
+import { htmlEmbedPageDiskPath } from "@/lib/storage/html-embeds";
 import { readCurrentText, resolve, type ToolContext } from "../tools";
 
 // What the slide-deck and visualization-interactivity-in-markdown skills
-// share: the reference for the three live blocks (```chart, ```mermaid,
-// ```html live), and the finish pass that parses the Markdown files the agent
-// changed and sends back what is wrong with them. Both skills keep their
-// checked versions in one place, so a file is reported once even when both
-// skills are loaded.
+// share: the reference for the two drawing blocks (```chart, ```mermaid) and
+// for embedded HTML pages (lib/html-embeds.ts), and the finish pass that
+// parses the Markdown files the agent changed and sends back what is wrong
+// with them. Both skills keep their checked versions in one place, so a file
+// is reported once even when both skills are loaded.
 
-/** The reference for charts, Mermaid diagrams and live HTML, in notes and slides alike. */
+/** The reference for charts, Mermaid diagrams and embedded HTML pages, in notes and slides alike. */
 export const LIVE_BLOCKS_GUIDE = `
-## Which block to use
+## Which one to use
 
-Three fenced code blocks draw something instead of showing code, in notes and in slide decks:
+Two fenced code blocks draw something instead of showing code, in notes and in slide decks, and a note can embed a whole HTML page that runs:
 
 - A block tagged \`chart\`: a chart from a few lines of settings. Use it for numbers: comparisons, trends, shares, distributions.
 - A block tagged \`mermaid\`: a diagram from Mermaid text. Use it for processes, structures, sequences, timelines and schedules.
-- A block tagged \`html live\`: HTML, CSS and JavaScript run like a small web page. Use it only for what the other two cannot do: something the reader interacts with (a slider, a calculator, a simulation), or a custom visual.
+- An embedded HTML page: a complete page in its own file, embedded like an image. Use it only for what the other two cannot do: something the reader interacts with (a slider, a calculator, a simulation), or a custom visual.
 
-Prefer the simplest block that does the job: a chart over live HTML, a Markdown table when the numbers matter more than their shape. A block tagged only \`html\` (without \`live\`) is shown as code.
+Prefer the simplest that does the job: a chart over an HTML page, a Markdown table when the numbers matter more than their shape. A fenced \`html\` block is only ever shown as code.
 
-They render in the note's preview and the Visual editor (under the block's code), in slides, the presentation and PDF exports. Notes use the app's light or dark theme; slides use the deck's \`$theme\`. They do not render in this chat or in search results, which show their code: to show the user a chart or diagram, put it in a file.
+They render in the note's preview and the Visual editor (a block under its code), in slides, the presentation and PDF exports. Notes use the app's light or dark theme; slides use the deck's \`$theme\`. They do not render in this chat or in search results: to show the user a chart, diagram or page, put it in a file.
 
 ## Charts
 
@@ -63,18 +67,36 @@ flowchart LR
 - \`accTitle: …\` and \`accDescr: …\` lines give the diagram a title and description for screen readers.
 - A syntax error shows Mermaid's message in place of the diagram. You cannot see it, so write syntax you are sure of.
 
-## Live HTML ("applets")
+## Interactive HTML pages ("applets")
 
-\`\`\`\`markdown
-\`\`\`html live height=340
+The page lives in its own file, in a folder whose name ends with \`@html\` inside the note's assets folder, and the note embeds it on a line of its own like an image:
+
+1. The note's assets folder is \`_assets/\` followed by the note's folders and its file name without \`.md\`, each with every run of characters other than letters, digits, \`.\`, \`_\` and \`-\` turned into one \`-\`. For the note \`Course/Physics/Waves and optics.md\` (notebook \`Course\`) it is \`_assets/Physics/Waves-and-optics\`.
+2. Embed it first, where it belongs in the note, on a line of its own, with the page's title as the alt text and the path from \`_assets\` (without the notebook name): \`![Two-slit interference](_assets/Physics/Waves-and-optics/interference@html/interference.html)\`. Pick a short name for the folder (letters, digits, \`-\`), followed by \`@html\`; use a new folder for each page. Edit the note before writing the page: under "modify open files" you may only write into an \`@html\` folder that the open note's text already embeds.
+3. Then write the page with Write: \`Course/_assets/Physics/Waves-and-optics/interference@html/interference.html\` (the notebook name, then the same path). Until the page exists the note shows a missing-page message; the finish check below lists an embed whose page is not there.
+
+\`\`\`\`html
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Compound growth</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.5 system-ui, sans-serif; }
+  body { margin: 0; padding: 12px; }
+  .chart { height: 280px; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
 <label>Rate: <input id="rate" type="range" min="1" max="10" value="5"> <output id="shown">5</output>%</label>
-<div style="height:280px"><canvas id="growth"></canvas></div>
+<div class="chart"><canvas id="growth"></canvas></div>
 <script>
   const input = document.getElementById("rate");
   const chart = new Chart(document.getElementById("growth"), {
     type: "line",
-    data: { labels: [0, 1, 2, 3, 4, 5], datasets: [{ label: "Balance", data: [], borderColor: libera.colors[0] }] },
-    options: { maintainAspectRatio: false },
+    data: { labels: [0, 1, 2, 3, 4, 5], datasets: [{ label: "Balance", data: [] }] },
+    options: { maintainAspectRatio: false, animation: false },
   });
   const draw = () => {
     const rate = Number(input.value) / 100;
@@ -85,21 +107,22 @@ flowchart LR
   input.addEventListener("input", draw);
   draw();
 </script>
-\`\`\`
+</body>
+</html>
 \`\`\`\`
 
-- The block is the body of a small page: write HTML, \`<style>\` and \`<script>\` directly, without \`<html>\` or \`<body>\`.
-- Chart.js is already loaded as \`Chart\`. \`libera.colors\` is the series palette, \`libera.theme\` has the theme's \`foreground\`, \`muted\`, \`rule\` and \`surface\` colors, its \`name\` and whether it is \`dark\`, and \`libera.mode\` is preview, presenter or export. Use them so the applet matches the page, instead of fixed colors.
-- The block grows to fit its content; \`height=400\` after \`live\` fixes its height. A responsive Chart.js canvas is half as tall as it is wide: wrap it in a \`<div>\` with a height and pass \`maintainAspectRatio: false\`.
-- It runs in a sandboxed frame with its own origin: no access to Libera, the user's files, cookies or the page around it, and no \`fetch\` of notebook files. Put the data it needs in the script.
-- In the user's own notebooks it may load scripts, styles, images, fonts and data over https (for example a library from cdn.jsdelivr.net, with an exact version). Notebook images need an https or data: URL. In a shared notebook it waits for the reader to click **Run** and has no network at all, so keep it self-contained there.
-- Script errors show under the block. Keep the code short and readable, and handle input that is out of range.
-- PDF exports print the block's first drawing, so do not hide content the reader needs behind an interaction.
+- Write a complete page: doctype, \`<head>\` with \`<meta charset="utf-8">\` and a \`<title>\`, and \`<body>\`. Scripts, styles and data can be inline, or more files in the same \`@html\` folder loaded by relative path (\`<script src="app.js">\`, \`fetch("data.json")\`, ES modules).
+- The page runs in a sandboxed frame with its own origin: it can read the files of its own \`@html\` folder and nothing else of Libera's: not the user's other files, cookies or the note around it. Put the data it needs in the page or in its folder.
+- In the user's own notebooks it may load libraries, styles, fonts and data over https (a library from cdn.jsdelivr.net, with an exact version). Embedded pages cannot be added to shared notebooks yet: there, use a chart or diagram, or describe the page.
+- The frame grows to the page's height. Let the content set the height: no \`height: 100vh\` or full-window layouts, and give a chart canvas a container with a fixed height.
+- The page follows the reader's light or dark theme through \`prefers-color-scheme\`: set \`color-scheme: light dark\` and choose colors that work in both, or set its own background.
+- Script errors show under the page. PDF exports print the page as it first draws, so do not hide what the reader needs behind an interaction.
+- To change an embedded page, Read and Edit its file; the embed line in the note stays the same. A note's \`.md\` text shows only the embed line, so Read the page itself before changing it.
 `;
 
 const CHECK_STATE = "markdown-live-blocks";
 
-/** What a parse can tell is wrong with a Markdown file: broken chart settings, and a deck's invalid settings. */
+/** What a parse can tell is wrong with a Markdown file: broken chart settings, and a deck's invalid settings. (Missing embedded pages are checked on disk, by the finish pass.) */
 export function markdownLiveBlockProblems(source: string, { deck = false } = {}) {
   const problems = deck ? parseMarkdownSlides(source).diagnostics.map((item) => (item.line ? `line ${item.line}: ${item.message}` : item.message)) : [];
 
@@ -108,6 +131,22 @@ export function markdownLiveBlockProblems(source: string, { deck = false } = {})
     if ("error" in parsed) problems.push(`line ${block.line}, chart: ${parsed.error}`);
   }
 
+  return problems;
+}
+
+/** Embedded HTML pages (lib/html-embeds.ts) a note shows whose file is not there: the path is the likeliest mistake. */
+async function missingEmbeddedPages(documentPath: string, markdown: string) {
+  const problems: string[] = [];
+  for (const source of markdownImageSources(markdown)) {
+    if (!isHtmlEmbedSource(source)) continue;
+    let found = false;
+    try {
+      found = (await stat(htmlEmbedPageDiskPath(documentPath, source))).isFile();
+    } catch {
+      found = false;
+    }
+    if (!found) problems.push(`the embedded page ${source} is not there. Write the page at that path (after the notebook name), or correct the path.`);
+  }
   return problems;
 }
 
@@ -131,15 +170,16 @@ export async function finishLiveBlocks(context: ToolContext, { final }: { final:
     if (!current || checked.get(path) === current.content) continue;
     checked.set(path, current.content);
     const problems = markdownLiveBlockProblems(current.content, { deck: isMarkdownSlidesPath(path) });
+    problems.push(...await missingEmbeddedPages(path, current.content));
     if (problems.length) reports.push(`${path}:\n${problems.map((problem) => `- ${problem}`).join("\n")}`);
   }
 
-  return reports.length ? `The check of your charts and slide settings found problems. Fix them with Edit, then finish again.\n\n${reports.join("\n\n")}` : null;
+  return reports.length ? `The check of your charts, embedded pages and slide settings found problems. Fix them with Edit, then finish again.\n\n${reports.join("\n\n")}` : null;
 }
 
 /** How the finish check works, for the end of both skills' instructions. */
 export const LIVE_BLOCKS_CHECK = `
 ## The check when you finish
 
-When you finish a reply, Libera parses every Markdown file you changed. Chart blocks whose settings do not parse, and invalid slide-deck settings, come back to you with line numbers: fix them and finish again. The check cannot see the page, so it does not catch Mermaid syntax errors, script errors in live HTML or overfull slides; the user sees those in the preview.
+When you finish a reply, Libera parses every Markdown file you changed. Chart blocks whose settings do not parse, invalid slide-deck settings and embedded HTML pages whose file is missing come back to you: fix them and finish again. The check cannot see the page, so it does not catch Mermaid syntax errors, script errors in an HTML page or overfull slides; the user sees those in the preview.
 `;

@@ -259,3 +259,20 @@ export async function followSharedMovedLinks(moves: readonly PathMove[], { local
     };
   }
 }
+
+/**
+ * Rewrites a shared note's text through the host: `rewrite` gets the text just read and returns the next
+ * one (the same when nothing changes), and the write lands only if the note is still the text just read
+ * (read and planned once more when it moved, then refused). Returns whether the note changed.
+ */
+export async function rewriteSharedNoteText(notePath: string, rewrite: (text: string) => string): Promise<boolean> {
+  for (let attempt = 0; ; attempt += 1) {
+    const note = await openSharedNote(notePath);
+    if (!note.editable) throw new Error("This account cannot edit the note.");
+    const next = rewrite(note.text);
+    if (next === note.text) return false;
+    const result = await note.write(next);
+    if (!result.conflict) return result.applied;
+    if (attempt >= 1) throw new Error("The note changed while its images were being updated.");
+  }
+}

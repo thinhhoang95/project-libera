@@ -24,13 +24,19 @@ export function markdownAssetsDirectoryName(markdownName: string) {
 }
 
 /**
- * A note's Python sidecar, `_assets/…/<note>/<note>.py` (lib/python/sidecar.ts):
- * the one kind of file in _assets that opens, saves and is edited by the
- * agent like a file of the notebook. The tree and search still leave it out.
+ * A note's Python sidecar, `_assets/…/<note>/<note>.py` (lib/python/sidecar.ts),
+ * or a file of an embedded HTML page's bundle, `_assets/…/<name>@html/…`
+ * (lib/html-embeds.ts): the kinds of file in _assets that open, save and are
+ * edited by the agent like files of the notebook. The tree and search still
+ * leave them out.
  */
 export function isAssetSidecarPath(pathParts: readonly string[]) {
-  return pathParts.length >= 3 && pathParts[0] === MARKDOWN_ASSETS_DIR && /\.py$/i.test(pathParts.at(-1) ?? "");
+  if (pathParts.length < 3 || pathParts[0] !== MARKDOWN_ASSETS_DIR) return false;
+  return /\.py$/i.test(pathParts.at(-1) ?? "") || pathParts.slice(1, -1).some((part) => part.length > HTML_EMBED_FOLDER_SUFFIX.length && part.endsWith(HTML_EMBED_FOLDER_SUFFIX));
 }
+
+/** The suffix of an embedded HTML page's bundle folder (lib/html-embeds.ts, which imports this module). */
+export const HTML_EMBED_FOLDER_SUFFIX = "@html";
 
 /** A note's assets folder relative to its notebook; image sources start with it. */
 export function markdownAssetsFolder(markdownPathParts: string[]) {

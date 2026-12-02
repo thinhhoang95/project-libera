@@ -4230,7 +4230,6 @@
             "deep-list": "Danh sách lồng sâu hơn mức LaTeX cho phép đã được gộp vào danh sách bao quanh.",
             "box-color": "Khối có màu đã được ghi như trích dẫn thường: màu của nó đã bị bỏ. Hãy nạp tcolorbox trong phần mở đầu (preamble) để giữ màu.",
             "diagram": "{count, plural, one {# sơ đồ ({detail}) được dán dưới dạng mã: LaTeX không thể vẽ nó.} other {# sơ đồ ({detail}) được dán dưới dạng mã: LaTeX không thể vẽ chúng.}}",
-            "html-live": "Một khối HTML tương tác đã được dán dưới dạng mã: LaTeX không thể chạy nó.",
             "unsafe-math": "{count, plural, one {# công thức có thể thoát khỏi chế độ toán hoặc đọc tệp nên đã được dán dưới dạng văn bản.} other {# công thức có thể thoát khỏi chế độ toán hoặc đọc tệp nên đã được dán dưới dạng văn bản.}}",
             "inline-display": "Công thức hiển thị nằm giữa đoạn văn đã được viết nội tuyến.",
             "html": "Một phần HTML không có tương đương trong LaTeX: các thẻ đã bị xóa và nội dung văn bản được giữ lại.",
@@ -4251,7 +4250,8 @@
             "script": "Một phần văn bản nằm trong hệ chữ mà pdfLaTeX có thể không dàn trang được: hãy biên dịch bằng XeLaTeX hoặc LuaLaTeX nếu có lỗi.",
             "cyclic-footnote": "Một chú thích cuối trang tự tham chiếu đến chính nó đã được giữ nguyên như đã viết.",
             "nested-footnote": "Chú thích cuối trang nằm trong một chú thích cuối trang khác đã được viết trong ngoặc đơn.",
-            "cite-keys": "{count, plural, one {# khóa trích dẫn không có trong danh mục tài liệu.} other {# khóa trích dẫn không có trong danh mục tài liệu.}}"
+            "cite-keys": "{count, plural, one {# khóa trích dẫn không có trong danh mục tài liệu.} other {# khóa trích dẫn không có trong danh mục tài liệu.}}",
+            "html-embed": "Một trang HTML được nhúng đã bị bỏ qua: LaTeX không thể chạy nó."
           }
         }
       }
@@ -4467,6 +4467,15 @@
         "globalSearchChanged": "Tìm kiếm chung đang giữ nội dung của một tệp cũ cho {count, plural, one {# đường dẫn} other {# đường dẫn}}; nó sẽ cập nhật lần chạy tiếp theo.",
         "globalSearchMissing": "Tìm kiếm chung chưa có mục nào cho {count, plural, one {# tệp} other {# tệp}}; nó sẽ cập nhật lần chạy tiếp theo.",
         "globalSearchSkipped": "Tìm kiếm toàn cục chưa được so sánh với sổ tay: không thể đọc chỉ mục của nó mà không mở để ghi.",
+        "htmlEmbedCaseMismatch": "Hiển thị {target}, nhưng tệp trên đĩa được viết là {actual}. Đĩa không phân biệt chữ hoa chữ thường vẫn mở được tệp ở đây; máy tính khác, hoặc bản sao qua đồng bộ, có thể không mở được.",
+        "htmlEmbedConflictCopy": "Một bản sao của tệp hoặc thư mục của trang nhúng do xung đột đồng bộ tạo ra (bản sao đánh số hoặc mang tên thiết bị của một tệp vẫn còn đó).",
+        "htmlEmbedConflictCopyFix": "So sánh với bản gốc và xóa bản bạn không cần. Ghi chú hiển thị bản gốc.",
+        "htmlEmbedMovedPage": "Hiển thị {target}, hiện bị thiếu, nhưng có một trang trông giống nó ở {actual}.",
+        "htmlEmbedNoPage": "Một ghi chú hiển thị trang HTML từ thư mục này, nhưng thư mục không có trang HTML nào.",
+        "htmlEmbedNoPageFix": "Đặt lại trang vào thư mục, hoặc chèn lại trang.",
+        "htmlEmbedRepointFix": "Trỏ trang của ghi chú tới {actual}.",
+        "htmlEmbedUnused": "Một trang HTML nhúng, cùng các tệp của nó, mà không ghi chú nào hiển thị (một ghi chú đang mở nhưng chưa lưu có thể vẫn dùng nó).",
+        "htmlEmbedUnusedFix": "Có thể xóa khi không ghi chú nào cần đến nó.",
         "imageAddressUnreadable": "Không thể đọc địa chỉ hình ảnh \"{source}\".",
         "imageLeftBehind": "Có một hình ảnh không được ghi chú nào hiển thị, nhưng một ghi chú hiển thị một hình ảnh bị thiếu cùng tên: có lẽ là hình này, bị bỏ lại khi ghi chú được di chuyển.",
         "imageLeftBehindFix": "Trỏ hình ảnh của ghi chú đến tệp này, hoặc chèn lại.",
@@ -4605,7 +4614,7 @@
           "records": "Dấu sao, thẻ, rà soát và lịch sử hoàn tác",
           "references": "Tệp đính kèm tài liệu tham khảo và liên kết .bib",
           "sidecars": "Chú thích, nét mực, bản chép lời và các tệp phụ khác",
-          "migrations": "Di chuyển dữ liệu",
+          "migrations": "Di chuyển dữ liệu",
           "sharing": "Tệp của sổ tay dùng chung"
         },
         "orphanSideFileMoved": "{kind} đã lưu của {path}, không có trong sổ tay, thuộc về {moved}: cùng một tệp đã được chuyển ra ngoài ứng dụng. Chúng sẽ được đưa trở lại vào đó lần mở sổ tay tiếp theo.",
@@ -7371,12 +7380,7 @@
   "slideLiveBlocks": {
     "chartDefault": "Biểu đồ",
     "couldNotReadFile": "Không thể đọc {file} ({status}).",
-    "gate": "{context, select, note {Khối này} other {Trang này}} có nội dung HTML tương tác từ một sổ tay dùng chung.",
-    "interactiveContent": "Nội dung tương tác",
-    "interactiveSlideContent": "Nội dung trang trình chiếu tương tác",
-    "runIt": "Chạy (không cần truy cập mạng)",
-    "saveDeckToRead": "Lưu bản trình chiếu để đọc dữ liệu biểu đồ từ tệp.",
-    "scriptError": "Lỗi tập lệnh: {message}"
+    "saveDeckToRead": "Lưu bản trình chiếu để đọc dữ liệu biểu đồ từ tệp."
   },
   "spending": {
     "spendingFormat": {
@@ -7667,7 +7671,7 @@
     "menuChart": "Biểu đồ",
     "menuDiagram": "Sơ đồ",
     "menuMacroBlock": "Khối macro",
-    "menuInteractiveHtml": "HTML tương tác",
+    "menuInteractiveHtml": "Trang HTML…",
     "fontSizeValue": "{size} px",
     "headingLevel": "Tiêu đề {level}",
     "textStyle": "Kiểu chữ",
@@ -7692,7 +7696,7 @@
     "insertChart": "Chèn biểu đồ",
     "insertDiagram": "Chèn sơ đồ",
     "insertMacroBlock": "Chèn khối macro",
-    "insertInteractiveHtml": "Chèn HTML tương tác",
+    "insertInteractiveHtml": "Nhúng một trang HTML cùng tập lệnh và kiểu của nó (hoặc thả trang vào ghi chú)",
     "quote": "Trích dẫn",
     "boxColor": "Màu khung",
     "defaultGreyBoxLower": "Khung xám mặc định",
@@ -7728,7 +7732,15 @@
     "latexEquation": "Công thức LaTeX",
     "displayEquationOnOwnLine": "Hiển thị công thức trên dòng riêng",
     "equationPreview": "Xem trước công thức",
-    "applyLink": "Áp dụng liên kết"
+    "applyLink": "Áp dụng liên kết",
+    "saveNoteToEmbedHtml": "Lưu ghi chú trước khi nhúng một trang HTML.",
+    "couldNotEmbedHtml": "Không thể nhúng trang HTML.",
+    "couldNotReadDroppedFolder": "Không thể đọc thư mục được thả vào.",
+    "droppedFolderTooLarge": "Thư mục này có hơn {limit} tệp nên chưa nhúng gì cả. Hãy thả thư mục nhỏ hơn, hoặc trang cùng các tệp nó dùng.",
+    "chooseHtmlFile": "Hãy chọn một trang .html để nhúng, cùng các tập lệnh, kiểu dáng hoặc dữ liệu mà nó dùng.",
+    "couldNotPlaceEmbed": "Trang đã được thêm vào các tệp của ghi chú nhưng không đặt được vào ghi chú. Hãy thả lại vào vị trí bạn muốn.",
+    "couldNotOpenHtmlSource": "Không thể mở tệp của trang đã nhúng.",
+    "chooseHtmlPage": "Chọn một trang HTML và các tệp của nó"
   },
   "tiptapPythonFigureView": {
     "codeButton": "Mã",
@@ -7759,6 +7771,7 @@
     "citationKeysLatexError": "Các khóa trích dẫn này không thể chèn vào LaTeX. Hãy đổi tên các khóa có khoảng trắng, dấu phẩy, dấu ngoặc nhọn, dấu gạch chéo ngược hoặc dấu phần trăm trước.",
     "clearRecentError": "Không thể xóa thư mục gần đây.",
     "copyFileError": "Không thể sao chép tệp.",
+    "copyHtmlToSharedError": "Ghi chú này nhúng các trang HTML, mà sổ tay chia sẻ chưa thể chứa chúng, nên chưa được sao chép. Hãy sao chép sang một sổ tay không chia sẻ, hoặc gỡ các trang đã nhúng trước.",
     "copyFileNameRequired": "Cần nhập tên tệp sao chép.",
     "createFolderError": "Không thể tạo thư mục.",
     "createNoteError": "Không thể tạo ghi chú.",
@@ -8483,5 +8496,25 @@
     "removeStep": "Xoá bước {number}",
     "addStep": "Thêm thành bước",
     "addStepTitle": "Thêm phép tìm và thay hiện tại làm bước tiếp theo của công thức"
+  },
+  "htmlEmbed": {
+    "editSourceTitle": "Sửa {file}",
+    "errorCaseClash": "“{first}” và “{second}” chỉ khác nhau ở chữ hoa/thường nên trên một số hệ thống tệp này sẽ ghi đè tệp kia. Hãy đổi tên một tệp rồi thử lại.",
+    "errorInvalidAddress": "Địa chỉ của trang nhúng không hợp lệ.",
+    "errorNoPage": "Hãy chọn một trang HTML (.html) để nhúng.",
+    "errorPageMissing": "Không tìm thấy trang đã nhúng.",
+    "errorShared": "Chưa thể nhúng trang HTML vào sổ tay được chia sẻ.",
+    "errorTooLarge": "Một trang HTML nhúng có thể chứa tối đa {mb} MB.",
+    "errorTooManyFiles": "Một trang HTML nhúng có thể chứa tối đa {limit} tệp.",
+    "errorUntitled": "Hãy lưu ghi chú trước khi nhúng trang HTML.",
+    "frameTitle": "Trang nhúng: {title}",
+    "gate": "{context, select, note {Ghi chú này} other {Trang chiếu này}} nhúng trang HTML “{title}” từ một sổ tay dùng chung.",
+    "loadError": "Không thể hiển thị “{title}”: {message}",
+    "notReady": "Trang “{title}” chưa sẵn sàng kịp lúc nên không được hiển thị.",
+    "page": "Trang HTML",
+    "reloadTitle": "Tải lại trang",
+    "runIt": "Chạy (không cần truy cập mạng)",
+    "saveToShow": "Lưu ghi chú để hiển thị trang HTML được nhúng.",
+    "scriptError": "Lỗi tập lệnh: {message}"
   }
 }

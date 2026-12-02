@@ -907,7 +907,10 @@ export async function reconcileInkFolders(notebook: string, files: Array<{ path:
       const source = record.source ? { size: record.source.size, contentHash: record.source.sha256 } : null;
       // The file may be back under another spelling of its name: that keeps the ink, as the exact path would.
       const exists = async (libraryPath: string) => { const there = await fileExists(libraryPath, existence); return there !== false ? there : (await foldedAliasOf(libraryPath, listings)) !== null; };
-      if (age > ORPHAN_RETENTION_MS && !(await mayBeBack({ originalPath: record.originalPath, source }, files, hashes, exists))) await rm(directory, { recursive: true, force: true });
+      // A note's ink has no content identity: a note moved with its folder outside Libera cannot be recognized, and its strokes are the
+      // user's work, so they are never expired here. They stay listed by Check Notebook as set-aside files.
+      const unidentified = !record.source && getFileType(record.originalPath) === "markdown";
+      if (age > ORPHAN_RETENTION_MS && !unidentified && !(await mayBeBack({ originalPath: record.originalPath, source }, files, hashes, exists))) await rm(directory, { recursive: true, force: true });
     } catch (error) { failed(error); }
   }
 

@@ -716,3 +716,35 @@ export function decodeText(bytes: Uint8Array): string | null {
 export function encodeText(text: string): Buffer {
   return Buffer.from(text, "utf8");
 }
+
+/**
+ * Members of embedded-page bundles (`...@html` folders, lib/html-embeds.ts) that
+ * sharing leaves out, as `path (reason)`: hidden and ignored names, symlinks,
+ * names a manifest cannot hold and files over `maxBytes`. A page that loads such
+ * a file from its folder would lose it for everyone else, so the share result
+ * lists them. Reporting only: what is shareable does not change.
+ */
+export async function htmlBundleMembersNotShared(root: string, walked: { relative: string; kind: string }[], maxBytes: number): Promise<string[]> {
+  const left: string[] = [];
+  const bundles = walked.filter((item) => item.kind === "folder" && /@html$/i.test(item.relative.split("/").at(-1) ?? ""));
+  const visit = async (directory: string, relative: string) => {
+    let names: string[];
+    try {
+      names = (await fs.readdir(directory)).sort();
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const member = `${relative}/${name}`;
+      const stats = await statIfExists(path.join(directory, name));
+      if (!stats) continue;
+      if (stats.isSymbolicLink()) left.push(`${member} (a link)`);
+      else if (isIgnoredName(name)) left.push(`${member} (hidden or temporary file)`);
+      else if (manifestPathError(member) !== null) left.push(`${member} (a name sharing cannot hold)`);
+      else if (stats.isDirectory()) await visit(path.join(directory, name), member);
+      else if (stats.isFile() && stats.size > maxBytes) left.push(`${member} (over ${Math.round(maxBytes / (1024 * 1024))} MB)`);
+    }
+  };
+  for (const bundle of bundles) await visit(path.join(root, ...bundle.relative.split("/")), bundle.relative);
+  return left;
+}

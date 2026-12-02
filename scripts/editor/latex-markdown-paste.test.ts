@@ -1060,8 +1060,12 @@ test("visual editor: font size becomes a size switch, line spacing a warning", (
 });
 
 test("visual editor: an interactive HTML block and front matter each warn", () => {
-  assert.ok(markdownToLatex("```html live\n<b>x</b>\n```").warnings.some((item) => item.code === "html-live"));
-  assert.ok(!markdownToLatex("```html\n<b>x</b>\n```").warnings.some((item) => item.code === "html-live"));
+  // An embedded HTML page (lib/html-embeds.ts) is left out with a comment; an ```html block is only code.
+  const embed = markdownToLatex("![Growth](_assets/note/growth@html/growth.html)");
+  assert.ok(embed.warnings.some((item) => item.code === "html-embed"));
+  assert.ok(!embed.latex.includes("includegraphics"), embed.latex);
+  assert.match(embed.latex, /% Interactive HTML page, not exported: _assets\/note\/growth@html\/growth\.html/);
+  assert.ok(!markdownToLatex("```html\n<b>x</b>\n```").warnings.some((item) => item.code === "html-embed"));
   assert.ok(markdownToLatex("---\ntitle: T\n---\n\nText").warnings.some((item) => item.code === "front-matter"));
 });
 

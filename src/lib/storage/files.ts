@@ -54,6 +54,7 @@ import {
   pruneUnusedMarkdownImageAssets,
   pythonCodeAt,
 } from "@/lib/storage/markdown-assets";
+import { pythonSidecarPath } from "@/lib/python/sidecar";
 import {
   assertSafeSegment,
   audioPeaksPath,
@@ -329,7 +330,12 @@ export async function assertLocalFileIdentity(relativePath: string, expectedFile
  * rewrite takes each note's own), paths in notes follow (move-links.ts).
  */
 async function performFileMove(move: FileMove, options: LocalFileActionOptions = {}): Promise<LiberaFileMovePayload> {
-  const moves = [{ from: move.currentRelativePath, to: move.nextRelativePath }];
+  const moves: { from: string; to: string }[] = [{ from: move.currentRelativePath, to: move.nextRelativePath }];
+  // A note's Python script moves with it, to a path made from the note's: a literal `/api/files/raw/…` link to it follows too.
+  if (move.currentFileType === "markdown" && move.nextFileType === "markdown") {
+    const script = { from: pythonSidecarPath(move.currentRelativePath), to: pythonSidecarPath(move.nextRelativePath) };
+    if (script.from !== script.to) moves.push(script);
+  }
   let payload: LiberaFileMovePayload;
   // Noted under the locks, once the file is at its destination: a later move of it composes with this one until its links have followed.
   try {
@@ -536,7 +542,7 @@ async function finishMarkdownImageMove(from: string, to: string, images: Awaited
   if (!images) return;
   const destination = splitFilePath(to);
   await writeFileAtomically(filePathFromParts(destination.notebook, destination.pathParts), images.content);
-  await cleanupMarkdownImageAssets(splitFilePath(from).notebook, [{ documentPath: from, content: images.previous }]);
+  await cleanupMarkdownImageAssets(splitFilePath(from).notebook, [{ documentPath: from, content: images.previous }], [], { keepRecentBundles: false });
 }
 
 /**
@@ -707,8 +713,17 @@ export async function createFolder(parentPath: string, name: string) {
  * notes follow it (move-links.ts), and the tree comes back with what they did.
  */
 async function folderMovePayload(from: string, to: string): Promise<LiberaFolderMovePayload> {
-  noteCommittedMoves([{ from, to, folder: true }]);
-  const { links, unfinished } = await followMovedLinks([{ from, to, folder: true }]);
+  const moves: { from: string; to: string; folder?: boolean }[] = [{ from, to, folder: true }];
+  // The scripts of the notes in it moved to paths made from the notes' own (outside the folder, under `_assets`): links to them follow.
+  try {
+    const target = splitFilePath(`${to}/x`);
+    for (const note of await markdownPathsInFolder(target.notebook, target.pathParts.slice(0, -1))) {
+      const was = `${from}${note.slice(to.length)}`;
+      if (pythonSidecarPath(was) !== pythonSidecarPath(note)) moves.push({ from: pythonSidecarPath(was), to: pythonSidecarPath(note) });
+    }
+  } catch { /* A folder that can't be listed in full follows with the folder's own links. */ }
+  noteCommittedMoves(moves);
+  const { links, unfinished } = await followMovedLinks(moves);
   return {
     ...await getTree(),
     ...(links.rewritten.length || links.skipped.length || links.unchecked.length ? { links } : {}),
@@ -850,7 +865,7 @@ export async function deleteFolder(relativePath: string) {
     await rm(targetPath, { recursive: true });
     await removeFolderSidecars(current.notebook, current.pathParts);
     for (const document of markdown) await deletePythonSidecar(document.documentPath);
-    const imagesCleaned = await cleanupMarkdownImageAssets(current.notebook, markdown);
+    const imagesCleaned = await cleanupMarkdownImageAssets(current.notebook, markdown, [], { keepRecentBundles: false });
     await deleteReviewPath(relativeFilePath(current.notebook, current.pathParts));
     await discardReviewsUnder(relativeFilePath(current.notebook, current.pathParts));
     await detachReferenceAttachments(relativeFilePath(current.notebook, current.pathParts));
@@ -1107,7 +1122,7 @@ export async function deleteFile(relativePath: string, { expectedFileId }: { exp
     await removeFileSidecars(notebook, pathParts, fileType);
 
     if (markdown !== null) {
-      await cleanupMarkdownImageAssets(notebook, [{ documentPath: relativePath, content: markdown }]);
+      await cleanupMarkdownImageAssets(notebook, [{ documentPath: relativePath, content: markdown }], [], { keepRecentBundles: false });
     }
     await deleteReviewPath(relativeFilePath(notebook, pathParts));
     await discardReviewsAt(relativeFilePath(notebook, pathParts));

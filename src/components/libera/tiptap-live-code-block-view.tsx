@@ -9,16 +9,17 @@ import { hasTableWidthsLine, readMacroBlockTableWidths } from "@/lib/table-width
 import { hasTableColorsLine, readMacroBlockTableColors } from "@/lib/table-colors";
 import { NotebookLiveBlock, isLiveCodeBlock } from "./slide-live-blocks";
 
-// The Visual editor's code blocks. A ```chart, ```mermaid or ```html live block keeps
-// its code editable and shows what it draws underneath, as the preview does;
+// The Visual editor's code blocks. A ```chart or ```mermaid block keeps its
+// code editable and shows what it draws underneath, as the preview does;
 // every other code block renders as the plain <pre><code> it always was.
+// (Interactive HTML is an embedded page, tiptap-html-embed-view.tsx.)
 
-/** Typing pauses this long before the chart or frame is redrawn. */
+/** Typing pauses this long before the chart or diagram is redrawn. */
 const REDRAW_DELAY_MS = 500;
 
 /**
  * The code block's `language` attribute is the whole Markdown info string
- * ("html live height=300"); its first word is the language.
+ * ("chart height=300"); its first word is the language.
  */
 function codeBlockInfo(value: unknown) {
   const [language = "", ...meta] = String(value ?? "").trim().split(/\s+/);
@@ -72,7 +73,7 @@ function LiveCodeBlockView(props: ReactNodeViewProps & { documentPath: string })
 
 function CodeBlockWithLiveView({ documentPath, node }: ReactNodeViewProps & { documentPath: string }) {
   const { language, meta } = codeBlockInfo(node.attrs.language);
-  const live = isLiveCodeBlock(language, meta);
+  const live = isLiveCodeBlock(language);
   const code = node.textContent;
   const [drawn, setDrawn] = useState(code);
 
@@ -100,7 +101,7 @@ function codeBlockContent(language: string, code: string) {
   return { type: "codeBlock", attrs: { language }, content: [{ type: "text", text: code }] };
 }
 
-/** Starting points for the toolbar's Insert chart, Insert diagram and Insert interactive HTML. */
+/** Starting points for the toolbar's Insert chart, Insert diagram and Insert macro block. */
 export const LIVE_BLOCK_TEMPLATES = {
   diagram: codeBlockContent("mermaid", [
     "flowchart LR",
@@ -121,15 +122,6 @@ export const LIVE_BLOCK_TEMPLATES = {
     "% Math macros wrap the body in math markers; text macros are Markdown",
     "\\R = $\\mathbb{R}$",
     "\\lab = Libera Lab",
-  ].join("\n")),
-  // Chart.js is loaded as `Chart`; `libera.colors` and `libera.theme` follow the app theme.
-  html: codeBlockContent("html live", [
-    "<label>Value: <input id=\"value\" type=\"range\" min=\"0\" max=\"100\" value=\"40\"></label>",
-    "<output id=\"out\">40</output>",
-    "<script>",
-    "  const input = document.getElementById(\"value\");",
-    "  input.addEventListener(\"input\", () => { document.getElementById(\"out\").textContent = input.value; });",
-    "</script>",
   ].join("\n")),
 };
 

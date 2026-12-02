@@ -1,7 +1,9 @@
 import { completeRootTransition, pendingRootTransitions } from "@/lib/collab/root-transitions";
 import { sharedNotebookMarker } from "@/lib/collab/shared-notebook";
 import { withMovedReviewsUnder } from "@/lib/agent/review-store";
-import { followNotebookRootRename } from "@/lib/storage/notebooks";
+import { followAssetAddresses, followNotebookRootRename } from "@/lib/storage/notebooks";
+import { followSharedMovedLinks } from "@/lib/storage/shared-move-links";
+import type { LiberaLinkRewrites } from "@/lib/types";
 import { readWorkspaces, writeWorkspaces } from "@/lib/storage/workspaces";
 import { trackWorkspaceFileChange } from "@/lib/workspaces";
 
@@ -11,7 +13,14 @@ import { trackWorkspaceFileChange } from "@/lib/workspaces";
 // record is then deleted. Every step is idempotent, so a crash between them only repeats what is already done.
 // Looked at when the tree is built: no timer, and no work at all unless a rebind happened.
 
-let running: Promise<void> | null = null;
+/** What the address rewrites of a rebind did (the tree response carries it, as a notebook rename's does). */
+export type RootRebindOutcome = { links: LiberaLinkRewrites; unfinished: string[] };
+
+let running: Promise<RootRebindOutcome> | null = null;
+
+// The address rewrites are retried at each look while they fail, this many looks in all.
+const ADDRESS_ATTEMPTS = 5;
+const addressAttempts = new Map<string, number>();
 
 // A record that stays unproven this long is dropped: the folder it names is not coming back.
 const ABANDONED_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
@@ -34,7 +43,8 @@ function applicable(transitions: ReturnType<typeof pendingRootTransitions>) {
   return order;
 }
 
-async function apply(directory: string) {
+async function apply(directory: string): Promise<RootRebindOutcome> {
+  const outcome: RootRebindOutcome = { links: { rewritten: [], skipped: [], unchecked: [] }, unfinished: [] };
   const all = pendingRootTransitions(directory);
   for (const transition of all) if (transition.from === transition.to) completeRootTransition(directory, transition);
   for (const transition of applicable(all)) {
@@ -47,6 +57,23 @@ async function apply(directory: string) {
       const library = await readWorkspaces();
       const next = trackWorkspaceFileChange(library, null, { moved: { from: transition.from, to: transition.to } });
       if (JSON.stringify({ ...next, updatedAt: 0 }) !== JSON.stringify({ ...library, updatedAt: 0 })) await writeWorkspaces(next);
+      // What notes wrote for the old folder (`/api/files/raw/<old>/...`, `...raw?document=<old>/...`, links, charts' data paths) follows,
+      // as for a notebook rename in the app: shared notes through the host. Idempotent, so a failed step is tried again at the next look.
+      const followed = await followSharedMovedLinks([{ from: transition.from, to: transition.to, folder: true }]);
+      const addressFailure = await followAssetAddresses(transition.from, transition.to).catch((error: unknown) => `Image addresses did not follow: ${error instanceof Error ? error.message : String(error)}`);
+      outcome.links.rewritten.push(...followed.links.rewritten);
+      outcome.links.skipped.push(...followed.links.skipped);
+      outcome.links.unchecked.push(...followed.links.unchecked);
+      const problems = [...followed.unfinished, ...(addressFailure ? [addressFailure] : [])];
+      const attemptKey = `${transition.projectId}\n${transition.from}\n${transition.to}`;
+      const attempts = (addressAttempts.get(attemptKey) ?? 0) + 1;
+      if (problems.length && attempts < ADDRESS_ATTEMPTS) {
+        addressAttempts.set(attemptKey, attempts);
+        outcome.unfinished.push(...problems);
+        continue;
+      }
+      addressAttempts.delete(attemptKey);
+      outcome.unfinished.push(...problems);
       completeRootTransition(directory, transition);
     } else if (marker?.projectId) {
       // The folder belongs to another project now: there is nothing to move to, for good.
@@ -56,13 +83,14 @@ async function apply(directory: string) {
     }
     // An unreadable marker (a cloud provider mid-delivery), or one not there yet: kept for the next look.
   }
+  return outcome;
 }
 
 /** Applies the root renames the host recorded since the last look. Safe to call often: a folder that does not exist costs one failed read. */
-export function applyPendingRootTransitions(): Promise<void> {
+export function applyPendingRootTransitions(): Promise<RootRebindOutcome | undefined> {
   const directory = process.env.LIBERA_COLLAB_LIFECYCLE_DIR;
-  if (!directory) return Promise.resolve();
-  if (!pendingRootTransitions(directory).length) return Promise.resolve();
+  if (!directory) return Promise.resolve(undefined);
+  if (!pendingRootTransitions(directory).length) return Promise.resolve(undefined);
   running ??= apply(directory).finally(() => { running = null; });
   return running;
 }

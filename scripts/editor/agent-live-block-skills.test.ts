@@ -48,17 +48,18 @@ test("both skills are listed, and their instructions load on demand", async () =
   const system = buildAgentSystemPrompt({ permission: "notebook", mathInstruction: "Use $.", skills: AGENT_SKILLS });
   assert.match(system, /\n- slide-deck: Make or edit a Markdown Slides deck/);
   assert.match(system, /\n- visualization-interactivity-in-markdown: Add or edit charts/);
-  assert.ok(!system.includes("libera.colors"), "instructions stay out of the system prompt");
+  assert.ok(!system.includes("@html"), "instructions stay out of the system prompt");
 
   await withLibrary(async (context) => {
     const slides = (await load(context, "slide-deck")).text;
-    for (const topic of ["$layout", "|||", "???", "$columns", "```chart", "```mermaid", "```html live", "libera.colors", "## The check when you finish"]) {
+    for (const topic of ["$layout", "|||", "???", "$columns", "```chart", "```mermaid", "## Interactive HTML pages", "@html", "## The check when you finish"]) {
       assert.ok(slides.includes(topic), `slide-deck mentions ${topic}`);
     }
     const visuals = (await load(context, "visualization-interactivity-in-markdown")).text;
-    for (const topic of ["# Charts, diagrams and interactive HTML in Markdown", "```chart", "```mermaid", "```html live", "libera.theme", "Insert diagram", "load the slide-deck skill"]) {
+    for (const topic of ["# Charts, diagrams and interactive HTML in Markdown", "```chart", "```mermaid", "@html/", "prefers-color-scheme", "Insert diagram", "load the slide-deck skill"]) {
       assert.ok(visuals.includes(topic), `visualization mentions ${topic}`);
     }
+    assert.ok(!visuals.includes("html live") && !slides.includes("html live"), "the retired ```html live block is not taught");
     assert.ok(!visuals.includes("$layout"), "slide layout stays in slide-deck");
   });
 });
@@ -81,7 +82,7 @@ test("the shared finish pass reports each changed Markdown file once, even with 
     assert.equal(visualizationInteractivitySkill.finishPass, finishLiveBlocks);
 
     const feedback = await slideDeckSkill.finishPass!(context, { final: false });
-    assert.match(feedback!, /^The check of your charts and slide settings found problems\. Fix them with Edit, then finish again\.\n\n/);
+    assert.match(feedback!, /^The check of your charts, embedded pages and slide settings found problems\. Fix them with Edit, then finish again\.\n\n/);
     assert.match(feedback!, /Talks\/Q3\.slides\.md:\n- line \d+: .*theme/);
     assert.match(feedback!, /Talks\/sales\.md:\n- line 5, chart: /);
     assert.ok(!feedback!.includes("data.csv"));
@@ -92,5 +93,21 @@ test("the shared finish pass reports each changed Markdown file once, even with 
     assert.equal(await finishLiveBlocks(context, { final: false }), null, "fixed files pass");
     context.drafts.set("Talks/sales.md", BAD_NOTE);
     assert.equal(await finishLiveBlocks(context, { final: true }), null, "the final pass only settles");
+  });
+});
+
+test("the finish pass reports an embedded HTML page whose file is missing, and passes once it is written", async () => {
+  await withLibrary(async (context) => {
+    const note = "# Waves\n\n![Interference](_assets/waves/interference@html/interference.html)\n";
+    context.drafts.set("Talks/Q3.slides.md", GOOD_DECK);
+    context.drafts.set("Talks/sales.md", note);
+    const feedback = await finishLiveBlocks(context, { final: false });
+    assert.match(feedback!, /Talks\/sales\.md:\n- the embedded page _assets\/waves\/interference@html\/interference\.html is not there/);
+
+    const folder = path.join(process.env.LIBERA_DATA_DIR!, "users", "admin", "Talks", "_assets", "waves", "interference@html");
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, "interference.html"), "<!doctype html><title>Interference</title>");
+    context.drafts.set("Talks/sales.md", `${note}\nWritten.\n`);
+    assert.equal(await finishLiveBlocks(context, { final: false }), null, "a page that is there passes");
   });
 });

@@ -1371,7 +1371,7 @@ button.border[class*="border-white"]:hover {
   max-height: var(--slide-height);
 }
 
-/* ```chart and ```html live blocks (slide-live-blocks.tsx). */
+/* ```chart blocks (slide-live-blocks.tsx) and HTML embeds' frames (html-embed-frame.tsx). */
 .markdown-slide-chart {
   margin: 0.25em 0 0.75em;
   position: relative;
@@ -1465,6 +1465,29 @@ button.border[class*="border-white"]:hover {
   --slide-subtle: var(--muted);
   --slide-rule: var(--border);
   margin: 1em 0;
+}
+
+/* An HTML embed in the preview, a slide or a PDF (markdown-renderer.tsx):
+   a block, though Markdown puts the image it is written as inline. */
+.markdown-html-embed {
+  display: block;
+}
+
+.markdown-notebook-block.markdown-html-embed .libera-html-embed-frame-box {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin: 0;
+  overflow: hidden;
+}
+
+/* Where an embed cannot run (a text-only render), its title stands in. */
+.markdown-html-embed-placeholder {
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  display: inline-block;
+  font-size: 0.875em;
+  padding: 0.25em 0.6em;
 }
 
 /* A title or subtitle: one line of Markdown that takes the surrounding type. */
@@ -2414,9 +2437,23 @@ button.border[class*="border-white"]:hover {
 .libera-tiptap pre { overflow-x: auto; background: var(--muted); border-radius: .5rem; padding: 1rem; margin: 1em 0; }
 .libera-tiptap code { background: var(--muted); border-radius: .2em; padding: .1em .25em; font-size: .9em; }
 .libera-tiptap pre code { padding: 0; }
-/* A ```chart or ```html live block's output, under its code (tiptap-live-code-block-view.tsx). */
+/* A ```chart or ```mermaid block's output, under its code (tiptap-live-code-block-view.tsx). */
 .libera-tiptap-live-block { margin: -0.5em 0 1em; user-select: none; white-space: normal; }
 .libera-tiptap-live-block .markdown-notebook-block { margin: 0; }
+/* An HTML embed (tiptap-html-embed-view.tsx): the page running under a bar
+   with its title, Reload and Edit HTML. Its gate and messages take the app's
+   colors, as .markdown-notebook-block gives them in the preview. */
+.libera-html-embed { --slide-bg: var(--background); --slide-fg: var(--foreground); --slide-muted: var(--muted-foreground); --slide-subtle: var(--muted); --slide-rule: var(--border); margin: 1em 0; border: 1px solid var(--border); border-radius: .5rem; overflow: hidden; white-space: normal; }
+/* Selection shows as the embed's accent border, not the node outline on its view's wrapper. */
+.libera-tiptap .ProseMirror-selectednode:has(> .libera-html-embed), .libera-tiptap .libera-html-embed.ProseMirror-selectednode { outline: none; }
+.libera-html-embed[data-selected="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent); }
+.libera-html-embed-bar { display: flex; align-items: center; gap: .4rem; min-width: 0; padding: .3rem .35rem .3rem .65rem; border-bottom: 1px solid var(--border); background: var(--muted); color: var(--muted-foreground); font: 500 .75rem/1.2 var(--font-sans); cursor: default; user-select: none; }
+.libera-html-embed-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--foreground); }
+.libera-html-embed-file { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-weight: 400; }
+.libera-html-embed-bar button { display: inline-flex; align-items: center; justify-content: center; border-radius: .35rem; padding: .25rem; color: var(--muted-foreground); background: transparent; cursor: pointer; }
+.libera-html-embed-bar button:hover { background: var(--background); color: var(--foreground); }
+.libera-html-embed :is(.markdown-slide-live, .markdown-slide-live-gate, .markdown-slide-block-message) { margin: 0; }
+.libera-html-embed :is(.markdown-slide-live-gate, .markdown-slide-block-message) { border: 0; border-radius: 0; }
 .libera-tiptap a { color: var(--accent); text-decoration: underline; cursor: pointer; }
 .libera-tiptap img { display: block; max-width: 100%; max-height: 560px; object-fit: contain; border-radius: .5rem; margin: 1em 0; }
 /* A figure made by the note's Python, with Re-run and Code on hover (tiptap-python-figure-view.ts). */
