@@ -415,10 +415,10 @@ export function LatexWorkspace({ tab, files, fontFamily, visualFontFamily, fontS
   }, [compiledBibKey, build.version]);
   // This file's own `thebibliography`, read again only when it changes.
   const ownBibliographyText = useMemo(() => {
-    const start = draftForAnalysis.search(/\\begin\s*\{thebibliography\}/);
+    const start = draftForAnalysis.search(/\\begin\s*\{(?:thebibliography|biblist)\}/);
     if (start < 0) return "";
-    const end = draftForAnalysis.indexOf("\\end{thebibliography}", start);
-    return draftForAnalysis.slice(start, end < 0 ? draftForAnalysis.length : end);
+    const end = draftForAnalysis.search(/\\end\s*\{(?:thebibliography|biblist)\}/);
+    return draftForAnalysis.slice(start, end < start ? draftForAnalysis.length : end);
   }, [draftForAnalysis]);
   const ownBibliography = useMemo(() => (ownBibliographyText ? readCompiledBibliography(ownBibliographyText) : []), [ownBibliographyText]);
   // A `.bib` entry comes first; a compiled one fills in what it does not have.

@@ -26,6 +26,24 @@ export function documentCounters(defs: LatexDefinitions, preamble: () => string)
   return counters;
 }
 
+/**
+ * `\MakeUppercase{…}` / `\MakeLowercase{…}` of plain text as the text it prints (math.CA 2611.38476's author line): the letters outside
+ * command names change case, as TeX's `\uppercase` does. Null when the text holds a label, reference, citation, formula or comment, which keep their case.
+ */
+export function changeCase(content: string, upper: boolean): string | null {
+  if (/[$%#]|\\(?:label|ref|eqref|cite[A-Za-z]*|begin|end|href|url|footnote)(?![A-Za-z@])/.test(content)) return null;
+  let out = "";
+  for (let i = 0; i < content.length; i++) {
+    if (content[i] === "\\") {
+      const word = /^\\[A-Za-z@]+/.exec(content.slice(i, i + 40));
+      const text = word ? word[0] : content.slice(i, i + 2);
+      out += text;
+      i += text.length - 1;
+    } else out += upper ? content[i].toUpperCase() : content[i].toLowerCase();
+  }
+  return out;
+}
+
 /** `\verb|…|`, `\verb*|…|`, `\lstinline[…]|…|`, `\lstinline{…}`: where the code is in `text` (from the content's start), or null when it is not closed on its line. */
 export function inlineCodeRange(text: string): { from: number; to: number } | null {
   let i = 0;

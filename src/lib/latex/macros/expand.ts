@@ -278,6 +278,27 @@ function evaluateNumexpr(text: string) {
   });
 }
 
+/** A positive integer as lower-case roman numerals (`\romannumeral 14` is `xiv`); null outside 1..3999. */
+function romanNumeral(value: number) {
+  if (!Number.isInteger(value) || value < 1 || value > 3999) return null;
+  let rest = value;
+  let out = "";
+  for (const [size, letters] of [[1000, "m"], [900, "cm"], [500, "d"], [400, "cd"], [100, "c"], [90, "xc"], [50, "l"], [40, "xl"], [10, "x"], [9, "ix"], [5, "v"], [4, "iv"], [1, "i"]] as const) {
+    while (rest >= size) { out += letters; rest -= size; }
+  }
+  return out;
+}
+
+/**
+ * `\romannumeral 1\relax` with a written-out number, and `\uppercase{…}` / `\lowercase{…}` (also `\uppercase\expandafter{\romannumeral 1\relax}`,
+ * math.QA 2611.34787's `\RN{1}`) around plain letters: the text in that case. Anything else (a control word inside, a counter) stays as written.
+ */
+function evaluateRomanAndCase(text: string) {
+  if (!text.includes("\\romannumeral") && !text.includes("\\uppercase") && !text.includes("\\lowercase")) return text;
+  const roman = text.replace(/\\romannumeral\s*(\d+)\s*(?:\\relax(?![A-Za-z@]))?/g, (all, digits: string) => romanNumeral(Number(digits)) ?? all);
+  return roman.replace(/\\(uppercase|lowercase)\s*(?:\\expandafter\s*)?\{([^\\{}%]*)\}/g, (_all, kind: string, content: string) => (kind === "uppercase" ? content.toUpperCase() : content.toLowerCase()));
+}
+
 /** Idioms with `@` that are not debris: cvpr's `\futurelet\@let@token` (the renderer reads its `\ifx`), an undecided `\if@switch`, `\@ifnextchar`, `\@ifstar`, and a box's width (`\begin{minipage}{\dimexpr\linewidth-2\fboxsep\relax}`). */
 const KNOWN_INTERNALS = /\\@let@token|\\if@[A-Za-z@]*|\\@(?:ifnextchar|ifstar)(?![A-Za-z@])|\\algorithmic@(?:begin|end)(?![A-Za-z@])|\\(?:begin\{(?:minipage|tcolorbox)\}|parbox)\s*(?:\[[^\]]*\]\s*)*\{(?:[^{}]|\{[^{}]*\})*\}/g;
 
@@ -351,7 +372,7 @@ function expandUse(source: string, index: number, context: Context, depth: numbe
     const facts = conditionalFacts(context.defs, context.pos, context.mode === "math");
     body = evaluateTexConditionals(evaluateIfThenElse(body, facts), facts);
   }
-  body = evaluateNumexpr(body);
+  body = evaluateRomanAndCase(evaluateNumexpr(body));
   const inner = expandText(body, context, depth + 1);
   if (inner === null) return DRAWN_BUILTINS.has(match[1]) ? null : false;
   // An expansion that still holds TeX's internals (`\csname bn@#1\endcsname`, `\@ifundefined`, `\@latex@warning`, `\dimen@`: a

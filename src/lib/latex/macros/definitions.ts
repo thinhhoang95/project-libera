@@ -196,7 +196,7 @@ export function emptyLatexDefinitions(): LatexDefinitions {
   };
 }
 
-const DEFINITION = /\\(newcommand|renewcommand|providecommand|DeclareRobustCommand|def|gdef|edef|xdef|let|DeclareMathOperator|DeclarePairedDelimiter|foreach|newlist|setlist|NewDocumentCommand|RenewDocumentCommand|ProvideDocumentCommand|DeclareDocumentCommand|NewExpandableDocumentCommand|RenewExpandableDocumentCommand|ProvideExpandableDocumentCommand|DeclareExpandableDocumentCommand|PassOptionsToPackage|PassOptionsToClass|newenvironment|renewenvironment|NewDocumentEnvironment|RenewDocumentEnvironment|newtheorem|newsiamthm|newsiamremark|theoremstyle|newcounter|numberwithin|counterwithin|crefname|Crefname|documentclass|usepackage|RequirePackage|input|include|setcounter|graphicspath|newcolumntype|DeclareSIUnit|sisetup|definecolor|colorlet|algnewcommand|algrenewcommand|algdef|algblockdefx|algblock|algtext|SetKwFunction|SetKwInOut|SetKwInput|SetKwProg|SetKwData|SetKwBlock|SetKwFor|SetKw|newacronym|acro|newglossaryentry|DeclareAcronym|loop|DeclareOption|ProcessOptions|ExecuteOptions|SetupKeyvalOptions|DeclareBoolOption|ProcessKeyvalOptions|ProcessLocalKeyvalOptions|declaretheorem|declaretheoremstyle|newtheoremstyle|DeclarePairedDelimiterX|DeclarePairedDelimiterXPP|DeclareMathAlphabet|DeclareMathSymbol|mathchardef|chardef|DeclareSymbolFontAlphabet|@namedef|@gnamedef)(?![A-Za-z@])/g;
+const DEFINITION = /\\(newcommand|renewcommand|providecommand|DeclareRobustCommand|def|gdef|edef|xdef|let|DeclareMathOperator|DeclarePairedDelimiter|foreach|newlist|setlist|NewDocumentCommand|RenewDocumentCommand|ProvideDocumentCommand|DeclareDocumentCommand|NewExpandableDocumentCommand|RenewExpandableDocumentCommand|ProvideExpandableDocumentCommand|DeclareExpandableDocumentCommand|PassOptionsToPackage|PassOptionsToClass|newenvironment|renewenvironment|NewDocumentEnvironment|RenewDocumentEnvironment|newtheorem|newsiamthm|newsiamremark|theoremstyle|newcounter|numberwithin|counterwithin|crefname|Crefname|documentclass|usepackage|RequirePackage|input|include|setcounter|graphicspath|newcolumntype|DeclareSIUnit|sisetup|definecolor|colorlet|algnewcommand|algrenewcommand|algdef|algblockdefx|algblock|algtext|SetKwFunction|SetKwInOut|SetKwInput|SetKwProg|SetKwData|SetKwBlock|SetKwFor|SetKw|newacronym|acro|newglossaryentry|DeclareAcronym|loop|DeclareOption|ProcessOptions|ExecuteOptions|SetupKeyvalOptions|DeclareBoolOption|ProcessKeyvalOptions|ProcessLocalKeyvalOptions|declaretheorem|declaretheoremstyle|newtheoremstyle|DeclarePairedDelimiterX|DeclarePairedDelimiterXPP|DeclareMathAlphabet|DeclareSymbolFont|DeclareMathSymbol|mathchardef|chardef|DeclareSymbolFontAlphabet|@namedef|@gnamedef)(?![A-Za-z@])/g;
 
 /** Environments whose contents TeX reads as text, not commands. */
 const VERBATIM_ENVIRONMENTS = /^(?:verbatim\*?|Verbatim\*?|BVerbatim|LVerbatim|lstlisting|minted|comment|filecontents\*?)$/;
@@ -889,6 +889,29 @@ function addMacro(context: ReadContext, macro: Omit<LatexMacro, "fingerprint">, 
   return added;
 }
 
+/**
+ * A command the document defines as a sectioning command (`\newcommand{\applicationsubsection}{\@startsection{subsection}{2}{\z@}…}`,
+ * math.MG 2611.36482): its level (1 section, 2 subsection, 3 subsubsection) and the counter it steps. Null for any other macro, for a
+ * level it is not drawn for (paragraphs are run-in), and for a counter of its own (the numbering would be unknown).
+ */
+export function sectioningMacro(macro: Pick<LatexMacro, "arity" | "body" | "unsupported" | "spec" | "alias"> | null | undefined): { level: 1 | 2 | 3; counter: string } | null {
+  if (!macro || macro.arity || macro.spec || macro.unsupported || macro.alias) return null;
+  const head = /^\s*\\@startsection\s*\{([A-Za-z]+)\}\s*\{([1-3])\}/.exec(macro.body);
+  if (!head) return null;
+  const level = Number(head[2]) as 1 | 2 | 3;
+  return head[1] === ["section", "subsection", "subsubsection"][level - 1] ? { level, counter: head[1] } : null;
+}
+
+/**
+ * A macro whose whole body is an `\input` or `\include` (`\newcommand{\TabDecisions}{\input{tables/table2_decisions}}`, physics.bio-ph 2611.26182):
+ * it acts as that line. Null for any other macro, and for a file name that is not plain text.
+ */
+export function includingMacro(macro: Pick<LatexMacro, "arity" | "body" | "unsupported" | "spec" | "alias" | "optional"> | null | undefined): { command: "input" | "include"; file: string } | null {
+  if (!macro || macro.arity || macro.spec || macro.unsupported || macro.alias || macro.optional !== undefined) return null;
+  const body = /^\s*\\(input|include)\s*\{([^{}\\#%]+)\}\s*$/.exec(macro.body);
+  return body ? { command: body[1] as "input" | "include", file: body[2].trim() } : null;
+}
+
 /** A data macro (`\csname name\endcsname`): a macro without arguments under a name no control word has. */
 function addDataMacro(defs: LatexDefinitions, name: string, body: string, pos: number, file: string | undefined): LatexMacro {
   const data = defs.dataMacros ??= { macros: new Map(), prefixes: new Set() };
@@ -1050,7 +1073,7 @@ const GREEK_CAPITALS = ["Gamma", "Delta", "Theta", "Lambda", "Xi", "Pi", "Sigma"
 const GREEK_LOWER = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu", "nu", "xi", "pi", "rho", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega", "varepsilon", "vartheta", "varpi", "varrho", "varsigma", "varphi"];
 /** The large operators of Computer Modern's extension font, by position (text and display sizes). */
 const LARGE_SYMBOLS: Record<number, string> = { 0x50: "\\sum", 0x58: "\\sum", 0x51: "\\prod", 0x59: "\\prod", 0x52: "\\int", 0x5a: "\\int", 0x53: "\\bigcup", 0x5b: "\\bigcup", 0x54: "\\bigcap", 0x5c: "\\bigcap", 0x56: "\\bigwedge", 0x5e: "\\bigwedge", 0x57: "\\bigvee", 0x5f: "\\bigvee", 0x60: "\\coprod", 0x61: "\\coprod" };
-const MATH_CLASSES: Record<string, string> = { mathord: "", mathalpha: "", mathop: "\\mathop", mathbin: "\\mathbin", mathrel: "\\mathrel", mathopen: "\\mathopen", mathclose: "\\mathclose", mathpunct: "\\mathpunct" };
+const MATH_CLASSES: Record<string, string> = { mathord: "", mathalpha: "", mathop: "\\mathop", mathbin: "\\mathbin", mathrel: "\\mathrel", mathopen: "\\mathopen", mathclose: "\\mathclose", mathpunct: "\\mathpunct", "0": "", "1": "\\mathop", "2": "\\mathbin", "3": "\\mathrel", "4": "\\mathopen", "5": "\\mathclose", "6": "\\mathpunct", "7": "" };
 
 /**
  * A math symbol by its font and position (`\DeclareMathSymbol{\R}{\mathalpha}{AMSb}{"52}` is `\mathbb{R}`,
@@ -1071,6 +1094,10 @@ function mathSymbolBody(mathClass: string, font: string, position: number): stri
   else if (font === "AMSb" && /[A-Z]/.test(char)) symbol = `\\mathbb{${char}}`;
   // The Shafarevich-Tate group's Cyrillic Sha, the OT2 encoding's letter X (`\DeclareSymbolFont{cyrletters}{OT2}{wncyr}{m}{n}`, 2611.11566).
   else if (font === "cyrletters" && (position === 0x58 || position === 0x78)) symbol = `\\mathord{\\text{${position === 0x58 ? "Ш" : "ш"}}}`;
+  // mathabx's circled perpendicular and its large form (2611.34787's `\DeclareMathSymbol{\obot}{2}{matha}{"6B}`, `\bigobot` in `mathx` at "CB):
+  // ⦹ as a binary operator, and as a large operator with limits above and below in a display.
+  else if (font === "matha" && position === 0x6b) symbol = "\\text{⦹}";
+  else if (font === "mathx" && position === 0xcb && /^(?:\\?mathop|1)$/.test(mathClass.trim())) return "\\mathop{\\text{\\Large ⦹}}\\limits";
   if (!symbol) return null;
   const wrapper = MATH_CLASSES[mathClass.replace(/^\\/, "").trim()];
   if (wrapper === undefined) return null;
@@ -1115,6 +1142,8 @@ export function readLatexDefinitions(source: string, defs = emptyLatexDefinition
   const declaredOptions = new Map<string, { text: string; offset: number }>();
   /** kvoptions' `\SetupKeyvalOptions{family=…,prefix=…}` and the booleans `\DeclareBoolOption` made after it (key to its `\if` switch). */
   const keyvals = { family: "", prefix: null as string | null, bools: new Map<string, string>() };
+  /** Symbol fonts the document declares (`\DeclareSymbolFont{eltgreek}{OML}{cmssm}{m}{it}`), by name, with the standard font of their encoding: OML is `letters`, OT1 `operators`, OMS `symbols`, OMX `largesymbols`. */
+  const symbolFonts = new Map<string, string>();
   // Conditionals are decided by what is defined where the reader is (TeX reads the file in this order).
   const here = () => context.offset + scanner.pos;
   const latest = (name: string) => {
@@ -1801,6 +1830,18 @@ export function readLatexDefinitions(source: string, defs = emptyLatexDefinition
       const body = mathAlphabetBody(font[0], font[1], font[2], font[3]);
       if (uncertain || !body) shadow(name.name, uncertain ? `\\${name.name} is defined under a condition` : `\\${name.name} is a math alphabet the Visual mode does not have`);
       else added = addMacro(context, { name: name.name, arity: 1, body, mathOnly: true, pos, file: context.file }, "new");
+    } else if (command === "DeclareSymbolFont") {
+      // `\DeclareSymbolFont{eltgreek}{OML}{cmssm}{m}{it}`: a font named for `\DeclareMathSymbol`; its glyph positions are those of its encoding's standard font.
+      const groups: string[] = [];
+      for (let at = index, n = 0; n < 5; n++) {
+        const group = readGroupAt(source, at);
+        if (!group) break;
+        groups.push(group.content.trim());
+        at = group.end;
+        end = group.end;
+      }
+      const standard = ({ OML: "letters", OT1: "operators", OMS: "symbols", OMX: "largesymbols" } as Record<string, string>)[groups[1]];
+      if (groups.length === 5 && standard && !uncertain) symbolFonts.set(groups[0], standard);
     } else if (command === "DeclareSymbolFontAlphabet") {
       // `\DeclareSymbolFontAlphabet{\mathbbl}{bbold}` (mathbbol/bbold's blackboard bold, 2611.14011): the alphabet of a symbol
       // font. The font's own letters are not in KaTeX; `bbold` is drawn with `\mathbb` (same idea, different glyphs),
@@ -1841,7 +1882,7 @@ export function readLatexDefinitions(source: string, defs = emptyLatexDefinition
           end = group.end;
         }
         if (groups.length < 3) continue;
-        symbol = mathSymbolBody(groups[0], groups[1], texNumber(groups[2]));
+        symbol = mathSymbolBody(groups[0], symbolFonts.get(groups[1]) ?? groups[1], texNumber(groups[2]));
       } else {
         const value = /^\s*=?\s*("[0-9A-Fa-f]+|'[0-7]+|[0-9]+|`\\?.)/.exec(source.slice(name.end, name.end + 40));
         if (!value) continue;

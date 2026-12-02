@@ -1,5 +1,6 @@
 /** LaTeX project helpers shared by the editor and the build. Pure functions. */
 import { readGroup, readOptional, TEX_GROUPS } from "../macros/core";
+import { amsrefsFamilyName, amsrefsYear, readAmsrefsEntries } from "./amsrefs";
 import { beginDocumentIndex } from "./document-begin";
 
 export const LATEX_ENGINES = ["pdflatex", "xelatex", "lualatex"] as const;
@@ -289,7 +290,15 @@ export function readCompiledBibliography(source: string): BibEntrySummary[] {
     return entries;
   }
   const start = text.search(/\\begin\s*\{thebibliography\}/);
-  if (start < 0) return entries;
+  if (start < 0) {
+    // amsrefs' `\bib{key}{article}{author={...}, title={...}}` entries, numbered in order (math.KT 2611.08266).
+    readAmsrefsEntries(text).forEach((entry, index) => {
+      const authors = entry.fields.filter(([name]) => name === "author").map(([, value]) => amsrefsFamilyName(bibText(value)));
+      const title = entry.fields.find(([name]) => name === "title")?.[1];
+      entries.push({ key: entry.key, type: entry.type, title: title ? bibText(title) : undefined, author: authors.join(" and ") || undefined, year: amsrefsYear(entry.fields), label: String(index + 1) });
+    });
+    return entries;
+  }
   const end = text.indexOf("\\end{thebibliography}", start);
   const list = text.slice(start, end < 0 ? text.length : end);
   // The harvard package's `\harvarditem[Abadie et al.]{Abadie, Diamond \harvardand\ Hainmueller}{2010}{key}`.

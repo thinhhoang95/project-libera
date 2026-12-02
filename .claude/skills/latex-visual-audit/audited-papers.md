@@ -261,3 +261,62 @@ Notable: nlin.SI 2610.32149 (`\def\equationautorefname~#1\null` blanked the docu
 `\csname` data macros, `\@ifundefined`), nucl-ex 2611.08473 (ALICE: `cernphprep` title page, own `orcidlink.sty`, 950 iD marks),
 physics.space-ph 2610.30517 (AGU `agujournal2019`), physics.ins-det 2611.12369 (IOP `iopjournal`), cs.DM 2611.13813 (`\def\PRoof` used
 as an environment, `\def\[`), physics.hist-ph 2609.14600 (book with `subappendices`, `\label{LISTING\thelstlisting}`).
+
+## 2026-12-03, round 11 (50 papers, docs/audits/2026-12-03-latex-visual-paper-review-11.md)
+
+- astro-ph.CO: 2611.40383
+- astro-ph.EP: 2611.38838
+- astro-ph.HE: 2611.40357
+- astro-ph.IM: 2611.38153
+- astro-ph.SR: 2611.40213
+- cond-mat.mes-hall: 2611.39231
+- cond-mat.mtrl-sci: 2611.40938
+- cond-mat.soft: 2611.35748
+- cond-mat.stat-mech: 2611.39605
+- cond-mat.supr-con: 2611.31531
+- eess.SP: 2611.40246
+- eess.SY: 2611.41033
+- gr-qc: 2611.41655
+- hep-ex: 2611.34856
+- hep-lat: 2611.29423
+- hep-ph: 2611.41886
+- math-ph: 2611.41734
+- math.AT: 2611.31337
+- math.CA: 2611.38476
+- math.CT: 2611.16900
+- math.CV: 2611.36208
+- math.DS: 2611.40886
+- math.FA: 2611.40559
+- math.GR: 2611.36541
+- math.GT: 2611.37808
+- math.KT: 2611.08266
+- math.LO: 2611.31809
+- math.MG: 2611.36482
+- math.OA: 2611.30109
+- math.QA: 2611.34787
+- math.RT: 2611.39512
+- math.SG: 2611.22703
+- math.SP: 2611.30628
+- nucl-th: 2611.36190
+- physics.app-ph: 2611.33481
+- physics.atom-ph: 2611.23406
+- physics.bio-ph: 2611.26182
+- physics.chem-ph: 2611.38099
+- physics.comp-ph: 2611.36981
+- physics.flu-dyn: 2611.38470
+- physics.ins-det: 2611.28851
+- physics.optics: 2611.40216
+- physics.plasm-ph: 2611.30084
+- q-bio.CB: 2606.10878
+- q-bio.MN: 2609.34186
+- q-bio.PE: 2611.12989
+- q-bio.TO: 2607.20513
+- q-fin.RM: 2610.36473
+- stat.AP: 2611.34786
+- stat.CO: 2611.26852
+
+Notable: math.CT 2611.16900 (`\def\centerarc[#1](#2)(#3:#4:#5);%` with its body on the next line broke the whole parse),
+physics.atom-ph 2611.23406 (`\text{\normalfont\scshape e}` irrep labels, `\DeclareSymbolFont`/`\DeclareMathAlphabet` element font),
+cond-mat.supr-con 2611.31531 (14 gnuplot epslatex figure files), math.KT 2611.08266 (amsrefs `\bib` bibliography),
+astro-ph.HE 2611.40357 (aastex701 `splitdeluxetable*`), physics.flu-dyn 2611.38470 (cas `nomenclbox*`), math.QA 2611.34787
+(`\RN` via `\uppercase\expandafter{\romannumeral …}`, mathabx `\obot`), math.LO 2611.31809 (Yoneda よ via `\usefont{U}{min}`, tikz-cd pullbacks).

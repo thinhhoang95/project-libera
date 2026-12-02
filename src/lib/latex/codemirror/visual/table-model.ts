@@ -155,11 +155,13 @@ function deluxeCells(text: string, columns: number) {
  * the notes as the class prints them. `source` is the whole environment; null for anything else in it (it stays source).
  */
 export function readDeluxeTable(source: string): DeluxeTableReading | null {
-  const head = /^\\begin\s*\{(deluxetable\*?)\}\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}(?:\s*\[[^\]]*\])?/.exec(source);
+  const head = /^\\begin\s*\{((?:split)?deluxetable\*?)\}\s*(?:\[[^\]]*\]\s*)?\{((?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*)\}(?:\s*\[[^\]]*\])?/.exec(source);
   if (!head) return null;
   const end = new RegExp(String.raw`\\end\s*\{${head[1].replace("*", "\\*")}\}\s*$`).exec(source);
   if (!end) return null;
-  const spec = head[2];
+  // `splitdeluxetable`'s `B` column marks where AASTeX breaks the table into two halves, printed one under the other
+  // with the rows of each half side by side in the source; drawn as the one wide table (no marker), as the rows read.
+  const spec = head[1].startsWith("split") ? head[2].replace(/B/g, "") : head[2];
   // AASTeX's `D` columns split numbers at their point over two columns (with `\decimals`): not read here.
   const columns = parseColumnSpec(spec);
   if (!columns.length || columns.includes("D")) return null;
@@ -235,6 +237,19 @@ export function readDeluxeTable(source: string): DeluxeTableReading | null {
       }
       // Layout: centring, rotation, the decimal alignment of `D` columns (refused above), a long table's breaks.
       case "centering": case "rotate": case "decimals": case "tablebreak": case "startlongtable": break;
+      // `\tabcolsep=3pt`, `\movetabledown=1 in`: a TeX assignment (a length) in the layout; `\setlength{\tabcolsep}{3pt}`.
+      case "tabcolsep": case "arraycolsep": case "arraystretch": case "movetabledown": {
+        const assignment = /^\s*=?\s*-?[\d.]+\s*(?:pt|in|cm|mm|em|ex|bp|pc|sp)?(?![A-Za-z])/.exec(body.slice(i, i + 40));
+        if (assignment) i += assignment[0].length;
+        else if (!group()) return null;
+        break;
+      }
+      case "setlength": case "addtolength": {
+        const length = group();
+        const value = length && group();
+        if (!length || !value || !/^\\(?:tabcolsep|arraycolsep|arraystretch|tabletypesize|extrarowheight)\s*$/.test(length.content.trim())) return null;
+        break;
+      }
       default: return null;
     }
   }
@@ -244,6 +259,84 @@ export function readDeluxeTable(source: string): DeluxeTableReading | null {
   const data = deluxeCells(rows, columns.length).replace(/\\\\\s*(?:\\hline\s*)*$/, "");
   lines.push(`${data} \\\\ \\hline`);
   return { caption, captionAt, labels, number, tabular: `\\begin{tabular}{${spec}}\n${lines.join("\n")}\n\\end{tabular}`, notes };
+}
+
+/** makeindex's order of two symbols: marks before digits before letters, letters without regard to case, a lower case letter first on a tie. */
+function nomenclatureOrder(a: string, b: string) {
+  const weight = (char: string) => (/[A-Za-z]/.test(char) ? 2e6 + char.toLowerCase().charCodeAt(0) : /[0-9]/.test(char) ? 1e6 + char.charCodeAt(0) : char.charCodeAt(0));
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i] && weight(a[i]) !== weight(b[i])) return weight(a[i]) - weight(b[i]);
+  if (a.length !== b.length) return a.length - b.length;
+  return a < b ? 1 : a > b ? -1 : 0;
+}
+
+/**
+ * The nomenclature box of 2611.38470 (`\newfloat{nomenclbox}`, nomencl): `\begin{nomenclbox*}[!t]` around an `adjustbox`
+ * and `\fbox{\begin{minipage}{…}` that hold `\nomenclature[A]{$A$}{Area}` entries and `\printnomenclature`. Read as the list the
+ * package prints: its heading, then each group's title (`titles`: what the document's own `\nomgroup` says for a prefix
+ * letter) and its entries, symbol and description in two columns. Entries sort as makeindex sorts them. Null for a box
+ * with anything else in it (it stays source), or without both entries and the printed list.
+ */
+export function readNomenclatureBox(source: string, titles: Map<string, string>, heading = "Nomenclature"): { heading: string; tabular: string } | null {
+  const head = /^\\begin\s*\{(nomenclbox\*?)\}\s*(?:\[[^\]]*\])?/.exec(source);
+  const end = head ? new RegExp(String.raw`\\end\s*\{${head[1].replace("*", "\\*")}\}\s*$`).exec(source) : null;
+  if (!head || !end) return null;
+  const body = source.slice(0, end.index).replace(/(^|[^\\])((?:\\\\)*)%[^\n]*/g, (comment, before: string, slashes: string) => before + slashes + " ".repeat(comment.length - before.length - slashes.length));
+  const entries: Array<{ prefix: string; symbol: string; text: string }> = [];
+  let printed = false;
+  let i = head[0].length;
+  while (i < body.length) {
+    const space = /^\s+/.exec(body.slice(i, i + 400));
+    if (space) { i += space[0].length; continue; }
+    if (body[i] === "{" || body[i] === "}") { i++; continue; }
+    const command = /^\\([A-Za-z@]+)\*?/.exec(body.slice(i, i + 60));
+    if (!command) return null;
+    i += command[0].length;
+    const group = () => {
+      const open = /^\s*\{/.exec(body.slice(i, i + 200));
+      const read = open ? readGroup(body, i + open[0].length - 1, TEX_GROUPS) : null;
+      if (read) i = read.end;
+      return read;
+    };
+    switch (command[1]) {
+      case "nomenclature": {
+        const prefix = /^\s*\[([^\]{}]*)\]/.exec(body.slice(i, i + 100));
+        if (prefix) i += prefix[0].length;
+        const symbol = group();
+        const text = symbol && group();
+        // Cells are divided at `&` and rows at `\\`: an entry with either is not read.
+        if (!symbol || !text || /&|\\\\|\\hline|\\par(?![A-Za-z@])/.test(symbol.content + text.content)) return null;
+        entries.push({ prefix: prefix?.[1].trim() ?? "", symbol: symbol.content.trim(), text: text.content.trim() });
+        break;
+      }
+      case "printnomenclature": {
+        const width = /^\s*\[[^\]]*\]/.exec(body.slice(i, i + 100));
+        if (width) i += width[0].length;
+        printed = true;
+        break;
+      }
+      case "footnotesize": case "small": case "scriptsize": case "normalsize": case "centering": break;
+      case "vspace": case "setlength": { if (!group() || (command[1] === "setlength" && !group())) return null; break; }
+      case "fbox": break;
+      case "begin": case "end": {
+        const name = group();
+        if (!name || !/^(?:adjustbox|minipage)$/.test(name.content.trim())) return null;
+        // `\begin{adjustbox}{max width=\textwidth}` and `\begin{minipage}{0.97\textwidth}` take their arguments.
+        if (command[1] === "begin" && !group()) return null;
+        break;
+      }
+      default: return null;
+    }
+  }
+  if (!printed || !entries.length) return null;
+  const prefixes = [...new Set(entries.map((entry) => entry.prefix[0]?.toUpperCase() ?? ""))].sort();
+  const rows: string[] = [];
+  for (const letter of prefixes) {
+    const title = titles.get(letter);
+    if (title) rows.push(`\\multicolumn{2}{l}{\\textbf{${title}}} \\\\`);
+    const group = entries.filter((entry) => (entry.prefix[0]?.toUpperCase() ?? "") === letter).sort((a, b) => nomenclatureOrder(a.symbol, b.symbol));
+    for (const entry of group) rows.push(`${entry.symbol.includes("$") || !/[\\^_]/.test(entry.symbol) ? entry.symbol : `$${entry.symbol}$`} & ${entry.text} \\\\`);
+  }
+  return { heading, tabular: `\\begin{tabular}{ll}\n${rows.join("\n")}\n\\end{tabular}` };
 }
 
 export function parseColumnSpec(spec: string, types?: ColumnTypes) {

@@ -1,7 +1,7 @@
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { latexParser as parser } from "../codemirror/latex-parser";
 import { hashString, readGroup, readOptional, TEX_GROUPS } from "../../macros/core";
-import { definitionExtentAt, equationAlias, isPartLabelMacro, macroAt, readLatexInputs, type LatexDefinitions, type LatexMacro } from "./definitions";
+import { definitionExtentAt, equationAlias, includingMacro, isPartLabelMacro, macroAt, readLatexInputs, sectioningMacro, type LatexDefinitions, type LatexMacro } from "./definitions";
 import { expandLatexMacros, expandLatexMacroUse, FOOTNOTE_SYMBOLS } from "./expand";
 import { readCtable } from "../codemirror/visual/table-model";
 import { algorithmLineLabels, readAlgorithm2eBody, readAlgorithmicBody, type AlgorithmSpec } from "../codemirror/visual/algorithm";
@@ -98,7 +98,7 @@ export const FLOAT_KINDS: Record<string, "figure" | "table" | "algorithm"> = {
   figure: "figure", "figure*": "figure", wrapfigure: "figure", sidewaysfigure: "figure", "sidewaysfigure*": "figure", SCfigure: "figure", teaserfigure: "figure",
   table: "table", "table*": "table", wraptable: "table", sidewaystable: "table", "sidewaystable*": "table", SCtable: "table",
   // AASTeX's tables, captioned by `\tablecaption` (numbered at the environment).
-  deluxetable: "table", "deluxetable*": "table",
+  deluxetable: "table", "deluxetable*": "table", splitdeluxetable: "table", "splitdeluxetable*": "table",
   algorithm: "algorithm", "algorithm*": "algorithm", algorithm2e: "algorithm",
 };
 
@@ -285,6 +285,21 @@ export function enumerateItemLabel(count: number, depth: number, template: strin
   return enumerateItemLabelFor(count, depth, template);
 }
 
+/** The enumerate package's counter in a label: the first of `1 a A i I` outside braces and not inside a control word (`\bfseries i.`: the `i` after it). */
+function enumerateCounterToken(label: string): { 0: string; index: number } | null {
+  let depth = 0;
+  for (let i = 0; i < label.length; i++) {
+    const char = label[i];
+    if (char === "\\") {
+      const word = /^[A-Za-z@]+/.exec(label.slice(i + 1));
+      i += word ? word[0].length : 1;
+    } else if (char === "{") depth++;
+    else if (char === "}") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && "1aAiI".includes(char)) return { 0: char, index: i };
+  }
+  return null;
+}
+
 function enumerateItemLabelFor(count: number, depth: number, template: string | null) {
   if (template) {
     // enumerate's `[(i)]` and enumitem's `label=(\alph*)`.
@@ -295,7 +310,7 @@ function enumerateItemLabelFor(count: number, depth: number, template: string | 
       if (starred !== label) return withoutLabelBraces(starred);
       // enumitem's `label=` is literal without a `\arabic*` (`label=$(\star)$`, `label=--`): its letters are not counters.
       if (keyed) return withoutLabelBraces(label);
-      const token = /[1aAiI]/.exec(label);
+      const token = enumerateCounterToken(label);
       if (token) {
         const style = token[0] === "1" ? "arabic" : token[0] === "a" ? "alph" : token[0] === "A" ? "Alph" : token[0] === "i" ? "roman" : "Roman";
         return label.slice(0, token.index) + formatCounterValue(count, style) + label.slice(token.index + 1);
@@ -1039,6 +1054,21 @@ export function computeLatexNumbering(tree: Tree, read: Read, defs: LatexDefinit
           if (key && target) setLabel(key, target);
           return false;
         }
+        // A command the document made a heading with (`\newcommand{\applicationsubsection}{\@startsection{subsection}{2}…}`): numbered as that level is.
+        const sectioning = sectioningMacro(macroAt(defs, command.slice(1), node.from));
+        const heading = sectioning ? argumentText(node) : null;
+        if (sectioning && heading !== null) {
+          const title = heading;
+          const starred = read(ctrl.to, ctrl.to + 1) === "*";
+          let number: string | null = null;
+          if (!starred && sectioning.level <= secnumdepth()) { step(sectioning.counter); number = format(sectioning.counter); }
+          entries.push({ pos: node.from, kind: "section", number, level: sectioning.level });
+          if (number) setTarget({ number, kind: "section", pos: node.from, title: stripTitle(title), ...headingNames(sectioning.counter) });
+          return undefined;
+        }
+        // `\newcommand{\TabDecisions}{\input{tables/table2_decisions}}`: the macro is that `\input`, numbered in place.
+        const including = includingMacro(macroAt(defs, command.slice(1), node.from));
+        if (including) { numberIncluded(node, including.file); return false; }
         if (structureNames.size && numberMacroUse(node, command)) return false;
         // linguex's examples: `\ex.` steps ExNo ("1"), its parts `\a.` and `\b.` are lettered ("1a"); a label refers to them.
         if (/^\\(?:ex|exg|exi|a|b)$/.test(command) && read(ctrl.to, ctrl.to + 1) === "." && defs.packages.includes("linguex") && !macroAt(defs, command.slice(1), node.from)) {
@@ -1339,7 +1369,7 @@ export function computeLatexNumbering(tree: Tree, read: Read, defs: LatexDefinit
         }
         // AASTeX's `deluxetable`: its `\tablecaption` numbers it, and every `\label` in it refers to it (2611.08676 writes
         // one right after `\begin`); `\tablenum{A1}` gives its number instead.
-        if (/^deluxetable\*?$/.test(env) && !defs.environments.has(env)) {
+        if (/^(?:split)?deluxetable\*?$/.test(env) && !defs.environments.has(env)) {
           const text = stripTexComments(read(node.from, node.to));
           const given = /\\tablenum\s*\{([^{}]*)\}/.exec(text)?.[1].trim();
           if (given) {
