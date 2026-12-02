@@ -26,7 +26,6 @@ export function documentCounters(defs: LatexDefinitions, preamble: () => string)
   return counters;
 }
 
-/** `\verb|…|`, `\verb*|…|`, `\lstinline[…]|…|`, `\lstinline{…}`: where the code is in `text` (from the content's start), or null when it is not closed on its line. */
 /**
  * `\MakeUppercase{…}` / `\MakeLowercase{…}` of plain text as the text it prints (math.CA 2611.38476's author line): the letters outside
  * command names change case, as TeX's `\uppercase` does. Null when the text holds a label, reference, citation, formula or comment, which keep their case.
@@ -45,6 +44,7 @@ export function changeCase(content: string, upper: boolean): string | null {
   return out;
 }
 
+/** `\verb|…|`, `\verb*|…|`, `\lstinline[…]|…|`, `\lstinline{…}`: where the code is in `text` (from the content's start), or null when it is not closed on its line. */
 export function inlineCodeRange(text: string): { from: number; to: number } | null {
   let i = 0;
   if (text[i] === "*") i++;
