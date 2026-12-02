@@ -25,6 +25,7 @@ import { latexVisualMode, latexVisualState } from "../../src/lib/latex/codemirro
 import { buildPendingEffect, CHUNK, structuralField } from "../../src/lib/latex/codemirror/visual/structural";
 import { disabledField, setMacroSources, setNumbering, setNumberingIncludes, setNumberingStart, visualDefinitions, type MacroSource } from "../../src/lib/latex/codemirror/visual/model";
 import { refreshVisualWidgets } from "../../src/lib/latex/codemirror/visual/widgets";
+import { gnuplotBlocks } from "../../src/lib/latex/codemirror/visual/gnuplot";
 import { computeLatexNumbering, type NumberingStart } from "../../src/lib/latex/macros/numbering";
 import { chapterNumberingStart } from "../../src/lib/latex/macros/project-numbering";
 import { collectLatexDefinitions, equationAlias, isInLatexComment } from "../../src/lib/latex/macros/definitions";
@@ -276,6 +277,16 @@ async function auditFile(filePath: string, rootPath: string, known: ReadonlySet<
       return false;
     },
   });
+  // A picture gnuplot's epslatex terminal wrote is a drawing too: one unit, its `\put`s and tick-label formulas not counted.
+  for (const block of gnuplotBlocks(view.state.doc)) {
+    if (block.to <= bodyFrom || block.from >= bodyTo) continue;
+    opaque.push(block);
+    if (!covered(block.from) && !faded(block.from)) {
+      const entry = commands.get("gnuplot epslatex picture (one unit)");
+      if (entry) entry.count++;
+      else commands.set("gnuplot epslatex picture (one unit)", { count: 1, sample: `${lineOf(doc, block.from)}: ${lineAt(doc, block.from)}` });
+    }
+  }
   const inOpaque = (pos: number) => opaque.some((range) => range.from <= pos && pos < range.to);
   for (const match of body.matchAll(/\\(?:begin\s*\{([^}]*)\}|([a-zA-Z@]+))/g)) {
     const pos = bodyFrom + match.index!;

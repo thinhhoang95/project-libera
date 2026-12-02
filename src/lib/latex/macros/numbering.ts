@@ -98,7 +98,7 @@ export const FLOAT_KINDS: Record<string, "figure" | "table" | "algorithm"> = {
   figure: "figure", "figure*": "figure", wrapfigure: "figure", sidewaysfigure: "figure", "sidewaysfigure*": "figure", SCfigure: "figure", teaserfigure: "figure",
   table: "table", "table*": "table", wraptable: "table", sidewaystable: "table", "sidewaystable*": "table", SCtable: "table",
   // AASTeX's tables, captioned by `\tablecaption` (numbered at the environment).
-  deluxetable: "table", "deluxetable*": "table",
+  deluxetable: "table", "deluxetable*": "table", splitdeluxetable: "table", "splitdeluxetable*": "table",
   algorithm: "algorithm", "algorithm*": "algorithm", algorithm2e: "algorithm",
 };
 
@@ -1339,7 +1339,7 @@ export function computeLatexNumbering(tree: Tree, read: Read, defs: LatexDefinit
         }
         // AASTeX's `deluxetable`: its `\tablecaption` numbers it, and every `\label` in it refers to it (2611.08676 writes
         // one right after `\begin`); `\tablenum{A1}` gives its number instead.
-        if (/^deluxetable\*?$/.test(env) && !defs.environments.has(env)) {
+        if (/^(?:split)?deluxetable\*?$/.test(env) && !defs.environments.has(env)) {
           const text = stripTexComments(read(node.from, node.to));
           const given = /\\tablenum\s*\{([^{}]*)\}/.exec(text)?.[1].trim();
           if (given) {

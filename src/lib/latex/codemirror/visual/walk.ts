@@ -5,6 +5,7 @@ import { readGroup, readOptional, TEX_GROUPS } from "../../../macros/core";
 import { boxTitleOf, definitionExtentAround, definitionExtentAt, emptyLatexDefinitions, equationAlias, isInLatexComment, isPartLabelMacro, macroAt, macroEnvironment, readBoxDefinitions, type LatexBoxDefinition, type LatexDefinitions } from "../../macros/definitions";
 import { expandLatexMacros, expandLatexMacroUse, expandMacroUseWithProvenance, needsMathMode, provenanceOf, readMacroArguments, substituteArguments } from "../../macros/expand";
 import { expansionState, placeAtCall } from "./macro-provenance";
+import { gnuplotBlocks } from "./gnuplot";
 import { CAPTION_OF, colorWrapper, coloredHeading, enumerateItemLabel, enumitemListStart, floatAlias, formatCounterValue, environmentName, FLOAT_KINDS, JMLR_REF_WORDS, floatKind, KOMA_CAPTION, LIST_CONTINUES, listOptionMap, restatableTheorem, stripTexComments, wrappedTheorem } from "../../macros/numbering";
 import { readAlgorithm2eBody, readAlgorithmicBody } from "./algorithm";
 import { isPairMacro, itemMacroNames, MATH_ENVIRONMENT, macroEnvironmentRegionAt, macroPassThrough, structureMacroNames } from "../../macros/structure";
@@ -16,7 +17,7 @@ import { disabledField, macroRegionsFor, macroSourcesField, visualConfig } from 
 import { citationNoteText, citationNotes, citationStyle, prettyrefText, REFERENCE_IN_MATH, withReferenceNumbers } from "./references";
 import { acronymText, argumentInner, CITE_ALIASES, commandArguments, hasDirectError } from "./render-fragment";
 import { circledText, CONTROL_SYMBOLS, cssColor, DINGBATS, FONT_SWITCHES, LIGATURE_CHARS, readAccent, SIZE_COMMAND, SYMBOL_COMMANDS, TEXT_LIGATURES, todayText } from "./symbols";
-import { macroBuiltTabular, macroRowReadings, parseTabular, readCtable, readDeluxeTable, readLongTable, readTableSettings } from "./table-model";
+import { macroBuiltTabular, macroRowReadings, parseTabular, readCtable, readDeluxeTable, readLongTable, readNomenclatureBox, readTableSettings } from "./table-model";
 import { argumentGroups, transparentPlan } from "./transparent";
 import { AUTHOR_YEAR_LABEL, commandUseEnd, eplNameLatex, eplReviewLatex, readBibitemHead, REVTEX_ENTRY, revtexEntryLatex } from "./bibliography";
 import { gameTabular } from "./game";
@@ -130,7 +131,7 @@ function notesUnderstood(notes: { pre?: string; post?: string }) {
   return [notes.pre, notes.post].every((note) => !note || citationNoteText(note) !== null);
 }
 
-const FLOAT_LENGTHS = /^\\(?:tabcolsep|arraycolsep|arrayrulewidth|aboverulesep|belowrulesep|doublerulesep|extrarowheight|abovecaptionskip|belowcaptionskip|textfloatsep|intextsep|columnsep|parskip|parindent)$/;
+const FLOAT_LENGTHS = /^\\(?:tabcolsep|movetabledown|arraycolsep|arrayrulewidth|aboverulesep|belowrulesep|doublerulesep|extrarowheight|abovecaptionskip|belowcaptionskip|textfloatsep|intextsep|columnsep|parskip|parindent)$/;
 // A length register alone (`\vskip\baselineskip`, 2610.30364) is glue too.
 const GLUE = String.raw`(?:-?\s*(?:\d+(?:\.\d*)?|\.\d+)\s*(?:pt|em|ex|in|cm|mm|bp|sp|mu|pc|dd|cc|\\[A-Za-z@]+)|-?\s*\\[A-Za-z@]+)`;
 /** `\vskip 0.15in plus 2pt minus 1pt`, `\kern-3pt`: TeX's glue after a primitive. */
@@ -174,7 +175,7 @@ const LAYOUT_LINE_ARGS: Record<string, number> = {
   balance: 0, hrule: 0, sloppy: 0, fussy: 0, flushbottom: 0, raggedbottom: 0, nolinenumbers: 0, linenumbers: 0, phantomsection: 0, allowdisplaybreaks: 0,
   tightlist: 0, startcontents: 0, makeatletter: 0, makeatother: 0, protect: 0, relax: 0, vskip: 0, let: 0,
   // AASTeX's `\restartappendixnumbering` and `\startlongtable` print nothing.
-  restartappendixnumbering: 0, startlongtable: 0,
+  restartappendixnumbering: 0, startlongtable: 0, movetabledown: 0,
   // MNRAS's `\bsp` (a typesetting note on the last page) and its page range and year metadata.
   bsp: 0, pagerange: 1, pubyear: 1,
   tiny: 0, scriptsize: 0, footnotesize: 0, small: 0, normalsize: 0, large: 0, Large: 0, LARGE: 0, huge: 0, Huge: 0,
@@ -223,9 +224,9 @@ const BIB_LINE_AFTER = /^[ \t]*(?:\\endgroup|\})?[ \t]*$/;
 const BIB_LINE = /^([^\n]*?)\\bibliography\s*\{[^{}]*\}([^\n]*)$/gm;
 
 /** Setup commands of LAYOUT_LINE_ARGS that print nothing wherever they stand, so they hide even among other things on a line. */
-const INLINE_SETUP = /^\\(?:setlength|addtolength|sloppy|fussy|hrule|pagenumbering|pagestyle|thispagestyle|fontsize|selectfont|hypersetup|captionsetup|sisetup|lstset|tikzset|pgfplotsset|usetikzlibrary|usepgfplotslibrary|tcbuselibrary|tcbset|pgfkeys|floatname|AddToShipoutPicture|AddToShipoutPictureFG|AddToShipoutPictureBG|bstctlcite)$/;
+const INLINE_SETUP = /^\\(?:setlength|addtolength|sloppy|fussy|hrule|pagenumbering|pagestyle|thispagestyle|fontsize|selectfont|hypersetup|captionsetup|sisetup|lstset|tikzset|pgfplotsset|usetikzlibrary|usepgfplotslibrary|tcbuselibrary|tcbset|pgfkeys|floatname|AddToShipoutPicture|AddToShipoutPictureFG|AddToShipoutPictureBG|bstctlcite|suppressfloats)$/;
 /** The TeX assignments of LAYOUT_LINE_ARGS that take an `= value` (a glue, a dimension or an integer) rather than a group. */
-const TEX_ASSIGNMENT = /^(?:itemsep|parsep|topsep|partopsep|labelsep|labelwidth|leftmargin|rightmargin|itemindent|listparindent|columnsep|abovedisplayskip|belowdisplayskip|abovedisplayshortskip|belowdisplayshortskip|predisplaypenalty|postdisplaypenalty|interlinepenalty|brokenpenalty|displaywidowpenalty|floatingpenalty|predisplaysize|medmuskip|thinmuskip|thickmuskip|relpenalty|binoppenalty|hangindent|hangafter|parindent|parskip|baselineskip|lineskip|leftskip|rightskip|parfillskip|tolerance|emergencystretch|hbadness|vbadness|widowpenalty|clubpenalty|hyphenpenalty|exhyphenpenalty|tabcolsep|arraycolsep)$/;
+const TEX_ASSIGNMENT = /^(?:movetabledown|itemsep|parsep|topsep|partopsep|labelsep|labelwidth|leftmargin|rightmargin|itemindent|listparindent|columnsep|abovedisplayskip|belowdisplayskip|abovedisplayshortskip|belowdisplayshortskip|predisplaypenalty|postdisplaypenalty|interlinepenalty|brokenpenalty|displaywidowpenalty|floatingpenalty|predisplaysize|medmuskip|thinmuskip|thickmuskip|relpenalty|binoppenalty|hangindent|hangafter|parindent|parskip|baselineskip|lineskip|leftskip|rightskip|parfillskip|tolerance|emergencystretch|hbadness|vbadness|widowpenalty|clubpenalty|hyphenpenalty|exhyphenpenalty|tabcolsep|arraycolsep)$/;
 /** What follows such an assignment's name: an optional `=`, a number with a unit (or none: a penalty), then any `plus`/`minus` glue. */
 const TEX_ASSIGNMENT_VALUE = new RegExp(String.raw`^\s*=?\s*-?\s*(?:\d+(?:\.\d*)?|\.\d+)\s*(?:(?:pt|em|ex|in|cm|mm|bp|sp|mu|pc|dd|cc|fil+)(?![A-Za-z]))?(?:\s*(?:plus|minus)\s*-?\s*(?:\d+(?:\.\d*)?|\.\d+)\s*(?:pt|em|ex|in|cm|mm|bp|sp|mu|pc|dd|cc|fil+)(?![A-Za-z]))*`);
 /** A definition's body that writes table rows, cells or rules (`#1 & #2 & #3\\`, `\midrule\multicolumn…`): a row helper. */
@@ -1151,6 +1152,9 @@ export function walkConstructs(env: WalkEnvironment, from: number, to: number, e
     }
   }
 
+  // A picture gnuplot wrote (its `\put`s, `\expandafter\def`s and tick-label formulas): one unit of source, as a TikZ picture is.
+  for (const block of gnuplotBlocks(doc)) if (block.to > from && block.from < to) consumed.push([block.from, block.to]);
+
   tree.iterate({
     from,
     to,
@@ -1647,7 +1651,9 @@ export function walkConstructs(env: WalkEnvironment, from: number, to: number, e
           // A list of the document's own (enumitem's `\newlist`): drawn as the lists the grammar knows.
           if (defs.lists?.has(environmentName(node, readNode) ?? "") || PARALIST[environmentName(node, readNode) ?? ""] || isGenericList(node)) return drawList(node);
           // AASTeX's `deluxetable`: a table float of its own commands; one it cannot read stays as it was.
-          if (/^deluxetable\*?$/.test(environmentName(node, readNode) ?? "") && !defs.environments.has(environmentName(node, readNode)!)) return drawDeluxeTable(node) ?? environment(node);
+          if (/^(?:split)?deluxetable\*?$/.test(environmentName(node, readNode) ?? "") && !defs.environments.has(environmentName(node, readNode)!)) return drawDeluxeTable(node) ?? environment(node);
+          // nomencl's box (`\newfloat{nomenclbox}`, 2611.38470): its entries as the list `\printnomenclature` prints.
+          if (/^nomenclbox\*?$/.test(environmentName(node, readNode) ?? "") && !defs.environments.has(environmentName(node, readNode)!)) { const drawn = drawNomenclatureBox(node); if (drawn !== null) return drawn; }
           // `table*`, `algorithm` and the other floats the grammar does not name; a theorem the document calls
           // `algorithm` (`\newtheorem{algorithm}{Algorithm}`, Callaway & Sant'Anna's bootstrap) is the document's own.
           const kind = floatKind(node, readNode, defs);
@@ -1938,7 +1944,7 @@ export function walkConstructs(env: WalkEnvironment, from: number, to: number, e
     if (isConsumed(node)) return false;
     for (let parent = node.parent; parent; parent = parent.parent) {
       if (/^(?:TabularEnvironment|TabularContent|DollarMath|BracketMath|ParenMath|EquationEnvironment|EquationArrayEnvironment|NewCommand|RenewCommand|Def)$/.test(parent.name)) return undefined;
-      if (parent.name === "Environment" && /^(?:tabular\*?|tabularx|tabulary|longtable\*?|xltabular|array|deluxetable\*?|ruledtabular|supertabular|tabu|NiceTabular)$/.test(environmentName(parent, readNode) ?? "")) return undefined;
+      if (parent.name === "Environment" && /^(?:tabular\*?|tabularx|tabulary|longtable\*?|xltabular|array|(?:split)?deluxetable\*?|ruledtabular|supertabular|tabu|NiceTabular)$/.test(environmentName(parent, readNode) ?? "")) return undefined;
     }
     const run = tableRuleRun(read(state, start, Math.min(doc.length, start + 400)));
     if (!run) return undefined;
@@ -2062,6 +2068,31 @@ export function walkConstructs(env: WalkEnvironment, from: number, to: number, e
       env: "deluxetable", images: [], tabulars: [{ source: table.tabular, offset: node.from - range.from, readOnly: true }], caption: table.caption,
       captionPos: table.captionAt >= 0 ? node.from + table.captionAt : node.from, captionAbove: true, kind: "table", numberOffset: node.from - range.from,
       notes: table.notes.length ? table.notes : undefined, start: range.from, length: range.to - range.from,
+    };
+    emit({ kind: "figure", from: range.from, to: range.to, reveal: "strict", replaces: [{ from: range.from, to: range.to, block: !!span, widget: new FigureWidget(spec) }] });
+    return false;
+  }
+
+  /**
+   * nomencl's box (`\begin{nomenclbox*}` holding `\nomenclature` entries and `\printnomenclature`, physics.flu-dyn 2611.38470): its heading and the
+   * entries as the list the class prints, symbol and description, under the group titles the document's `\nomgroup` gives. Null when it holds anything else.
+   */
+  function drawNomenclatureBox(node: SyntaxNode): false | null {
+    if (!wellFormedEnvironment(node, state)) return null;
+    const preamble = env.preambleEnd > 0 ? read(state, 0, env.preambleEnd) : "";
+    const titles = new Map<string, string>();
+    if (preamble.includes("nomgroup")) {
+      for (const match of preamble.matchAll(/\\ifstrequal\s*\{#1\}\s*\{([^{}]+)\}\s*\{\s*\\item\s*\[\s*(?:\\textbf\s*\{([^{}]*)\}|([^\]{}]*))\s*\]/g)) titles.set(match[1].trim().toUpperCase(), (match[2] ?? match[3]).trim());
+    }
+    const name = /\\(?:re)?newcommand\s*\*?\s*\{?\s*\\nomname\s*\}?\s*\{([^{}\\]*)\}/.exec(preamble)?.[1].trim();
+    const box = readNomenclatureBox(read(state, node.from, node.to), titles, name || undefined);
+    if (!box || !parseTabular(box.tabular, 0, defs.columnTypes)?.rows.length) return null;
+    if (!structural) return false;
+    const span = aloneOnLines(doc, node.from, node.to);
+    const range = span ?? { from: node.from, to: node.to };
+    const spec: FigureSpec = {
+      env: "nomenclbox", images: [], tabulars: [{ source: box.tabular, offset: node.from - range.from, readOnly: true }], caption: `\\textbf{${box.heading}}`,
+      captionPos: node.from, captionAbove: true, unnumbered: true, kind: "table", numberOffset: node.from - range.from, start: range.from, length: range.to - range.from,
     };
     emit({ kind: "figure", from: range.from, to: range.to, reveal: "strict", replaces: [{ from: range.from, to: range.to, block: !!span, widget: new FigureWidget(spec) }] });
     return false;
@@ -3310,6 +3341,11 @@ export function walkConstructs(env: WalkEnvironment, from: number, to: number, e
         emit({ kind: "code-file", from: span.from, to: span.to, reveal: "strict", replaces: [{ from: span.from, to: span.to, block: true, widget: new CodeFileWidget(read(state, inner.from, inner.to).trim(), header?.caption ?? null, numbered, span.to - span.from) }] });
         return false;
       }
+    }
+    // Elsevier's `\printcredits` prints the `\credit{…}` roles of the authors: with none in the document it prints nothing.
+    if (text === "\\printcredits" && !macroAt(defs, "printcredits", node.from) && !/\\credit\s*\{/.test(doc.toString())) {
+      const line = doc.lineAt(node.from);
+      if (line.text.trim() === "\\printcredits") { collapseLine(line, "layout"); consumed.push([line.from, line.to]); return false; }
     }
     // A line holding only layout folds away.
     if (Object.hasOwn(LAYOUT_LINE_ARGS, text.slice(1))) {
