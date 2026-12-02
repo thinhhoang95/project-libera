@@ -6,7 +6,9 @@ import { citedKeys, rewriteCitationKeys } from "@/lib/references/citation-syntax
 import { duplicateScore } from "@/lib/references/dedupe";
 import { entryForKey, libraryEntriesByKey } from "@/lib/references/format";
 import { generateCitationKey, takenCitationKeys } from "@/lib/references/keys";
-import { absoluteNotebookFile, hashText, writeTextAtomically } from "@/lib/references/rewrite";
+import { absoluteNotebookFile, hashText } from "@/lib/references/rewrite";
+import { StorageError } from "@/lib/storage/errors";
+import { replaceFileIfUnchanged } from "@/lib/storage/fs-utils";
 import type { ReferenceEntry, ReferenceLibrary, ReferenceLibraryOp } from "@/lib/references/types";
 import { getFileType } from "@/lib/storage/file-types";
 import { refreshNotebookCitations } from "@/lib/storage/reference-citations";
@@ -272,14 +274,27 @@ export async function applyCitationRewrites(rewrites: PlannedCitationRewrite[]) 
   for (const rewrite of rewrites) {
     try {
       const target = absoluteNotebookFile(rewrite.path).absolutePath;
-      const text = await readFile(target, "utf8");
-      const hash = hashText(text);
-      if (hash === rewrite.after) continue;
-      if (hash !== rewrite.before) { failures.push(`${rewrite.path} changed while its citations were being rewritten.`); continue; }
-      const next = rewriteCitationKeys(text, new Map(Object.entries(rewrite.map)));
-      if (hashText(next.text) !== rewrite.after) { failures.push(`${rewrite.path} could not be rewritten as planned.`); continue; }
-      await writeTextAtomically(target, next.text);
-      rewritten.push(rewrite.path);
+      // Replaced only while the file still holds the bytes just read: a note edited meanwhile keeps its new text and is reported
+      // (the citation update stays unfinished) instead of being overwritten. No path lock: a move calls this while holding its own.
+      const outcome = await (async () => {
+        const bytes = await readFile(target);
+        const text = bytes.toString("utf8");
+        if (!Buffer.from(text, "utf8").equals(bytes)) return `${rewrite.path} is not UTF-8 text.`;
+        const hash = hashText(text);
+        if (hash === rewrite.after) return null;
+        if (hash !== rewrite.before) return `${rewrite.path} changed while its citations were being rewritten.`;
+        const next = rewriteCitationKeys(text, new Map(Object.entries(rewrite.map)));
+        if (hashText(next.text) !== rewrite.after) return `${rewrite.path} could not be rewritten as planned.`;
+        try {
+          await replaceFileIfUnchanged(target, Buffer.from(next.text, "utf8"), bytes, { gone: `${rewrite.path} is no longer there.`, changed: `${rewrite.path} changed while its citations were being rewritten.` });
+        } catch (error) {
+          if (error instanceof StorageError && error.status === 409) return error.message;
+          throw error;
+        }
+        rewritten.push(rewrite.path);
+        return null;
+      })();
+      if (outcome) failures.push(outcome);
     } catch (error) {
       failures.push(`${rewrite.path}: ${errorMessage(error)}`);
     }
