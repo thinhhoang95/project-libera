@@ -11,6 +11,7 @@ import { SESSION_EXPIRED_EVENT, SESSION_EXPIRED_HEADER } from "@/lib/auth-sessio
 import type { LiberaFileNode, LiberaTree, LiberaTreeNode } from "@/lib/types";
 import { apiRequest } from "./api-client";
 import { announceRepairMoves } from "./repair-channel";
+import { movesToApply, nameOnlyMoves } from "./repair-plan-selection";
 import { ModalDialog } from "./modal-dialog";
 
 // Results of the notebook check (storage/integrity.ts). The check only reads;
@@ -144,6 +145,9 @@ function IntegrityBody({ notebook, tree, onOpenFile, onClose, onRepaired }: Dial
   const [fixing, setFixing] = useState<"planning" | "applying" | null>(null);
   const [fixError, setFixError] = useState("");
   const [fixed, setFixed] = useState<RepairResult | null>(null);
+  /** Name-only pairs (by old path) the person confirmed: none is selected for them. */
+  const [confirmed, setConfirmed] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleConfirmed = (from: string) => setConfirmed((current) => { const next = new Set(current); if (!next.delete(from)) next.add(from); return next; });
   const [cleanup, setCleanup] = useState<CleanupPlan | null>(null);
   const [understood, setUnderstood] = useState(false);
   const [cleaned, setCleaned] = useState<CleanupResult | null>(null);
@@ -167,7 +171,7 @@ function IntegrityBody({ notebook, tree, onOpenFile, onClose, onRepaired }: Dial
   const canClear = !!report && report.findings.some((finding) => finding.clear?.length);
   const settle = async () => { try { await onRepaired?.(notebook); } catch { /* The check says what is left. */ } };
   const prepareFix = async () => {
-    setFixing("planning"); setFixError(""); setFixed(null); setCleaned(null);
+    setFixing("planning"); setFixError(""); setFixed(null); setCleaned(null); setConfirmed(new Set());
     try { setPlan(await apiRequest<RepairPlan>(`/api/notebooks/repair?notebook=${encodeURIComponent(notebook)}`)); }
     catch (failure) { setFixError(failure instanceof Error ? failure.message : String(failure)); }
     finally { setFixing(null); }
@@ -176,7 +180,7 @@ function IntegrityBody({ notebook, tree, onOpenFile, onClose, onRepaired }: Dial
     if (!plan) return;
     setFixing("applying"); setFixError("");
     try {
-      const result = await apiRequest<RepairResult>("/api/notebooks/repair", { method: "POST", body: JSON.stringify({ notebook, token: plan.token }) });
+      const result = await apiRequest<RepairResult>("/api/notebooks/repair", { method: "POST", body: JSON.stringify({ notebook, token: plan.token, confirmed: movesToApply(plan, confirmed).filter((move) => move.evidence === "name").map((move) => move.from) }) });
       setFixed(result); setPlan(null);
       window.dispatchEvent(new CustomEvent(REVIEWS_MOVED_EVENT, { detail: { paths: result.moved.map((move) => move.to) } }));
       window.dispatchEvent(new CustomEvent(REPAIR_MOVED_EVENT, { detail: { moves: result.moved.map(({ from, to }) => ({ from, to })) } }));
@@ -230,8 +234,8 @@ function IntegrityBody({ notebook, tree, onOpenFile, onClose, onRepaired }: Dial
           </button>
         </> : plan ? <>
           <button className={secondary} type="button" disabled={fixing !== null} onClick={() => { setPlan(null); setFixError(""); }}>{tCommon("back")}</button>
-          <button className={primary} type="button" disabled={fixing !== null || !plan.moves.length} onClick={() => void applyFix()}>
-            {fixing === "applying" ? t("fixing") : plan.moves.length ? t("fixFiles", { count: plan.moves.length }) : t("nothingToFix")}
+          <button className={primary} type="button" disabled={fixing !== null || !movesToApply(plan, confirmed).length} onClick={() => void applyFix()}>
+            {fixing === "applying" ? t("fixing") : movesToApply(plan, confirmed).length ? t("fixFiles", { count: movesToApply(plan, confirmed).length }) : t("nothingToFix")}
           </button>
         </> : <>
           {canFix && <button className={secondary} type="button" disabled={fixing !== null || checking} onClick={() => void prepareFix()}>{fixing === "planning" ? t("working") : t("tryToFix")}</button>}
@@ -249,7 +253,7 @@ function IntegrityBody({ notebook, tree, onOpenFile, onClose, onRepaired }: Dial
       {fixError && <p role="alert" className="mb-2 text-sm text-destructive [overflow-wrap:anywhere]">{fixError}</p>}
       {fixed && !plan && !cleanup && <FixedSummary result={fixed} />}
       {cleaned && !cleanup && <CleanedSummary result={cleaned} />}
-      {plan && <RepairPlanView plan={plan} />}
+      {plan && <RepairPlanView plan={plan} confirmed={confirmed} onToggle={toggleConfirmed} />}
       {cleanup && <CleanupPlanView plan={cleanup} lost={lost} understood={understood} onUnderstood={setUnderstood} />}
       {!cleanup && !plan && checking && <div role="status" className="space-y-2 py-4 text-sm">
         <p className="flex items-center gap-2"><Loader2 aria-hidden className="h-4 w-4 animate-spin" />{progress ? t("progressLabel", { label: tLib(`category.${progress.check}`), current: progress.index + 1, total: progress.total }) : t("checkingNotebook", { name: notebook })}</p>
@@ -363,10 +367,11 @@ function CleanupPlanView({ plan, lost, understood, onUnderstood }: { plan: Clean
   </div>;
 }
 
-function RepairPlanView({ plan }: { plan: RepairPlan }) {
+function RepairPlanView({ plan, confirmed, onToggle }: { plan: RepairPlan; confirmed: ReadonlySet<string>; onToggle: (from: string) => void }) {
   const t = useTranslations("notebookIntegrityDialog");
   function unmatchedReason(item: RepairUnmatched) {
     if (item.reason === "none") return t("unmatchedNone");
+    if (item.reason === "elsewhere") return t("unmatchedElsewhere", { candidates: item.candidates.join(", ") });
     if (item.reason === "shared-name") return t("unmatchedSharedName");
     if (item.reason === "host") return t("unmatchedHost");
     if (item.reason === "unread") return t("unmatchedUnread", { candidates: item.candidates.join(", ") });
@@ -375,10 +380,10 @@ function RepairPlanView({ plan }: { plan: RepairPlan }) {
     return t("unmatchedSeveral", { candidates: item.candidates.join(", ") });
   }
   return <div className="max-h-[60vh] space-y-3 overflow-auto pr-1 text-sm [overflow-wrap:anywhere]">
-    <p role="note" className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2">
+    {nameOnlyMoves(plan).length > 0 && <p role="note" className="flex gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2">
       <AlertTriangle aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
       <span>{t("matchByNameWarning")}</span>
-    </p>
+    </p>}
     {plan.moves.length > 0
       ? <section className="rounded-lg border border-border">
         <h3 className="px-3 py-2 font-medium">{t("movedFilesHeading", { count: plan.moves.length })}</h3>
@@ -390,6 +395,16 @@ function RepairPlanView({ plan }: { plan: RepairPlan }) {
               <span className="truncate" title={move.to}>{move.to}</span>
             </p>
             <p className="text-xs text-muted-foreground">{t("follows", { records: move.records.join(", ") })}</p>
+            {move.evidence === "name"
+              ? <div className="mt-1 space-y-1 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs">
+                <p className="font-medium">{t("nameOnlyBadge")}</p>
+                <p>{t("nameOnlyExplain")}</p>
+                <label className="flex items-center gap-2 font-medium">
+                  <input type="checkbox" checked={confirmed.has(move.from)} onChange={() => onToggle(move.from)} />
+                  {t("confirmNameOnly", { name: move.to })}
+                </label>
+              </div>
+              : <p className="mt-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">{t("identityMatch")}</p>}
           </li>)}
         </ul>
       </section>
