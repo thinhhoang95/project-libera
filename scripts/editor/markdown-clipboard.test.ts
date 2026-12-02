@@ -151,3 +151,20 @@ test("rendered rich text still converts from HTML", () => {
   const vscode = `<div><span style="color: #569cd6;"># Title</span></div>`;
   assert.equal(sourcePasteEdit("", { start: 0, end: 0 }, { html: vscode, markdown: "", plain: "# Title" }, { insertPlain: true })?.replacement, "# Title");
 });
+
+test("an AI chat's rendered answer pastes as the Markdown copied beside it", () => {
+  // Gemini: the HTML is the rendered answer, colour on every element and math
+  // left as literal dollars; text/plain is the Markdown source.
+  const plain = "## 2.1. Critical demand\n\n**Recommendation:** *Major Revision*\n\nThe benchmark $N_{crit} = 41.67$ uses [Liu et al.](https://example.com/liu) — see `EvaluateDecision(f)`.\n\n1. **Free delay:** $\\rho_f \\in [0,1]$ carries zero cost.\n- Second point";
+  const html = `<meta charset='utf-8'><div class="markdown" style="color: rgb(31, 31, 31); line-height: 1.15"><h2 style="color: rgb(31, 31, 31)">2.1. Critical demand</h2><p style="color: rgb(31, 31, 31)"><b>Recommendation:</b> <i>Major Revision</i></p><p style="color: rgb(31, 31, 31)">The benchmark $N_{crit} = 41.67$ uses <a href="https://example.com/liu">Liu et al.</a> — see <code>EvaluateDecision(f)</code>.</p><ol><li><b>Free delay:</b> $\\rho_f \\in [0,1]$ carries zero cost.</li></ol><ul><li>Second point</li></ul></div>`;
+  assert.equal(clipboardHtmlToConvert(html, plain), "");
+  assert.equal(sourcePasteEdit("", { start: 0, end: 0 }, { html, markdown: "", plain }, { insertPlain: true })?.replacement, plain);
+  // A rendering with different words (an extra "Copy" button label) is converted.
+  const extra = html.replace("</div>", "<button>Copy code</button></div>");
+  assert.equal(clipboardHtmlToConvert(extra, plain), extra);
+});
+
+test("a word processor's plain list text does not replace its formatted HTML", () => {
+  const html = `<p><b>Plan</b> for <i>today</i></p><ol><li>First</li><li>Second</li></ol>`;
+  assert.equal(clipboardHtmlToConvert(html, "Plan for today\n\n1. First\n2. Second"), html);
+});

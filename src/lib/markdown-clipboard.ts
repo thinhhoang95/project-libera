@@ -58,20 +58,45 @@ const LITERAL_MARKDOWN = [
   /^\s{0,3}(?:#{1,6}\s|>\s|[-*+]\s+\S|\d+[.)]\s+\S|\|.*\|)/m,
 ];
 
+// Markdown a word processor's plain text never holds: inline formatting,
+// links, headings and math. List markers alone do not count, since Word and
+// web pages write "1." and "-" into their plain text too.
+const MARKDOWN_SOURCE = [...LITERAL_MARKDOWN.slice(0, 4), /^\s{0,3}#{1,6}\s/m];
+
 const compact = (text: string) => text.replace(/[\s ​]+/g, "");
 
-/** Clipboard HTML that displays Markdown source as styled text (an editor
- * showing `$N_{crit}$` or `**bold**` literally), beside the same source as
- * text/plain. Converting that HTML would escape the syntax into
- * `$N\_{crit}$`, so the plain text is the paste. */
+/** Text with the characters Markdown spends on syntax removed, so a rendered
+ * page and its Markdown source read the same. */
+function wording(text: string, markdown: boolean) {
+  if (markdown) {
+    text = text
+      .replace(/^\s{0,3}(?:#{1,6}|>|[-*+]|\d+[.)])[ \t]+/gm, "")
+      .replace(/!?\[([^\]\n]*)\]\([^)\s]*(?:\s+"[^"\n]*")?\)/g, "$1");
+  }
+  return compact(text).replace(/[*_`#>$\\|:~-]+/g, "");
+}
+
+function visibleText(html: string) {
+  const body = new window.DOMParser().parseFromString(html, "text/html").body;
+  body.querySelectorAll("script, style, template").forEach((element) => element.remove());
+  return body.textContent ?? "";
+}
+
+/** Clipboard HTML whose text/plain is the Markdown source of the same words:
+ * an editor showing `$N_{crit}$` or `**bold**` literally, or an AI chat such
+ * as Gemini that copies its rendered answer beside the Markdown it came from.
+ * Converting that HTML would escape unrendered math into `$N\_{crit}$` and
+ * keep the page's colours, so the plain text is the paste. */
 export function isLiteralMarkdownHtml(html: string, plain: string | undefined): boolean {
   if (!plain || !LITERAL_MARKDOWN.some((pattern) => pattern.test(plain))) return false;
-  const shown = new window.DOMParser().parseFromString(html, "text/html").body.textContent ?? "";
-  return compact(shown) === compact(plain);
+  const shown = visibleText(html);
+  if (compact(shown) === compact(plain)) return true;
+  return MARKDOWN_SOURCE.some((pattern) => pattern.test(plain)) && wording(shown, false) === wording(plain, true);
 }
 
 /** The clipboard HTML to convert to Markdown, or "" when the plain text is
- * the Markdown to paste (source wrapped in styling, or shown literally). */
+ * the Markdown to paste (source wrapped in styling, shown literally, or
+ * copied beside its rendering). */
 export function clipboardHtmlToConvert(html: string | undefined, plain: string | undefined): string {
   if (!html?.trim()) return "";
   if (!plain?.trim()) return html;
