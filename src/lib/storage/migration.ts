@@ -1110,7 +1110,9 @@ async function planWarnings(plan: PlanCore, keptFree: ReadonlySet<string> = new 
       const rootTarget = moves.get(root) ?? target;
       const rootFrom = root.slice(0, root.lastIndexOf("/") + 1);
       const rootTo = rootTarget.slice(0, rootTarget.lastIndexOf("/") + 1);
-      const arrived = (candidate: string) => candidate.startsWith(rootFrom) ? `${rootTo}${candidate.slice(rootFrom.length)}` : moves.get(candidate) ?? candidate;
+      // A flat migration does not carry the main file's folder as a block: each file lands on its own, and its references are rewritten to that place.
+      const arrived = (candidate: string) => (plan.destination.flat ? moves.get(candidate) : undefined)
+        ?? (candidate.startsWith(rootFrom) ? `${rootTo}${candidate.slice(rootFrom.length)}` : moves.get(candidate) ?? candidate);
       for (const reference of written) {
         const current = reference.candidates.find((candidate) => visible.has(candidate));
         if (!current || !moves.has(current)) continue;

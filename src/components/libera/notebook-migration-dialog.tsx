@@ -77,9 +77,12 @@ function selectionPaths(nodes: LiberaTreeNode[], selected: ReadonlySet<string>):
  * The paths a request sends, and so the paths the unsaved-tab check and Save all must cover.
  * From Move… exactly the files chosen (hidden `_archive` ones included: the file list does not
  * show them, but the preset names them); otherwise a folder whose files are all checked stands for itself.
+ * `flatten`: each checked file on its own, so a flat move puts every one of them directly in the
+ * destination folder (a folder sent whole would keep its own layout there).
  */
-export function requestPaths(preset: MigrationPreset | null | undefined, sourceChildren: LiberaTreeNode[], selection: ReadonlySet<string>): string[] {
-  return preset ? [...selection].sort() : selectionPaths(sourceChildren, selection);
+export function requestPaths(preset: MigrationPreset | null | undefined, sourceChildren: LiberaTreeNode[], selection: ReadonlySet<string>, flatten = false): string[] {
+  if (preset) return [...selection].sort();
+  return flatten ? filesUnder(sourceChildren).map((file) => file.path).filter((path) => selection.has(path)).sort() : selectionPaths(sourceChildren, selection);
 }
 
 /** The part of a request that carries the chosen files' identities (nothing when none is known). */
@@ -143,6 +146,8 @@ function MigrationDialogBody({ initialSource, preset, tree, groups, unsavedTabsU
   const [query, setQuery] = useState("");
   const [destination, setDestination] = useState(() => preset && localNotebooks.some((notebook) => notebook.name === preset.destination && notebook.name !== initialSource) ? preset.destination : "");
   const [folder, setFolder] = useState(preset?.folder ?? "");
+  // Move… puts the file straight into the chosen folder; otherwise the source layout is kept unless asked.
+  const [flatten, setFlatten] = useState(Boolean(preset?.flat));
   const [newNotebook, setNewNotebook] = useState<NotebookFormValues | null>(null);
   const [creatingNotebook, setCreatingNotebook] = useState(false);
   const [newNotebookError, setNewNotebookError] = useState("");
@@ -163,7 +168,7 @@ function MigrationDialogBody({ initialSource, preset, tree, groups, unsavedTabsU
   const destinations = localNotebooks.filter((notebook) => notebook.name !== source);
   const destinationNode = destinations.find((notebook) => notebook.name === destination);
   const destinationName = newNotebook ? newNotebook.name.trim() : destinationNode?.name ?? "";
-  const paths = useMemo(() => requestPaths(preset, sourceChildren, selected), [preset, sourceChildren, selected]);
+  const paths = useMemo(() => requestPaths(preset, sourceChildren, selected, flatten), [preset, sourceChildren, selected, flatten]);
   const selectedFiles = useMemo(() => preset ? paths : filesUnder(sourceChildren).filter((file) => selected.has(file.path)), [preset, paths, sourceChildren, selected]);
   const unsaved = unsavedTabsUnder(paths);
 
@@ -202,13 +207,13 @@ function MigrationDialogBody({ initialSource, preset, tree, groups, unsavedTabsU
     source,
     ...expectedFileIdsOf(ids),
     // From Move…, exactly the files chosen: a folder whose files happen to be all selected is not the folder itself.
-    paths: requestPaths(preset, sourceChildren, selection),
+    paths: requestPaths(preset, sourceChildren, selection, flatten),
     destination: {
       ...(newNotebook
         ? { notebook: destinationName, create: { color: newNotebook.color, emoji: newNotebook.emoji, groupId: newNotebook.groupId || null } }
         : { notebook: destinationName, folder }),
-      // Move…: the file goes into the chosen folder itself, not under its source folders.
-      ...(preset?.flat ? { flat: true } : {}),
+      // Flattened (and Move…): each file goes into the chosen folder itself, not under its source folders.
+      ...(flatten ? { flat: true } : {}),
     },
   });
 
@@ -378,6 +383,14 @@ function MigrationDialogBody({ initialSource, preset, tree, groups, unsavedTabsU
           </select>
         </label>}
 
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-0.5" checked={flatten} onChange={(event) => setFlatten(event.target.checked)} />
+          <span>
+            <span className="font-medium">{t("flattenLabel")}</span>
+            <span className="block text-xs text-muted-foreground">{t("flattenHelp")}</span>
+          </span>
+        </label>
+
         <div className="overflow-hidden rounded-xl border border-border">
           <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/30 p-2">
             <Search aria-hidden className="h-4 w-4 text-muted-foreground" />
@@ -393,7 +406,7 @@ function MigrationDialogBody({ initialSource, preset, tree, groups, unsavedTabsU
             {!sourceChildren.length && <p className="p-4 text-sm text-muted-foreground">{localNotebooks.length ? t("noFilesInNotebook") : t("sharedNotMigratable")}</p>}
           </div>
         </div>
-        <p className="text-xs leading-relaxed text-muted-foreground">{t("folderLayoutNote")}</p>
+        <p className="text-xs leading-relaxed text-muted-foreground">{t(flatten ? "flattenNote" : "folderLayoutNote")}</p>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>}
 
