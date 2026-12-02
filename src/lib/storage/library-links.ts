@@ -2,7 +2,7 @@ import type { Dirent } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { hasUnreadableLinkPosition, resolveMarkdownFileLink } from "@/lib/markdown-file-links";
-import { getAdminRoot, getLinkedFolders, notebookPath, notebookSystemDirectoryPath } from "@/lib/storage/paths";
+import { getAdminRoot, getLinkedFolder, getLinkedFolders, notebookPath, notebookSystemDirectoryPath } from "@/lib/storage/paths";
 import type { LiberaFileNode } from "@/lib/types";
 
 // Markdown links checked against the disk instead of a loaded tree: for the
@@ -90,6 +90,12 @@ export function fileExistence() {
     // A linked folder that is not connected on this computer can't be checked.
     let directory: string;
     try { directory = notebookPath(notebook); } catch { return "unknown"; }
+    // The notebook's own name is held to the exact spelling too: on a disk that ignores case, `RootName` still opens a folder renamed `rootname` outside the app, but the tree lists it as `rootname` and the editor finds nothing under the old spelling. (A linked folder is found by its registered name, which is exact already.)
+    if (!getLinkedFolder(notebook)) {
+      const notebooks = await list(getAdminRoot());
+      if (typeof notebooks === "string") return notebooks;
+      if (!notebooks.has(notebook)) return "absent";
+    }
     for (const [index, part] of parts.entries()) {
       const entries = await list(directory);
       if (typeof entries === "string") return entries;

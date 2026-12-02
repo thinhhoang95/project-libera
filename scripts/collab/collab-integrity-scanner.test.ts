@@ -160,7 +160,8 @@ test("S39 to S44 through the host: outside renames keep identities and hold what
     await until(() => entryAt(peer!, projectId, "Nor\u006d\u0301.bin")?.fileId === normId, "the shared name takes the other normalization form");
     await project.whenIdle();
     const normState = () => (project as unknown as { state: { remoteRespells?: Record<string, { path: string }> } }).state.remoteRespells?.[normId]?.path;
-    assert.equal(normState(), "Nor\u006d\u0301.bin", "the rename is remembered as remote");
+    await until(() => normState() !== undefined, "the rename is recorded as remote");
+    assert.equal(normState(),"Nor\u006d\u0301.bin", "the rename is remembered as remote");
     // The local disk keeps (or goes back to) the form the manifest left.
     const onDisk = existsSync(path.join(root, "Nor\u006d\u0301.bin")) ? "Nor\u006d\u0301.bin" : "Nor\u1e3f.bin";
     if (onDisk !== "Nor\u1e3f.bin") renameSync(path.join(root, onDisk), path.join(root, "Nor\u1e3f.bin"));

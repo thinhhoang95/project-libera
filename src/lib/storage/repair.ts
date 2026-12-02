@@ -22,7 +22,8 @@ import { inspectReferenceLibrary, moveReferenceAttachmentsBatch, readReferenceLi
 import { isEmptyReview, type ReviewDocument } from "@/lib/markdown-review";
 import { inspectReviewDocuments, inspectReviewKeys } from "@/lib/storage/review-files";
 import { notifySearchChanges } from "@/lib/storage/search-updates";
-import { listSidecars, SIDECAR_KINDS } from "@/lib/storage/sidecars";
+import { cachedPdfIdentity } from "@/lib/storage/pdf-identity";
+import { listSidecars, SIDECAR_KINDS, type ListedSidecar, type SidecarKind } from "@/lib/storage/sidecars";
 import { inventoryComplete, listNotebookInventory } from "@/lib/storage/integrity";
 import { readWorkspaceMetadata, renameFileMetadataPaths } from "@/lib/storage/workspace-metadata";
 import { StorageError } from "@/lib/storage/errors";
@@ -39,9 +40,19 @@ import { isTextFileType } from "@/lib/types";
 // and that file has no records of the same kind of its own (stars and
 // attachments don't count), the records follow it, as they would have after a
 // move in the app (files.ts moveFile, the migration's batch helpers). There is
-// no fingerprint: a file of the name that is a different file gets the
-// records, so the dialog shows every pair before anything is written, and the
-// confirmation covers each pair's records and file.
+// no fingerprint of the file itself: a file of the name that is a different
+// file would get the records, so each pair says what it rests on (`evidence`).
+// `identity`: the bytes a side file recorded (a PDF's or image's size and
+// SHA-256, the same identity the tree's upkeep uses, pdf-identity.ts) are the
+// bytes of the file found. `name`: nothing but the name, so the dialog shows
+// it as a possible different file, selects nothing for the person, and the
+// pair is applied only when confirmed by its own path (`confirmed`). When the
+// recorded bytes are found in exactly one file of ANOTHER notebook the file
+// moved there: that is reported (`elsewhere`) in place of a same-named file
+// here, within a budget (a scan that can't finish offers nothing).
+// Records stay at their path then: moving a file between notebooks is the
+// migration's job. The dialog shows every pair before anything is written, and
+// the confirmation covers each pair's records and file.
 //
 // Side files the tree's upkeep set aside (`.libera/orphaned-sidecars/`, 30 s
 // after their file went missing) are records of their original path too: they
@@ -86,12 +97,14 @@ const UNDO = "agent undo history";
 /** Records the file found may already have: then the two are not merged and the match is not made. */
 const OWN = new Set([...Object.values(SIDECAR_RECORDS).filter(Boolean) as string[], PYTHON, TAGS, REVIEWS, AGENT]);
 
-export type RepairMove = { from: string; to: string; records: string[] };
+/** What a pairing rests on: `identity` (the bytes a side file recorded are the bytes of the file found) or `name` (the name is all there is: it may be a different file, and it is applied only when confirmed). */
+export type RepairEvidence = "identity" | "name";
+export type RepairMove = { from: string; to: string; records: string[]; evidence: RepairEvidence };
 export type RepairUnmatched = {
   from: string;
   records: string[];
-  /** `none`: no file of that name. `several`: more than one could be it. `elsewhere`: no file of that name is in this notebook, but one is in another notebook (the records are kept: they may belong to it, and Acknowledge leaves them). `shared-name`: other missing files have the same name. `own`: the only one has records of its own. `unread`: a store of records could not be read, so uniqueness or ownership can't be known. `conflict`: more than one copy of a side file was set aside for the path. `host`: a shared notebook's record that the host owns (ink, transcripts, Python code, live marks) or that moves only together with the file (agent changes, undo history, the tether): not moved here. */
-  reason: "none" | "several" | "shared-name" | "own" | "unread" | "conflict" | "host";
+  /** `none`: no file of that name. `several`: more than one could be it. `elsewhere`: the bytes a side file recorded are those of one file in another notebook (the candidate), so the file moved there; same-named files here are not offered, and the records are kept: they are not moved across notebooks here, and Acknowledge leaves them. `shared-name`: other missing files have the same name. `own`: the only one has records of its own. `unread`: a store of records could not be read, so uniqueness or ownership can't be known. `conflict`: more than one copy of a side file was set aside for the path. `host`: a shared notebook's record that the host owns (ink, transcripts, Python code, live marks) or that moves only together with the file (agent changes, undo history, the tether): not moved here. */
+  reason: "none" | "several" | "elsewhere" | "shared-name" | "own" | "unread" | "conflict" | "host";
   candidates: string[];
 };
 export type RepairPlan = { notebook: string; moves: RepairMove[]; unmatched: RepairUnmatched[]; token: string };
@@ -343,6 +356,31 @@ async function fingerprintOf(libraryPath: string): Promise<Fingerprint | null> {
 }
 
 type Instance = () => Promise<string>;
+type Identity = { size: number; contentHash: string };
+/** The other-notebook scan stops being offered past these (a scan that can't finish says nothing): notebooks looked into, files sized, same-size files hashed. */
+const ELSEWHERE_NOTEBOOKS = 25;
+const ELSEWHERE_FILES = 20_000;
+const ELSEWHERE_HASHES = 8;
+
+/** The bytes a side file recorded for its file (a PDF's or image's size and SHA-256, an ink folder's sources), read the way the notebook check reads them; none when it records none or can't be read. `value` is an already parsed side file (one set aside). */
+async function recordedSources(kind: SidecarKind, location: string, fileType: string, value?: unknown): Promise<Array<{ size: number; contentHash: string | null }>> {
+  try {
+    if (kind.layout === "folder") return kind.inspectFolder ? (await kind.inspectFolder(location, fileType)).sources.map((source) => ({ size: source.size, contentHash: source.sha256 || null })) : [];
+    const source = kind.inspect?.(value !== undefined ? value : JSON.parse(await readFile(location, "utf8")))?.source;
+    return source ? [source] : [];
+  } catch { return []; }
+}
+
+/** Whether the file at this library path has exactly these bytes (size first, then SHA-256, remembered by file signature). */
+async function hasBytes(libraryPath: string, identity: Identity): Promise<boolean> {
+  try {
+    const parsed = splitFilePath(libraryPath);
+    const target = filePathFromParts(parsed.notebook, parsed.pathParts);
+    const stats = await lstat(target);
+    if (!stats.isFile() || stats.size !== identity.size) return false;
+    return (await cachedPdfIdentity(target)).contentHash.toLowerCase() === identity.contentHash;
+  } catch { return false; }
+}
 
 async function plan(name: string): Promise<{ plan: RepairPlan; asides: Map<string, SetAside[]>; files: Record<string, Fingerprint | null> }> {
   const notebook = assertRepairable(name);
@@ -538,6 +576,49 @@ async function plan(name: string): Promise<{ plan: RepairPlan; asides: Map<strin
     return own;
   };
 
+  // What a missing path's side files say its file's bytes are: the evidence a pairing can rest on beyond the name. Several versions in one folder, or sources that disagree, name no one file.
+  const liveAt = new Map<string, ListedSidecar[]>();
+  for (const sidecar of sidecars) liveAt.set(sidecar.filePath, [...liveAt.get(sidecar.filePath) ?? [], sidecar]);
+  const identityOfRecords = async (from: string): Promise<Identity | null> => {
+    const fileType = getFileType(baseName(from)) ?? "";
+    const sources: Array<{ size: number; contentHash: string | null }> = [];
+    for (const sidecar of liveAt.get(from) ?? []) if (SIDECAR_RECORDS[sidecar.kind] && !sidecar.kindInfo.cache) sources.push(...await recordedSources(sidecar.kindInfo, sidecar.path, fileType));
+    for (const entry of asides.get(from) ?? []) {
+      const kind = SIDECAR_KINDS.find((candidate) => candidate.id === entry.kind);
+      if (kind) sources.push(...await recordedSources(kind, entry.record === "ink" ? path.join(entry.at, "ink") : entry.at, fileType, entry.record === "ink" ? undefined : entry.sidecar));
+    }
+    const hashed = sources.filter((source) => source.contentHash);
+    if (!hashed.length) return null;
+    const first = { size: hashed[0].size, contentHash: hashed[0].contentHash!.toLowerCase() };
+    return hashed.every((source) => source.size === first.size && source.contentHash!.toLowerCase() === first.contentHash) ? first : null;
+  };
+  // The files of the other notebooks of this computer, by type and size, read once and only if a path has an identity to look for.
+  let otherFiles: Promise<Array<{ path: string; size: number; type: string }>> | null = null;
+  const filesOfOtherNotebooks = () => otherFiles ??= (async () => {
+    const found: Array<{ path: string; size: number; type: string }> = [];
+    const others = [...new Set(await libraryNotebookNames())].filter((other) => other !== notebook && !other.startsWith(".") && !isSharedNotebookPath(other)).slice(0, ELSEWHERE_NOTEBOOKS);
+    let sized = 0;
+    for (const other of others) {
+      const listing = await listNotebookInventory(other, { limit: Math.max(0, ELSEWHERE_FILES - sized) }).catch(() => null);
+      if (!listing || !inventoryComplete(listing)) continue;
+      for (const file of listing.files) {
+        const size = (await fingerprintOf(file))?.size;
+        sized += 1;
+        if (size !== undefined) found.push({ path: file, size, type: getFileType(baseName(file)) ?? "" });
+      }
+    }
+    return found;
+  })();
+  /** The one file of another notebook with these bytes, which is where the file went; null when none, several, or too many to hash within the budget. */
+  const findElsewhere = async (from: string, identity: Identity) => {
+    const type = getFileType(baseName(from)) ?? "";
+    const sameSize = (await filesOfOtherNotebooks()).filter((file) => file.type === type && file.size === identity.size);
+    if (!sameSize.length || sameSize.length > ELSEWHERE_HASHES) return null;
+    const matches: string[] = [];
+    for (const file of sameSize) if (await hasBytes(file.path, identity)) matches.push(file.path);
+    return matches.length === 1 ? matches[0] : null;
+  };
+
   const moves: RepairMove[] = [];
   const unmatched: RepairUnmatched[] = [];
   for (const from of missing.sort()) {
@@ -550,6 +631,14 @@ async function plan(name: string): Promise<{ plan: RepairPlan; asides: Map<strin
     const named = [...filesByName.get(key) ?? []].sort();
     // The name is all there is: it must be exactly one missing path's and exactly one file's.
     if ((missingByName.get(key) ?? 0) > 1) { unmatched.push({ from, records: kept, reason: "shared-name", candidates: named }); continue; }
+    // The bytes the records recorded: stronger than the name. When no same-named file here has them but a file of another notebook does, the file moved there; a same-named file here is a bystander and is not offered.
+    const identity = await identityOfRecords(from);
+    if (identity && !shared) {
+      let here = false;
+      for (const file of named) if (await hasBytes(file, identity)) { here = true; break; }
+      const elsewhere = here ? null : await findElsewhere(from, identity);
+      if (elsewhere) { unmatched.push({ from, records: kept, reason: "elsewhere", candidates: [elsewhere] }); continue; }
+    }
     if (named.length > 1) { unmatched.push({ from, records: kept, reason: "several", candidates: named }); continue; }
     if (!named.length) { unmatched.push({ from, records: kept, reason: "none", candidates: [] }); continue; }
     const target = named[0];
@@ -559,7 +648,7 @@ async function plan(name: string): Promise<{ plan: RepairPlan; asides: Map<strin
     const own = await ownRecords(target, from);
     if (kept.some((record) => own.has(record))) unmatched.push({ from, records: kept, reason: "own", candidates: [target] });
     else {
-      moves.push({ from, to: target, records: kept });
+      moves.push({ from, to: target, records: kept, evidence: identity && await hasBytes(target, identity) ? "identity" : "name" });
       if (refused.length) unmatched.push({ from, records: refused, reason: "host", candidates: [] });
     }
   }
@@ -647,9 +736,15 @@ const STORE_RECORDS = [REVIEWS, STARRED, TAGS, ATTACHMENTS, TETHER, UNDO];
  * says what happened to each record, and `moved` names only the pairs where
  * something actually moved.
  */
-export const applyNotebookRepair = (name: string, token: string): Promise<RepairResult> => withNotebookOperation(name, () => applyRepair(name, token));
+/**
+ * `confirmed` names (by their old path) the name-only pairs the person
+ * confirmed one by one: a name-only pair that is not named stays as it was,
+ * whatever the rest of the plan does. Callers that can show pairs to a person
+ * (the route) always pass the list; omitted, every pair of the plan is applied.
+ */
+export const applyNotebookRepair = (name: string, token: string, confirmed: readonly string[] | "all" = "all"): Promise<RepairResult> => withNotebookOperation(name, () => applyRepair(name, token, confirmed));
 
-async function applyRepair(name: string, token: string): Promise<RepairResult> {
+async function applyRepair(name: string, token: string, confirmed: readonly string[] | "all"): Promise<RepairResult> {
   const notebook = assertRepairable(name);
   const { plan: current, asides, files } = await withReadOnlyStorage(() => plan(notebook));
   if (current.token !== token) throw new StorageError("The notebook changed since the fix was prepared. Check it again.", 409);
@@ -668,6 +763,12 @@ async function applyRepair(name: string, token: string): Promise<RepairResult> {
     assertLifecycleReservation();
     const done = new Map<string, RepairOutcome["status"]>();
     status.set(move, done);
+    // A pair that rests on the name alone is applied only when confirmed for itself.
+    if (move.evidence === "name" && confirmed !== "all" && !confirmed.includes(move.from)) {
+      problems.push(`${move.from} was matched to ${move.to} by name only, and was not confirmed, so its records stayed.`);
+      for (const record of move.records) done.set(record, "stayed");
+      continue;
+    }
     // All of the pair is in the try: one reserved segment must not stop the other pairs after some side files moved.
     try {
       // Right before writing: nothing may have come back at the source or replaced the file shown.

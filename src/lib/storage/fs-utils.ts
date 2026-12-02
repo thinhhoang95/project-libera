@@ -298,6 +298,25 @@ export async function copyFileIfExists(currentPath: string, nextPath: string, { 
   }
 }
 
+/**
+ * Writes `bytes` whole under a name of its own and publishes them at `target`
+ * only if nothing is there: a file that arrived meanwhile is never replaced.
+ * Throws an EEXIST error when the target is taken.
+ */
+export async function writeFileExclusively(target: string, bytes: Uint8Array) {
+  const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, bytes, { flag: "wx" });
+    try { await link(temporary, target); } catch (error) {
+      // FAT/exFAT has no hard links. Preserve exclusive ownership there.
+      if (!["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      await copyFile(temporary, target, constants.COPYFILE_EXCL);
+    }
+  } finally {
+    await rm(temporary, { force: true }).catch(() => undefined);
+  }
+}
+
 /** What a record looked like when it was read: its identity, size and time. */
 export type FileSnapshot = { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint };
 

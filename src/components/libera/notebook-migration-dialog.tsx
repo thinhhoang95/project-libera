@@ -6,6 +6,8 @@ import { AlertTriangle, ArrowRight, CheckCircle2, ChevronRight, Folder, Loader2,
 import { FileSelectionActions } from "./file-selection-actions";
 import { numberFormat } from "@/lib/i18n/format";
 import { apiRequest } from "./api-client";
+import { useSay } from "./notebook-integrity-dialog";
+import type { IntegrityReport } from "@/lib/storage/integrity";
 import type { InterruptedMigration, MigrationPlan, MigrationRequest, MigrationResult } from "@/lib/storage/migration";
 import type { LiberaFileNode, LiberaNotebookGroup, LiberaNotebookNode, LiberaTree, LiberaTreeNode } from "@/lib/types";
 import { useCollabShell } from "./collab/collab-provider";
@@ -27,7 +29,14 @@ const PREVIEW_LIMIT = 8;
 type Step = "select" | "review" | "running" | "result";
 
 /** A migration prepared elsewhere (the tab strip's Move… to another notebook): files, destination notebook and folder. */
-export type MigrationPreset = { paths: string[]; destination: string; folder: string; flat?: boolean };
+export type MigrationPreset = {
+  paths: string[];
+  destination: string;
+  folder: string;
+  flat?: boolean;
+  /** The identity of each chosen file as the screen showed it (localFileIdentity), by path: the request carries it, so a file that took the path since is refused, not moved. */
+  fileIds?: Record<string, string>;
+};
 
 type Props = {
   open: boolean;
@@ -37,7 +46,8 @@ type Props = {
   tree: LiberaTree;
   groups: LiberaNotebookGroup[];
   unsavedTabsUnder: (paths: string[]) => OpenTab[];
-  onSaveTabs: (paths: string[]) => Promise<void>;
+  /** Resolves with the identity each saved file has now (from the save's result); a rejection may carry the same as `savedFileIds`. */
+  onSaveTabs: (paths: string[]) => Promise<Record<string, string> | void>;
   onRun: (request: MigrationRequest, token: string) => Promise<MigrationResult>;
   onResume: (id: string, mode: "continue" | "stop") => Promise<MigrationResult>;
   /** A migration that finished while its result never reached the app. */
@@ -70,6 +80,23 @@ function selectionPaths(nodes: LiberaTreeNode[], selected: ReadonlySet<string>):
  */
 export function requestPaths(preset: MigrationPreset | null | undefined, sourceChildren: LiberaTreeNode[], selection: ReadonlySet<string>): string[] {
   return preset ? [...selection].sort() : selectionPaths(sourceChildren, selection);
+}
+
+/** The part of a request that carries the chosen files' identities (nothing when none is known). */
+export function expectedFileIdsOf(fileIds: Readonly<Record<string, string>>): Pick<MigrationRequest, "expectedFileIds"> {
+  return Object.keys(fileIds).length ? { expectedFileIds: { ...fileIds } } : {};
+}
+
+/**
+ * The identities after Save all: the files it saved are the same files with new content, so their entries are replaced
+ * by what the save returned (never by what the disk holds now, which could be another file at the path). Files it did
+ * not save keep the identity they were chosen with.
+ */
+export function adoptSavedFileIds(current: Readonly<Record<string, string>>, saved: unknown): Record<string, string> {
+  if (!saved || typeof saved !== "object") return { ...current };
+  const next = { ...current };
+  for (const [path, id] of Object.entries(saved)) if (typeof id === "string") next[path] = id;
+  return next;
 }
 
 /** A preset prepared for a notebook the dialog cannot migrate from (shared, unavailable): never substitute another one. */
@@ -110,6 +137,9 @@ function MigrationDialogBody({ initialSource, preset, tree, groups, unsavedTabsU
   const sourceRefused = presetSourceRefused(preset, initialSource, localNotebooks.map((notebook) => notebook.name));
   const [source, setSource] = useState(() => sourceRefused ? initialSource : localNotebooks.some((notebook) => notebook.name === initialSource) ? initialSource : localNotebooks[0]?.name ?? "");
   const [selected, setSelected] = useState<Set<string>>(() => new Set(preset?.paths ?? []));
+  // What the chosen files were when chosen. Save all changes them on purpose: it replaces the entries of the files it saved
+  // with the identity the save returned, so a review after it is told from another file taking a path.
+  const [fileIds, setFileIds] = useState<Record<string, string>>(() => preset?.fileIds ?? {});
   const [query, setQuery] = useState("");
   const [destination, setDestination] = useState(() => preset && localNotebooks.some((notebook) => notebook.name === preset.destination && notebook.name !== initialSource) ? preset.destination : "");
   const [folder, setFolder] = useState(preset?.folder ?? "");
@@ -168,8 +198,9 @@ function MigrationDialogBody({ initialSource, preset, tree, groups, unsavedTabsU
     } finally { setBusy(false); }
   }
 
-  const request = (selection: ReadonlySet<string> = selected): MigrationRequest => ({
+  const request = (selection: ReadonlySet<string> = selected, ids: Record<string, string> = fileIds): MigrationRequest => ({
     source,
+    ...expectedFileIdsOf(ids),
     // From Move…, exactly the files chosen: a folder whose files happen to be all selected is not the folder itself.
     paths: requestPaths(preset, sourceChildren, selection),
     destination: {
@@ -182,14 +213,14 @@ function MigrationDialogBody({ initialSource, preset, tree, groups, unsavedTabsU
   });
 
   /** `extra`: files the review suggested adding; the run sends the same selection. */
-  async function review(extra: string[] = []) {
+  async function review(extra: string[] = [], ids: Record<string, string> = fileIds) {
     if (sourceRefused) return;
     setBusy(true);
     setError("");
     try {
       const selection = extra.length ? new Set([...selected, ...extra]) : selected;
       if (extra.length) setSelected(selection);
-      const next = await apiRequest<MigrationPlan>("/api/notebooks/migrate", { method: "POST", body: JSON.stringify({ action: "plan", request: request(selection) }) });
+      const next = await apiRequest<MigrationPlan>("/api/notebooks/migrate", { method: "POST", body: JSON.stringify({ action: "plan", request: request(selection, ids) }) });
       setPlan(next);
       // The plan knows of an earlier migration this dialog is not showing: look again.
       if (next.blockers.some((blocker) => /did not finish|can't be read/.test(blocker))) setDiscovery((value) => value + 1);
@@ -244,14 +275,23 @@ function MigrationDialogBody({ initialSource, preset, tree, groups, unsavedTabsU
     setBusy(true);
     setError("");
     let saved = false;
-    try { await onSaveTabs(paths); saved = true; }
-    catch (failure) { setError(failure instanceof Error ? failure.message : t("saveFilesFailed")); }
+    let ids = fileIds;
+    const adopt = (savedIds: unknown) => {
+      ids = adoptSavedFileIds(ids, savedIds);
+      setFileIds(ids);
+    };
+    try { adopt(await onSaveTabs(paths)); saved = true; }
+    catch (failure) {
+      // Files saved before the one that failed are not the files that were chosen any more either.
+      adopt((failure as { savedFileIds?: unknown } | null)?.savedFileIds);
+      setError(failure instanceof Error ? failure.message : t("saveFilesFailed"));
+    }
     finally { setBusy(false); }
     // Saving changed what the plan's token covers: the plan shown is stale. Fetch it again, so the
     // plan the user sees (warnings included) is the one Migrate runs. Nothing runs without a click.
     if (saved) {
       setPlan(null);
-      await review();
+      await review([], ids);
     }
   }
 
@@ -451,7 +491,7 @@ function ReviewStep({ plan, unsaved, busy, error, onSaveAll, onAdd }: { plan: Mi
   </div>;
 }
 
-function ResultStep({ result, busy, onResume }: { result: MigrationResult; busy: boolean; onResume: (mode: "continue" | "stop") => void }) {
+export function ResultStep({ result, busy, onResume }: { result: MigrationResult; busy: boolean; onResume: (mode: "continue" | "stop") => void }) {
   const t = useTranslations("notebookMigrationDialog");
   const tCommon = useTranslations("common");
   const done = result.state === "done";
@@ -466,7 +506,7 @@ function ResultStep({ result, busy, onResume }: { result: MigrationResult; busy:
       <button className={secondary} type="button" disabled={busy} onClick={() => onResume("stop")}>{t("stopHere")}</button>
     </div>}
     {result.referenceEntries.copied > 0 && <p className="text-muted-foreground">{t("referencesCopied", { count: result.referenceEntries.copied, destination: result.destination })}</p>}
-    {result.referenceEntries.error && <p className="text-muted-foreground">{t("referencesFailed", { error: result.referenceEntries.error })}</p>}
+    {result.referenceEntries.error && <p role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">{t("referencesFailed", { error: result.referenceEntries.error })}</p>}
     {result.bookkeeping.length > 0 && <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
       <p className="font-medium">{t("recordsNotUpdated")}</p>
       <PathList paths={result.bookkeeping} />
@@ -475,11 +515,59 @@ function ResultStep({ result, busy, onResume }: { result: MigrationResult; busy:
       <p className="font-medium">{t("missingHeading")}</p>
       <PathList paths={result.missing ?? []} />
     </div>}
+    {(result.links?.skipped.length ?? 0) > 0 && <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
+      <p className="font-medium">{t("linksSkippedHeading")}</p>
+      <PathList paths={(result.links?.skipped ?? []).map((skip) => `${skip.path}: ${skip.written}`)} />
+    </div>}
+    {(result.links?.unchecked.length ?? 0) > 0 && <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
+      <p className="font-medium">{t("linksUncheckedHeading")}</p>
+      <PathList paths={result.links?.unchecked ?? []} />
+    </div>}
     {result.leftovers.length > 0 ? <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
       <p className="font-medium">{t("leftoversHeading")}</p>
       <PathList paths={result.leftovers} />
     </div> : result.check === "clean" ? <p className="text-muted-foreground">{t("checkedClean", { source: result.source })}</p>
-      : result.check === "unverified" ? <p className="text-muted-foreground">{t("checkedUnverified", { source: result.source })}</p> : null}
-    {done && result.check !== "unverified" && result.bookkeeping.length === 0 && <p className="text-muted-foreground">{t("checkedRecordsFollowed")}</p>}
+      : result.check === "attention" ? <p className="text-muted-foreground">{t("checkedAttention")}</p>
+        : result.check === "unverified" ? <p className="text-muted-foreground">{t("checkedUnverified", { source: result.source })}</p> : null}
+    {done && result.check !== "unverified" && result.bookkeeping.length === 0 && !result.referenceEntries.error && <p className="text-muted-foreground">{t("checkedRecordsFollowed")}</p>}
+    {result.moved.length > 0 && <details className="rounded-lg border border-border p-3">
+      <summary className="cursor-pointer font-medium">{t("expectedFilesHeading", { destination: result.destination, count: result.moved.length })}</summary>
+      <PathList paths={result.moved.map((move) => `${move.from} → ${move.to}`)} />
+    </details>}
+    {done && <NotebookCheck notebooks={[...new Set([result.source, result.destination])]} />}
+  </div>;
+}
+
+/** The notebook check (the Verify route) for the notebooks a migration touched, shown beside the transfer result. */
+function NotebookCheck({ notebooks }: { notebooks: string[] }) {
+  const t = useTranslations("notebookMigrationDialog");
+  const [running, setRunning] = useState(false);
+  const say = useSay();
+  const [results, setResults] = useState<{ notebook: string; lines: string[]; partial: boolean; error?: string }[] | null>(null);
+  const run = async () => {
+    setRunning(true);
+    const found: { notebook: string; lines: string[]; partial: boolean; error?: string }[] = [];
+    for (const notebook of notebooks) {
+      try {
+        const report = await apiRequest<IntegrityReport>(`/api/notebooks/verify?notebook=${encodeURIComponent(notebook)}`);
+        found.push({
+          notebook,
+          lines: report.findings.filter((finding) => finding.severity !== "info").map((finding) => `${finding.path}: ${say(finding.code, finding.params, finding.message)}`),
+          // A check that could not run, or ran only in part, is not "no problems found" (as Check Notebook says Partly checked).
+          partial: report.checks.some((check) => check.status === "failed" || check.status === "incomplete"),
+        });
+      } catch (error) {
+        found.push({ notebook, lines: [], partial: false, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    setResults(found);
+    setRunning(false);
+  };
+  return <div className="space-y-2">
+    <button className={secondary} type="button" disabled={running} onClick={() => void run()}>{running ? t("checkingNotebooks") : t("checkNotebooks")}</button>
+    {results?.map((entry) => <div key={entry.notebook} className="rounded-lg border border-border p-3">
+      <p className="font-medium">{entry.error ? t("checkNotebooksFailed", { notebook: entry.notebook, error: entry.error }) : entry.lines.length ? t("checkNotebookFindings", { notebook: entry.notebook, count: entry.lines.length }) : entry.partial ? t("checkNotebookPartial", { notebook: entry.notebook }) : t("checkNotebookClean", { notebook: entry.notebook })}</p>
+      <PathList paths={entry.lines} />
+    </div>)}
   </div>;
 }

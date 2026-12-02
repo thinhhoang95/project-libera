@@ -9,7 +9,7 @@ import { inspectReviewDocuments, inspectReviewKeys } from "./review-files";
 import { readWorkspaceMetadata } from "./workspace-metadata";
 import { detachReferenceAttachments, inspectReferenceLibrary, moveReferenceAttachments } from "./references";
 import { libraryNotebookNames } from "./library-links";
-import { followMovedLinks } from "./move-links";
+import { followMovedLinks, noteCommittedMoves } from "./move-links";
 import { dropPathKeyedStores, followPathKeyedStores } from "./path-keyed-stores";
 import { rewriteMovedPaths } from "@/lib/move-rewrites";
 import { copyReferencesOnMove, type ReferenceMoveResult } from "@/lib/references/moves";
@@ -19,6 +19,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { ARCHIVE_DIR, MARKDOWN_ASSETS_DIR, MAX_TEXT_FILE_BYTES } from "@/lib/storage/constants";
 import { StorageError } from "@/lib/storage/errors";
+import { splitListedDirectoryPath } from "@/lib/storage/listed-spelling";
 import { hasEdits, type PhotoEdits } from "@/lib/photo-edits";
 import { editedPhotoFormat, renderEditedPhoto } from "@/lib/photo-edits-server";
 import {
@@ -36,6 +37,7 @@ import {
   pathExists,
   replaceFileIfUnchanged,
   withPathLocks,
+  writeFileExclusively,
 } from "@/lib/storage/fs-utils";
 import { localFileIdentity } from "@/lib/storage/file-identity";
 import { copyPdfTextCache } from "@/lib/storage/pdf-text-cache";
@@ -329,7 +331,13 @@ export async function assertLocalFileIdentity(relativePath: string, expectedFile
 async function performFileMove(move: FileMove, options: LocalFileActionOptions = {}): Promise<LiberaFileMovePayload> {
   const moves = [{ from: move.currentRelativePath, to: move.nextRelativePath }];
   let payload: LiberaFileMovePayload;
-  try { payload = await withPathLocks([move.currentPath, move.nextPath], () => performLockedFileMove(move, options)); }
+  // Noted under the locks, once the file is at its destination: a later move of it composes with this one until its links have followed.
+  try {
+    payload = await withPathLocks([move.currentPath, move.nextPath], async () => {
+      try { const moved = await performLockedFileMove(move, options); noteCommittedMoves(moves); return moved; }
+      catch (error) { if (error instanceof MoveCommittedError) noteCommittedMoves(moves); throw error; }
+    });
+  }
   catch (error) {
     // The file moved but its result could not be read: links still follow, and the error says what they did.
     if (error instanceof MoveCommittedError && !options.deferLinks) {
@@ -699,6 +707,7 @@ export async function createFolder(parentPath: string, name: string) {
  * notes follow it (move-links.ts), and the tree comes back with what they did.
  */
 async function folderMovePayload(from: string, to: string): Promise<LiberaFolderMovePayload> {
+  noteCommittedMoves([{ from, to, folder: true }]);
   const { links, unfinished } = await followMovedLinks([{ from, to, folder: true }]);
   return {
     ...await getTree(),
@@ -866,7 +875,8 @@ export async function moveFileToDirectory(
 ): Promise<LiberaFileMovePayload> {
   await ensureAdminRoot();
   const current = splitFilePath(relativePath);
-  const destination = splitDirectoryPath(destinationDirectory);
+  // The folder as the disk lists it: a typed or out-of-date spelling would put the records and links at a path the listing doesn't have.
+  const destination = await splitListedDirectoryPath(destinationDirectory);
   const safeNextName = destinationName?.trim()
     ? assertSafeSegment(destinationName, "File name")
     : current.name;
@@ -1137,7 +1147,18 @@ export async function writeUploadedFile(
     throw new StorageError(`File already exists: ${safeName}`, 409);
   }
 
-  await writeFile(targetPath, Buffer.from(await upload.arrayBuffer()));
+  const bytes = Buffer.from(await upload.arrayBuffer());
+  // Under the name's lock, the records check and the publication are one step: a name that still
+  // holds the records of a file that was there before is refused (the file would inherit them), and
+  // a file that arrived while the bytes were read is never replaced.
+  await withPathLocks([targetPath], async () => {
+    await assertNoLeftoverRecords(safeNotebook, targetParts, assertSupportedFileName(safeName), false, undefined, "upload");
+    try { await writeFileExclusively(targetPath, bytes); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new StorageError(`File already exists: ${safeName}`, 409);
+      throw error;
+    }
+  });
   notifySearchChanges([relativeFilePath(safeNotebook, targetParts)]);
   notifyReferenceFilesAdded([relativeFilePath(safeNotebook, targetParts)]);
 

@@ -488,13 +488,70 @@ export async function followLinkRewrites(applied: readonly AppliedLinkRewrite[],
 }
 
 /**
+ * Moves that committed and whose links have not been followed yet, in commit
+ * order. Two moves of one path can overlap (the first one's link scan runs
+ * after the second committed): a note written against the first path would
+ * find neither the first move's destination (retired by the second) nor, in
+ * the second's scan, the path it was written with. Each scan therefore also
+ * plans the moves composed with the pending ones (a to b, then b to c, also
+ * says a to c). An entry that nobody follows (a caller that never gets to its
+ * links step) stops counting after PENDING_MOVE_MS.
+ */
+const PENDING_MOVE_MS = 10 * 60 * 1000;
+const pendingMoves: (PathMove & { at: number })[] = [];
+const sameMove = (a: PathMove, b: PathMove) => a.from === b.from && a.to === b.to && !a.folder === !b.folder;
+
+/** Called while the move still holds its paths' locks, so the order here is the order the files moved in. */
+export function noteCommittedMoves(moves: readonly PathMove[]) {
+  const now = Date.now();
+  for (const move of moves) pendingMoves.push({ from: move.from, to: move.to, ...(move.folder ? { folder: true } : {}), at: now });
+}
+
+function forgetCommittedMoves(moves: readonly PathMove[]) {
+  for (const move of moves) {
+    const index = pendingMoves.findIndex((pending) => sameMove(pending, move));
+    if (index >= 0) pendingMoves.splice(index, 1);
+  }
+}
+
+/**
+ * The moves a path took across `moves` and the pending ones (a to b, then b to
+ * c: a to c), only where more than one step composed. A move not yet noted
+ * counts as the latest.
+ */
+function composedWithPending(moves: readonly PathMove[]): PathMove[] {
+  const cutoff = Date.now() - PENDING_MOVE_MS;
+  for (let index = pendingMoves.length - 1; index >= 0; index -= 1) if (pendingMoves[index].at < cutoff) pendingMoves.splice(index, 1);
+  if (!pendingMoves.length) return [];
+  const sequence: PathMove[] = [...pendingMoves];
+  for (const move of moves) if (!pendingMoves.some((pending) => sameMove(pending, move))) sequence.push(move);
+  const chains: { from: string; to: string; folder: boolean; steps: number }[] = [];
+  for (const move of sequence) {
+    let hit = false;
+    for (const chain of [...chains]) {
+      if (chain.to === move.from || (move.folder && within(chain.to, move.from))) {
+        chain.to = `${move.to}${chain.to.slice(move.from.length)}`;
+        chain.steps += 1;
+        hit = true;
+      } else if (chain.folder && within(move.from, chain.to)) {
+        // A path inside a folder that already moved moves on: the chain of that path, from where it began.
+        chains.push({ from: `${chain.from}${move.from.slice(chain.to.length)}`, to: move.to, folder: Boolean(move.folder), steps: chain.steps + 1 });
+        hit = true;
+      }
+    }
+    if (!hit) chains.push({ from: move.from, to: move.to, folder: Boolean(move.folder), steps: 1 });
+  }
+  return chains.filter((chain) => chain.steps > 1 && chain.from !== chain.to).map((chain) => ({ from: chain.from, to: chain.to, ...(chain.folder ? { folder: true } : {}) }));
+}
+
+/**
  * After a move in the app committed: plan, write and follow. Never throws:
  * the move stands, and a failure is the `links` step of `unfinished`. Check
  * Notebook then lists what is broken.
  */
 export async function followMovedLinks(moves: readonly PathMove[]): Promise<{ links: LiberaLinkRewrites; unfinished?: LiberaMoveStep }> {
   try {
-    const plan = await planMovedLinks(moves);
+    const plan = await planMovedLinks([...moves, ...composedWithPending(moves)]);
     const { applied, failed } = await applyMovedLinks(plan.notes, replanMovedNote(plan.layout));
     const failures = await followLinkRewrites(applied, { replan: replanMovedNote(plan.layout) });
     const links: LiberaLinkRewrites = { rewritten: applied.map((note) => ({ path: note.path, rewrite: note.rewrite })), skipped: [...plan.skipped, ...failed], unchecked: plan.unchecked };
@@ -503,5 +560,7 @@ export async function followMovedLinks(moves: readonly PathMove[]): Promise<{ li
   } catch (error) {
     console.error("[move-links] Links did not follow the move:", error);
     return { links: { rewritten: [], skipped: [], unchecked: [] }, unfinished: { step: "links", status: "failed", message: error instanceof Error ? error.message : String(error) } };
+  } finally {
+    forgetCommittedMoves(moves);
   }
 }

@@ -6,9 +6,12 @@ import test, { mock } from "node:test";
 import { planNotebookCleanup } from "../../src/lib/storage/cleanup";
 import { inkFolderPath } from "../../src/lib/storage/ink";
 import { filePathFromParts, getStateRoot, orphanedSidecarsDirectoryPath, pdfAnnotationsPath, pdfOutlinePath } from "../../src/lib/storage/paths";
-import { applyNotebookRepair, planNotebookRepair } from "../../src/lib/storage/repair";
+import { applyNotebookRepair, planNotebookRepair, type RepairMove } from "../../src/lib/storage/repair";
 import { readWorkspaceMetadata, setStarredFilePath } from "../../src/lib/storage/workspace-metadata";
 import { assertNotebookSound, seeded, withTemporaryLibrary, writeAt, writeLibraryFile } from "./notebook-test-helpers";
+
+/** A pairing without what it rests on (evidence, tested in notebook-repair-evidence.test.ts). */
+const bare = (moves: RepairMove[]) => moves.map(({ from, to, records }) => ({ from, to, records }));
 
 // Try to fix pairs by name alone (docs/features/notebook-integrity.md): a
 // file with the recorded bytes under another name is not a candidate, a
@@ -143,7 +146,7 @@ test("21: pending agent changes alone make a pair, and they and the agent's undo
   await finderMove("Nb/a/n.md", "Nb/b/n.md");
 
   const plan = await planNotebookRepair("Nb");
-  assert.deepEqual(plan.moves, [{ from: "Nb/a/n.md", to: "Nb/b/n.md", records: ["agent undo history", "pending agent changes"] }]);
+  assert.deepEqual(bare(plan.moves), [{ from: "Nb/a/n.md", to: "Nb/b/n.md", records: ["agent undo history", "pending agent changes"] }]);
   const result = await applyNotebookRepair("Nb", plan.token);
   assert.deepEqual(result.problems, []);
   assert.equal(result.moved.length, 1);
@@ -164,7 +167,7 @@ test("69: undo history alone, with no other record, makes a pair under the same 
   await writeAt(manifest, JSON.stringify({ version: 1, runId: "run-12345678", createdAt: new Date().toISOString(), files: { "Nb/a/n.md": { existed: true, original: note, written: "x" } } }));
   await finderMove("Nb/a/n.md", "Nb/b/n.md");
   const plan = await planNotebookRepair("Nb");
-  assert.deepEqual(plan.moves, [{ from: "Nb/a/n.md", to: "Nb/b/n.md", records: ["agent undo history"] }]);
+  assert.deepEqual(bare(plan.moves), [{ from: "Nb/a/n.md", to: "Nb/b/n.md", records: ["agent undo history"] }]);
   const result = await applyNotebookRepair("Nb", plan.token);
   assert.deepEqual(result.outcomes, [{ from: "Nb/a/n.md", to: "Nb/b/n.md", record: "agent undo history", status: "moved" }]);
   assert.equal(JSON.parse(await readFile(manifest, "utf8")).files["Nb/a/n.md"].movedTo, "Nb/b/n.md");

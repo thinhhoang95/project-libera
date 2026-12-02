@@ -21,6 +21,7 @@ import { ARCHIVE_DIR, IGNORED_DOWNLOAD_ENTRIES, INK_DIR, MARKDOWN_ASSETS_DIR } f
 import { DestinationTakenError, movePathExclusive } from "../../../electron/collab/notebooks/fs-ops";
 import { StorageError } from "@/lib/storage/errors";
 import { getFileType } from "@/lib/storage/file-types";
+import { localFileIdentity } from "@/lib/storage/file-identity";
 import { writeJsonAtomically } from "@/lib/storage/fs-utils";
 import { cleanupMarkdownImageAssets, copyMarkdownImageAssets, markdownImageTargets, readMarkdownAssetDocuments, type MarkdownAssetBatch } from "@/lib/storage/markdown-assets";
 import { moveReviewPaths } from "@/lib/storage/markdown-reviews";
@@ -54,6 +55,7 @@ import type { LiberaLinkRewrites, LiberaNotebookMetadata } from "@/lib/types";
 import { applyMovedLinks, followLinkRewrites, planMovedLinks, replanMovedNote, type AppliedLinkRewrite, type PathMove, type PlannedLinkRewrite } from "@/lib/storage/move-links";
 import { movedPathEdits, rewriteMovedPaths } from "@/lib/move-rewrites";
 import { foldedFileName } from "@/lib/storage/file-names";
+import { listedSpelling } from "@/lib/storage/listed-spelling";
 import { entryForKey, libraryEntriesByKey } from "@/lib/references/format";
 import type { ReviewDocument } from "@/lib/markdown-review";
 import { inspectReviewDocuments } from "@/lib/storage/review-files";
@@ -118,6 +120,12 @@ export type MigrationRequest = {
   /** Library paths of the selected files and folders. A folder means all of it. */
   paths: string[];
   destination: MigrationDestination;
+  /**
+   * The identity (localFileIdentity of the tree node) of selected files, by library path, as the person's screen
+   * showed them. A selected file whose path holds another file by now refuses the plan and the run (409), as an
+   * identity-bound move does. Folders, and files without an entry, are taken as they are.
+   */
+  expectedFileIds?: Record<string, string>;
 };
 
 export type MigrationItem = {
@@ -134,7 +142,7 @@ export type MigrationItem = {
   count?: number;
 };
 
-export type MigrationWarningKind = "renamed" | "inbound-links" | "inbound-images" | "outbound-links" | "latex-left-behind" | "latex-includes-moving" | "latex-incomplete" | "latex-shadowed" | "latex-citations" | "renamed-records" | "cross-device";
+export type MigrationWarningKind = "renamed" | "inbound-links" | "inbound-images" | "outbound-links" | "latex-left-behind" | "latex-includes-moving" | "latex-incomplete" | "latex-shadowed" | "latex-citations" | "renamed-records" | "cross-device" | "symlink-target";
 
 export type MigrationWarning = {
   kind: MigrationWarningKind;
@@ -195,6 +203,12 @@ type JournalItem = MigrationItem & {
    * accepts a destination only when it still has this content.
    */
   contentHash?: string;
+  /**
+   * The destination file as published (device, inode, size, modification time), recorded right after publication: the final check
+   * compares the file there with it, so a different file of the same size is told from the one that moved. Not set for a note the
+   * migration rewrites (its text is checked by hash) and in journals written before this field existed (the size is compared).
+   */
+  placed?: { dev: number; ino: number; size: number; mtimeMs: number };
   /** A note's images copied while staging, its rewrite map, and its text hashes before and after it. */
   images?: { created: string[]; imageSources: Record<string, string>; before: string; after: string };
 };
@@ -293,9 +307,12 @@ export type MigrationResult = {
    * destination with the size it had, nothing selected remains in the source
    * or is left at an old path, and every record followed), `incomplete`
    * (items remain, are missing or are left behind, or records did not
-   * follow), or `unverified` (a place could not be checked).
+   * follow, or a reference entry did not copy), `attention` (everything moved
+   * and the check found nothing wrong, but work was skipped or could not be
+   * checked: links or chart data left as written, notebooks whose notes could
+   * not be read), or `unverified` (a place could not be checked).
    */
-  check: "clean" | "incomplete" | "unverified";
+  check: "clean" | "incomplete" | "attention" | "unverified";
   /** A workspace group chosen for the new notebook, for the app to record. */
   workspaceGroup?: { notebook: string; groupId: string | null };
   /** Paths in notes rewritten to follow the files that moved (moved notes by their new path), and those that could not be. */
@@ -475,6 +492,13 @@ const SPACED_NAME = (part: string) => part !== part.trim();
 /** A library path as the one name rule compares it (NFC plus case folding, per segment: file-names.ts). */
 const foldedPath = (libraryPath: string) => libraryPath.split("/").map(foldedFileName).join("/");
 
+/** The folders at `parts` in a notebook as the directory listing spells them (a name that exists keeps its listed spelling); throws when two listed names fit one. */
+async function listedParts(notebook: string, parts: string[]) {
+  const { parts: listed, ambiguous } = await listedSpelling(notebookPath(notebook), parts);
+  if (ambiguous) throw new StorageError(`${[notebook, ...parts].join("/")} matches more than one folder that differs only in case: ${ambiguous}. Rename one of them first.`, 409);
+  return listed;
+}
+
 /** The suffix of a recording's companion transcript (storage/transcripts.ts), left beside it by a shared notebook's takedown. */
 const COMPANION_SUFFIX = ".transcript";
 
@@ -572,7 +596,7 @@ async function summarize(directory: string): Promise<{ bytes: number; count: num
 /** `base`: how many leading parts of `fromParts` are the folders the selected item was in (left out by a flat move). */
 type Candidate = { fromParts: string[]; base: number; kind: "file" | "other"; fileType: string | null; identity: Identity; bytes: number; count?: number };
 
-async function expandSelection(source: string, paths: string[]) {
+async function expandSelection(source: string, paths: string[], expectedFileIds: Record<string, string> = {}) {
   const linked = !!getLinkedFolder(source);
   const candidates = new Map<string, Candidate>();
   const folders: { parts: string[]; base: number }[] = [];
@@ -616,6 +640,11 @@ async function expandSelection(source: string, paths: string[]) {
     const stats = await lstatOrNull(itemPath(source, parts));
     if (!stats) throw new StorageError(`${selected} no longer exists. Review the selection again.`, 409);
     if (stats.isSymbolicLink()) throw new StorageError(`${selected} is a link, which can't be migrated.`, 400);
+    // The file the person chose, not whatever took its path since (a moved file's name reused by another).
+    const expected = Object.hasOwn(expectedFileIds, selected) ? expectedFileIds[selected] : undefined;
+    if (expected !== undefined && stats.isFile() && localFileIdentity({ createdAt: stats.birthtime.toISOString(), size: stats.size }) !== expected) {
+      throw new StorageError(`${selected} changed since it was selected: another file or another version is at that path now, so nothing was moved. Refresh the notebook and select it again.`, 409);
+    }
     // Inside a folder this selection already walked (parent and child both selected): its content is in, once.
     if (walked.has(parts.join("/")) || candidates.has(parts.join("/"))) continue;
     base = parts.length - 1;
@@ -677,7 +706,7 @@ async function buildPlan(request: MigrationRequest, { readOnly = false }: { read
   const destinationName = assertSafeSegment(typeof request.destination?.notebook === "string" ? request.destination.notebook : "", "Destination notebook");
   const create = !!request.destination?.create;
   if (request.destination?.folder !== undefined && typeof request.destination.folder !== "string") throw new StorageError("Destination folder is invalid.", 400);
-  const folderParts = (request.destination?.folder ?? "").split("/").filter(Boolean).map((part) => {
+  let folderParts = (request.destination?.folder ?? "").split("/").filter(Boolean).map((part) => {
     if (SPACED_NAME(part)) throw new StorageError("Destination folder is invalid.", 400);
     return assertSafeUserSegment(part, "Destination folder");
   });
@@ -706,6 +735,8 @@ async function buildPlan(request: MigrationRequest, { readOnly = false }: { read
     else if (to.startsWith(`${from}${path.sep}`) || from.startsWith(`${to}${path.sep}`)) blockers.push(`${source} and ${destinationName} are folders inside one another, which migration can't move between.`);
     if (folderParts.length) {
       try {
+        // The destination folder as the disk lists it: the mapping, records and links are made from it.
+        folderParts = await listedParts(destinationName, folderParts);
         await assertRealFolders(destinationName, folderParts, "the migration");
         if (!(await lstatOrNull(itemPath(destinationName, folderParts)))?.isDirectory()) blockers.push("The destination folder was not found.");
       } catch (error) { blockers.push(error instanceof Error ? error.message : "The destination folder can't be used."); }
@@ -716,7 +747,11 @@ async function buildPlan(request: MigrationRequest, { readOnly = false }: { read
   if (journals.some((journal) => journal.state !== "done")) blockers.push("An earlier migration did not finish. Resume or stop it first.");
   if (unreadable.length) blockers.push(`An earlier migration's journal can't be read (${unreadable.join(", ")}). Set it aside in this dialog before migrating again.`);
 
-  const { candidates, folders, problems } = await expandSelection(source, request.paths);
+  const expectedFileIds = request.expectedFileIds;
+  if (expectedFileIds !== undefined && (!expectedFileIds || typeof expectedFileIds !== "object" || Array.isArray(expectedFileIds) || Object.values(expectedFileIds).some((value) => typeof value !== "string"))) {
+    throw new StorageError("File identities must be a map of library path to identity.", 400);
+  }
+  const { candidates, folders, problems } = await expandSelection(source, request.paths, expectedFileIds);
   blockers.push(...problems);
   if (!candidates.length && !folders.length) throw new StorageError("The selection has nothing to migrate.", 400);
 
@@ -791,9 +826,17 @@ async function buildPlan(request: MigrationRequest, { readOnly = false }: { read
 
   const folderTargets: string[] = [];
   const flat = !!request.destination?.flat;
-  const placed = (parts: string[], partsBase: number) => [...folderParts, ...(flat ? parts.slice(partsBase) : parts)];
+  // Existing folders keep the spelling the destination lists, whatever the source's: the mapping, records and links all follow it.
+  const placed = async (parts: string[], partsBase: number) => {
+    const requested = [...folderParts, ...(flat ? parts.slice(partsBase) : parts)];
+    if (create) return requested;
+    try { return await listedParts(destinationName, requested); } catch (error) {
+      blockers.push(error instanceof Error ? error.message : "The destination folder can't be used.");
+      return requested;
+    }
+  };
   for (const { parts, base } of folders) {
-    const target = placed(parts, base);
+    const target = await placed(parts, base);
     await reserveFolder(target);
     folderTargets.push([destinationName, ...target].join("/"));
   }
@@ -813,7 +856,7 @@ async function buildPlan(request: MigrationRequest, { readOnly = false }: { read
   const takenAssets = new Set<string>();
   const ordered = [...candidates].sort((a, b) => a.fromParts.join("/").localeCompare(b.fromParts.join("/")));
   for (const candidate of ordered) {
-    const parent = placed(candidate.fromParts, candidate.base).slice(0, -1);
+    const parent = await placed(candidate.fromParts.slice(0, -1), candidate.base);
     const name = candidate.fromParts.at(-1)!;
     await reserveFolder(parent);
     let next = name;
@@ -874,9 +917,10 @@ async function buildPlan(request: MigrationRequest, { readOnly = false }: { read
     });
   }
 
-  const fullFolders = folders
-    .filter(({ parts }) => request.paths.includes([source, ...parts].join("/")))
-    .map(({ parts, base }) => ({ from: [source, ...parts].join("/"), to: [destinationName, ...placed(parts, base)].join("/") }));
+  const fullFolders: { from: string; to: string }[] = [];
+  for (const { parts, base } of folders) {
+    if (request.paths.includes([source, ...parts].join("/"))) fullFolders.push({ from: [source, ...parts].join("/"), to: [destinationName, ...await placed(parts, base)].join("/") });
+  }
 
   const destinationDevice = destinationRoot?.dev ?? (await stat(path.dirname(notebookPath(destinationName)))).dev;
   const core: PlanCore = {
@@ -912,6 +956,31 @@ export async function planMigration(request: MigrationRequest): Promise<Migratio
 
 // ---- Warnings ----------------------------------------------------------------
 
+/** Moving symbolic links with a relative target that resolves to another place from where they will be (library paths, as they are now). */
+async function relativeLinksThatShift(plan: PlanCore): Promise<string[]> {
+  const shifting: string[] = [];
+  const places = [...plan.items.map(({ from, to }) => ({ from, to })), ...plan.folders];
+  for (const item of plan.items) {
+    if (item.kind !== "other") continue;
+    try {
+      const old = rawAbsolute(item.from);
+      if (!(await lstat(old)).isSymbolicLink()) continue;
+      const target = await readlink(old);
+      if (path.isAbsolute(target)) continue;
+      const before = path.resolve(path.dirname(old), target);
+      const after = path.resolve(path.dirname(rawAbsolute(item.to)), target);
+      // Where the old target is after the move: with the item that carries it, otherwise where it was.
+      let expected = before;
+      for (const place of places) {
+        const from = rawAbsolute(place.from);
+        if (before === from || before.startsWith(`${from}${path.sep}`)) { expected = path.join(rawAbsolute(place.to), path.relative(from, before)); break; }
+      }
+      if (after !== expected) shifting.push(item.from);
+    } catch { /* A link that can't be read is moved as it is. */ }
+  }
+  return shifting.sort();
+}
+
 async function planWarnings(plan: PlanCore, keptFree: ReadonlySet<string> = new Set()): Promise<MigrationWarning[]> {
   const warnings: MigrationWarning[] = [];
   const files = plan.items.filter((item) => item.kind === "file");
@@ -928,6 +997,13 @@ async function planWarnings(plan: PlanCore, keptFree: ReadonlySet<string> = new 
   }
   if (plan.crossDevice) {
     warnings.push({ kind: "cross-device", message: "The notebooks are on different drives, so files are copied and then removed from the source. Their creation dates are not kept.", paths: [] });
+  }
+
+  // A relative link inside a moving folder is moved as written (its text is kept on purpose); it opens something else when its target
+  // does not move with it, so the review says which.
+  const shifted = await relativeLinksThatShift(plan);
+  if (shifted.length) {
+    warnings.push({ kind: "symlink-target", message: `${shifted.length} ${shifted.length === 1 ? "link" : "links"} inside the moving folders keep their written target, which will point somewhere else, or nowhere, after the move.`, paths: shifted });
   }
 
   // Links and chart data that a move changes are rewritten in the links finalize step (docs/features/move-link-refactor.md); the review lists the notes concerned.
@@ -1415,6 +1491,11 @@ async function moveItem(journal: Journal, index: number, item: JournalItem, stat
     if (item.kind === "file") await withMovedReview(item.from, item.to, imageTransform(item), async () => undefined);
   }
   if (item.kind === "file") await followSidecars(item);
+  if (item.kind === "file" && !item.placed) {
+    // What the destination holds now, once the file is there (a resume found it by identity or content): the final check's reference.
+    const stats = await lstatOrNull(located(item, item.to));
+    if (stats?.isFile()) item.placed = { dev: stats.dev, ino: stats.ino, size: stats.size, mtimeMs: stats.mtimeMs };
+  }
   return "finished";
 }
 
@@ -1755,6 +1836,31 @@ async function finalize(journal: Journal, states: ItemState[]) {
   await saveJournal(journal);
 }
 
+/** The saved side files (annotations, outline, transcript, ink...) of a moved file, read where they arrived: the ones that can't be read as their owner reads them. Caches make themselves again and are not asked. */
+async function unreadableSideFiles(item: JournalItem): Promise<string[]> {
+  const { notebook, pathParts } = splitFilePath(item.to);
+  const fileType = item.fileType ?? "";
+  const problems: string[] = [];
+  for (const kind of SIDECAR_KINDS) {
+    if (kind.cache || !kind.appliesTo(fileType)) continue;
+    const target = kind.filePath(notebook, pathParts);
+    if (!(await lstatOrNull(target))) continue;
+    if (kind.layout === "folder") {
+      if (!kind.inspectFolder) continue;
+      const inspected = await kind.inspectFolder(target, fileType).catch(() => null);
+      if (!inspected || inspected.unreadable.length) problems.push(`${item.to} (its ${kind.id} side file can't be read)`);
+      continue;
+    }
+    let readable = false;
+    try {
+      const value = JSON.parse(await readFile(target, "utf8"));
+      readable = !kind.inspect || kind.inspect(value) !== null;
+    } catch { /* Not readable. */ }
+    if (!readable) problems.push(`${item.to} (its ${kind.id} side file can't be read)`);
+  }
+  return problems;
+}
+
 async function resultOf(journal: Journal, states: ItemState[]): Promise<MigrationResult> {
   const moved: MigrationMove[] = [];
   const remaining: string[] = [];
@@ -1800,23 +1906,34 @@ async function resultOf(journal: Journal, states: ItemState[]): Promise<Migratio
         const stats = await lstatOrNull(located(item, item.to));
         if (!stats) missing.push(`${item.to} (not found)`);
         else if (stats.isDirectory() !== item.identity.directory) missing.push(`${item.to} (is not the ${item.identity.directory ? "folder" : "file"} that moved)`);
-        else if (stats.isFile() && (item.images || linked(item.to))) {
+        else if (stats.isFile() && (item.images || linked(item.to) || journal.citationRewrites?.some((planned) => planned.path === item.to))) {
           // A file rewritten by the migration: at the text its image, link or citation rewrite left, as the resume reads it.
           const text = await readFile(located(item, item.to), "utf8").catch(() => null);
           const rewrite = journal.citationRewrites?.find((planned) => planned.path === item.to);
           // A file planned for links only (a LaTeX source) is the file that moved at the text the plan read, or at the one it wrote.
           const accepted = [item.images?.after, linked(item.to)?.before, linked(item.to)?.after, rewrite?.after].filter(Boolean);
           if (text === null || !accepted.includes(hashText(text))) missing.push(`${item.to} (is not the note that moved)`);
+        } else if (stats.isFile() && item.placed) {
+          // The file recorded when it was published, not another of the same size put in its place since.
+          const placed = item.placed;
+          if (stats.size !== placed.size) missing.push(`${item.to} (its size is ${stats.size} bytes, not ${placed.size})`);
+          else if (stats.dev !== placed.dev || stats.ino !== placed.ino || stats.mtimeMs !== placed.mtimeMs) missing.push(`${item.to} (was replaced by another file after it moved)`);
         } else if (stats.isFile() && stats.size !== item.identity.size) missing.push(`${item.to} (its size is ${stats.size} bytes, not ${item.identity.size})`);
+        // Side files that followed the file are read where they arrived: an unreadable one is work left unfinished.
+        if (item.kind === "file" && stats?.isFile()) missing.push(...await unreadableSideFiles(item));
       } catch (error) {
         unverified = true;
         missing.push(`${item.to} (could not be checked: ${errorText(error)})`);
       }
     }
   }
-  // Records that did not follow (bookkeeping) are part of "clean" too: the final check says only what it verified.
+  // Records that did not follow (bookkeeping, a reference entry that did not copy) are part of "clean" too: the final check says only what it verified.
+  // Skipped link work (a chart or link left as written) and notebooks whose notes could not be read are not failures of the move, but not "clean" either.
+  const referenceEntriesFailed = Boolean(journal.referenceEntries?.error);
+  const needsAttention = Boolean(journal.linkSkipped?.length || journal.linkUnchecked?.length);
   const check: MigrationResult["check"] = journal.state !== "done" ? "incomplete" : unverified ? "unverified"
-    : remaining.length || leftovers.length || missing.length || journal.bookkeeping.length || moved.some((move) => move.incomplete) ? "incomplete" : "clean";
+    : remaining.length || leftovers.length || missing.length || journal.bookkeeping.length || referenceEntriesFailed || moved.some((move) => move.incomplete) ? "incomplete"
+      : needsAttention ? "attention" : "clean";
 
   return {
     id: journal.id,

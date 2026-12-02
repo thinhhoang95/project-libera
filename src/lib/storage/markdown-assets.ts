@@ -142,14 +142,9 @@ export async function unreferencedMarkdownAssets(notebook: string, scan?: { docu
   if (!complete) return null;
   const referenced = new Set<string>();
   const owned: { prefix: string }[] = [];
-  const ownName = foldedFileName(notebook);
   for (const document of documents) {
-    for (const asset of referencedMarkdownAssetPaths(document.documentPath, document.content)) referenced.add(assetPathKey(asset));
-    // An embed by library address (`/api/files/raw/<notebook>/...`) shows the image as well: one rule with the cleanup that looks at addresses.
-    for (const raw of libraryAddressedPaths(document.documentPath, document.content)) {
-      const [owner, ...rest] = raw.split("/");
-      if (foldedFileName(owner) === ownName && rest.length) referenced.add(assetPathKey(rest.join("/")));
-    }
+    // One extraction for every address form, shared with the cleanup that prunes.
+    for (const key of notebookAssetReferenceKeys(notebook, document.documentPath, document.content)) referenced.add(key);
     for (const prefix of ownedPrefixes(document.documentPath)) owned.push({ prefix });
   }
   const unused: string[] = [];
@@ -301,6 +296,23 @@ function libraryAddressedPaths(documentPath: string, markdown: string) {
 }
 
 /**
+ * Every image a saved note shows in `notebook`'s `_assets`, whatever address
+ * form names it (relative, the asset API, or `/api/files/raw/<notebook>/...`),
+ * as assetPathKey keys relative to the notebook. The one extraction that
+ * every check of "is this image still shown" uses for the notebook's own notes.
+ */
+function notebookAssetReferenceKeys(notebook: string, documentPath: string, markdown: string) {
+  const keys = new Set<string>();
+  for (const asset of referencedMarkdownAssetPaths(documentPath, markdown)) keys.add(assetPathKey(asset));
+  const ownName = foldedFileName(notebook);
+  for (const address of libraryAddressedPaths(documentPath, markdown)) {
+    const [owner, ...rest] = address.split("/");
+    if (foldedFileName(owner) === ownName && rest.length) keys.add(assetPathKey(rest.join("/")));
+  }
+  return keys;
+}
+
+/**
  * Library paths (as assetPathKey) that notes of the other local notebooks embed
  * by address (see libraryAddressedPaths). `includeOwn` adds the notebook's own
  * notes, whose raw addresses its relative-path scan doesn't see. Null when one
@@ -332,7 +344,7 @@ export async function cleanupMarkdownImageAssets(notebook: string, previous: Mar
   // A save can be superseded while this scan runs. Keep both the text on disk
   // and the caller's references; an older request must not prune a newer save.
   for (const document of [...documents, ...overrides]) {
-    for (const asset of referencedMarkdownAssetPaths(document.documentPath, document.content)) references.add(assetPathKey(asset));
+    for (const key of notebookAssetReferenceKeys(notebook, document.documentPath, document.content)) references.add(key);
   }
   const candidates = new Set<string>();
   const directories = new Set<string>();

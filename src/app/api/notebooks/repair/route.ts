@@ -8,7 +8,8 @@ export const runtime = "nodejs";
 
 /**
  * Check Notebook → Try to fix (storage/repair.ts). GET plans (reads only);
- * POST `{ notebook, token }` applies the plan the token names.
+ * POST `{ notebook, token, confirmed }` applies the plan the token names;
+ * `confirmed` lists the old paths of the name-only pairs the person confirmed.
  */
 export async function GET(request: NextRequest) {
   const authError = requireAuth(request);
@@ -28,9 +29,11 @@ export async function POST(request: NextRequest) {
   const authError = requireAuth(request);
   if (authError) return authError;
   try {
-    const body = (await request.json().catch(() => ({}))) as { notebook?: unknown; token?: unknown };
+    const body = (await request.json().catch(() => ({}))) as { notebook?: unknown; token?: unknown; confirmed?: unknown };
     if (typeof body.notebook !== "string" || typeof body.token !== "string") return NextResponse.json({ error: "A notebook and a prepared fix are needed." }, { status: 400 });
-    return NextResponse.json(await applyNotebookRepair(body.notebook, body.token));
+    // A pair matched by name alone is applied only when the person confirmed it by its path; no list means none.
+    const confirmed = Array.isArray(body.confirmed) ? body.confirmed.filter((from): from is string => typeof from === "string") : [];
+    return NextResponse.json(await applyNotebookRepair(body.notebook, body.token, confirmed));
   } catch (error) {
     const storageError = toStorageError(error);
     return NextResponse.json({ error: storageError.message }, { status: storageError.status });
