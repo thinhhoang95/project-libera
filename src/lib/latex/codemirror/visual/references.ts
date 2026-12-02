@@ -83,6 +83,8 @@ function citationsInDocument(doc: Text) {
   for (const match of text.matchAll(/\\defcitealias\s*\{([^{}]*)\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)) aliases.set(match[1].trim(), match[2].trim());
   const bibitems = new Set<string>();
   for (const match of text.matchAll(/\\bibitem\s*(?:\[(?:[^\]{}]|\{[^{}]*\})*\])?\s*\{([^{}]*)\}/g)) bibitems.add(match[1].trim());
+  // amsrefs' `\bib{key}{article}{...}` entries.
+  for (const match of text.matchAll(/\\bib\s*\{([^{}]*)\}\s*\{[A-Za-z]*\}\s*\{/g)) bibitems.add(match[1].trim());
   const numbers = [...text.matchAll(/\\setcitestyle\s*\{([^{}]*)\}/g)].some((match) => /(?:^|,)\s*(?:numbers|super)\s*(?:,|$)/.test(match[1]));
   documentCitations.set(doc, found = { numbers, aliases, bibitems });
   return found;

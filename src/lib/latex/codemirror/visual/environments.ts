@@ -126,6 +126,10 @@ export const WRAPPER_ENVIRONMENTS: Record<string, { args: string; lines?: string
   onecolumngrid: { args: "" }, twocolumngrid: { args: "" },
   // `titlepage` (CERN's preprint class, nucl-ex 2611.08473): its commands and abstract are drawn where they stand, its lines fold away.
   titlepage: { args: "" },
+  // amsrefs' `biblist` inside `bibdiv` (math.KT 2611.08266): the list of `\bib` entries, which the walk draws one by one.
+  biblist: { args: "" },
+  // Optica's `backmatter` (physics.plasm-ph 2611.30084): the funding, disclosures and data sections after the text; only a name for them.
+  backmatter: { args: "" },
   sloppypar: { args: "" }, samepage: { args: "" }, hangparas: { args: "mm" },
   // lineno's `nolinenumbers` / `linenumbers` (cs.RO 2611.20185) and the `KeepFromToc` wrapper of a contents list (math.OA 2611.08668): they change only what the page margin or the contents list holds.
   nolinenumbers: { args: "" }, linenumbers: { args: "o" }, KeepFromToc: { args: "" },

@@ -1,4 +1,5 @@
 import { readGroup, readOptional, TEX_GROUPS } from "../../../macros/core";
+import { amsrefsEntryLatex, type AmsrefsEntry } from "../../amsrefs";
 import { renderKatex } from "./math-render";
 import { SYMBOL_COMMANDS } from "./symbols";
 
@@ -112,6 +113,11 @@ export const REVTEX_ENTRY = /\\(?:bibinfo|bibfield|BibitemOpen|BibitemShut)(?![A
 export function revtexEntryLatex(body: string): string | null {
   // `Papi\ifmmode~\acute{c}\else \'{c}\fi{}`: an entry is text, so its `\else` branch.
   return finish(rewrite(textModeConditionals(body), REVTEX_RULES));
+}
+
+/** An amsrefs `\bib` entry (math.KT 2611.08266) as the LaTeX it prints; null when a field or command in it is not understood. */
+export function amsrefsEntryDrawn(entry: Pick<AmsrefsEntry, "type" | "fields">): string | null {
+  return finish(amsrefsEntryLatex(entry));
 }
 
 /** EPL's `\Name{A \and B}` as LaTeX; null when it is not understood. */

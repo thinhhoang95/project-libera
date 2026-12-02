@@ -18,7 +18,8 @@ import { acronymText, argumentInner, CITE_ALIASES, commandArguments, hasDirectEr
 import { circledText, CONTROL_SYMBOLS, cssColor, DINGBATS, FONT_SWITCHES, LIGATURE_CHARS, readAccent, SIZE_COMMAND, SYMBOL_COMMANDS, TEXT_LIGATURES, todayText } from "./symbols";
 import { macroBuiltTabular, macroRowReadings, parseTabular, readCtable, readDeluxeTable, readLongTable, readTableSettings } from "./table-model";
 import { argumentGroups, transparentPlan } from "./transparent";
-import { AUTHOR_YEAR_LABEL, commandUseEnd, eplNameLatex, eplReviewLatex, readBibitemHead, REVTEX_ENTRY, revtexEntryLatex } from "./bibliography";
+import { readAmsrefsEntryAt } from "../../amsrefs";
+import { AUTHOR_YEAR_LABEL, amsrefsEntryDrawn, commandUseEnd, eplNameLatex, eplReviewLatex, readBibitemHead, REVTEX_ENTRY, revtexEntryLatex } from "./bibliography";
 import { gameTabular } from "./game";
 import { FRAMED_PROSE, genericListHead, GENERIC_LISTS, readEnvironmentArguments, tableRuleRun, WRAPPER_ENVIRONMENTS } from "./environments";
 import {
@@ -28,7 +29,7 @@ import {
 } from "./widgets";
 import { beginDocumentIndex } from "../../document-begin";
 import { detailsView, frontMatterDetails, type FrontDetailsView } from "./front-matter";
-import { CODE_ENVIRONMENTS, CodeCaptionWidget, CodeFileWidget, codeTokens, ContentsWidget, CounterWidget, documentCounters, inlineCodeRange, IncludeChipWidget, LinkTextWidget, PdfPagesWidget, readCodeHeader, TEXT_WRAPPERS as STYLED_WRAPPERS, TextDrawingWidget } from "./text-commands";
+import { CODE_ENVIRONMENTS, CodeCaptionWidget, CodeFileWidget, codeTokens, ContentsWidget, CounterWidget, documentCounters, inlineCodeRange, IncludeChipWidget, LinkTextWidget, PdfPagesWidget, readCodeHeader, TEXT_WRAPPERS as STYLED_WRAPPERS, TextDrawingWidget, changeCase } from "./text-commands";
 
 /* One walk over the syntax tree that recognises constructs
  * (docs/latex-visual-editor-plan.md §3–4). Each construct says which markup
@@ -173,6 +174,8 @@ const LAYOUT_LINE_ARGS: Record<string, number> = {
   frontmatter: 0, mainmatter: 0, backmatter: 0, tableofcontents: 0, listoffigures: 0, listoftables: 0, listoftodos: 0, FloatBarrier: 0, restoregeometry: 0,
   balance: 0, hrule: 0, sloppy: 0, fussy: 0, flushbottom: 0, raggedbottom: 0, nolinenumbers: 0, linenumbers: 0, phantomsection: 0, allowdisplaybreaks: 0,
   tightlist: 0, startcontents: 0, makeatletter: 0, makeatother: 0, protect: 0, relax: 0, vskip: 0, let: 0,
+  // `\def\f@size{10}\check@mathfonts` (the font size for the formulas that follow): see `def` in layoutRun. Running heads, bookmarks and etoolbox patches print nothing.
+  unskip: 0, def: 0, "check@mathfonts": 0, markboth: 2, markright: 1, pdfbookmark: 2, patchcmd: 5, apptocmd: 4, pretocmd: 4,
   // AASTeX's `\restartappendixnumbering` and `\startlongtable` print nothing.
   restartappendixnumbering: 0, startlongtable: 0,
   // MNRAS's `\bsp` (a typesetting note on the last page) and its page range and year metadata.
@@ -276,6 +279,13 @@ function layoutRun(text: string, partial = false): number {
       const alias = COUNTER_ALIAS.exec(text.slice(i - command[0].length, i + 80));
       if (!alias) return 0;
       i += alias[0].length - command[0].length;
+      continue;
+    }
+    // `\def\f@size{10}` before `\check@mathfonts` (math-ph 2611.41734): LaTeX's font-size internals, which only change the size; no other `\def`.
+    if (command[1] === "def") {
+      const size = /^\s*\\f@(?:size|baselineskip)\s*\{[^{}]*\}/.exec(text.slice(i));
+      if (!size) return 0;
+      i += size[0].length;
       continue;
     }
     if (TEX_ASSIGNMENT.test(command[1])) {
@@ -1313,6 +1323,13 @@ export function walkConstructs(env: WalkEnvironment, from: number, to: number, e
             const formed = wellFormedEnvironment(node, state);
             if (formed && formed.end.from >= from && formed.end.from < to) collapseLine(formed.end, "env-end");
           }
+          // thmtools' `restatable` (math.GT 2611.37808) and amsrefs' `bibdiv` whose `\end` is in a later piece than their `\begin`.
+          if (/^(?:restatable\*?|bibdiv)$/.test(wrapperName) && !defs.environments.has(wrapperName)) {
+            const formed = wellFormedEnvironment(node, state);
+            const restated = formed && wrapperName !== "bibdiv" ? restatableTheorem(node, readNode) : null;
+            const drawn = wrapperName === "bibdiv" || (restated !== null && defs.theorems.has(restated.env));
+            if (formed && drawn && formed.end.from >= from && formed.end.from < to) collapseLine(formed.end, "env-end");
+          }
           // A `frontmatter` drawn as the title block whose `\end` is in a later piece than its `\begin` (cs.LG 2611.16789).
           if (wrapperName === "frontmatter" && !defs.environments.has("frontmatter")) {
             const formed = wellFormedEnvironment(node, state);
@@ -1328,6 +1345,14 @@ export function walkConstructs(env: WalkEnvironment, from: number, to: number, e
         const inner = argument && argumentInner(argument);
         // `\hbox to \textwidth{…}` has a size the grammar does not read: its box is transparent.
         if (name === "Hbox" && structural && hasDirectError(node) && transparentBox(node.from, node.from + 5)) return;
+        // PLOS's title line `\textbf\newline{Title}` (q-bio.MN 2609.34186): `\textbf` takes the `\newline` (the grammar sees `\textbf` alone),
+        // so the title is the plain group after it. The `\textbf` hides, back at the caret; the `\newline` is drawn as the break it is.
+        const bareNewline = name === "TextBoldCommand" && !inner ? /^\\textbf\s*\\newline(?![A-Za-z@])/.test(read(state, node.from, Math.min(doc.length, node.from + 40))) : false;
+        if (bareNewline && !macroAt(defs, "textbf", node.from)) {
+          consumed.push([node.from, node.to]);
+          if (structural && node.from >= from && node.from < to) emit({ kind: "symbol", from: node.from, to: node.to, reveal: "touch", replaces: [{ from: node.from, to: node.to }] });
+          return;
+        }
         if (!inner || inner.to <= inner.from || hasDirectError(node)) return;
         emit({
           kind: "style", from: node.from, to: node.to, reveal: "touch",
@@ -1885,6 +1910,25 @@ export function walkConstructs(env: WalkEnvironment, from: number, to: number, e
     return true;
   }
 
+  /** An amsrefs `\bib` entry in a `biblist`: its marker (`[n]`, the entry's place in the list) and its fields as the text amsrefs prints. False leaves it source. */
+  function amsrefsEntry(node: SyntaxNode): boolean {
+    let list: SyntaxNode | null = node.parent;
+    while (list && !(list.name === "Environment" && environmentName(list, readNode) === "biblist")) list = list.parent;
+    if (!list) return false;
+    const entry = readAmsrefsEntryAt(read(state, node.from, Math.min(doc.length, node.from + 8000)), 0);
+    const latex = entry ? amsrefsEntryDrawn(entry) : null;
+    if (!entry || latex === null) return false;
+    const bodyFrom = node.from + entry.bodyFrom;
+    const end = node.from + entry.end;
+    consumed.push([node.from, end]);
+    if (structural && node.from >= from && node.from < to) {
+      emit({ kind: "item", from: node.from, to: bodyFrom, reveal: "strict", replaces: [{ from: node.from, to: bodyFrom, widget: new ItemMarkerWidget(`[${amsrefsNumber(doc, list.from, node.from)}]`, "number", 1, {}, null, bodyFrom - node.from) }] });
+      // The entry is one piece: a click on it opens the source of the whole entry (the widget's own handler).
+      emit({ kind: "style", from: bodyFrom, to: end, reveal: "strict", replaces: [{ from: bodyFrom, to: end, widget: new TextDrawingWidget(latex, end - bodyFrom) }] });
+    }
+    return true;
+  }
+
   /**
    * `theindex` (the `.ind` an index run writes, math.OA 2611.08668): an Index heading for its `\begin` line; its `\item`s, `\subitem`s
    * and `\indexspace`s are drawn as they are met (indented lines, a gap), its `\end` line folds away.
@@ -2252,7 +2296,8 @@ export function walkConstructs(env: WalkEnvironment, from: number, to: number, e
     if (!formed) return oneLineTextBlock(node);
     // IEEEtran's `IEEEproof` is amsthm's `proof` (its optional `[Proof of …]` heading and end mark), unless the document defines it.
     const name = formed.name === "IEEEproof" && !defs.environments.has("IEEEproof") && !defs.theorems.has("IEEEproof") ? "proof" : formed.name;
-    if (name === "thebibliography" || (name === "CSLReferences" && !hasDirectError(node))) return bibliography(node, formed);
+    // amsrefs' `bibdiv` (math.KT 2611.08266): the References heading; its `biblist` and `\bib` entries are drawn as they are met.
+    if (name === "thebibliography" || name === "bibdiv" || (name === "CSLReferences" && !hasDirectError(node))) return bibliography(node, formed);
     if (name === "theindex" && !defs.environments.has("theindex")) return indexEnvironment(formed);
     if (name === "frontmatter") return frontMatter(formed);
     if (name === "mathpar" || name === "mathpar*") return mathpar(node, formed);
@@ -3107,6 +3152,8 @@ export function walkConstructs(env: WalkEnvironment, from: number, to: number, e
       const unit = siunitxInText(node);
       if (unit !== null) return unit;
     }
+    // amsrefs' `\bib{key}{article}{author={...}, title={...}, ...}` in a `biblist` (math.KT 2611.08266): its `[n]` marker and the entry as text.
+    if (text === "\\bib" && !macroAt(defs, "bib", node.from) && amsrefsEntry(node)) return false;
     // `\bibitem[label]{key}` in `thebibliography`: its marker, `[n]` in order or the label it gives.
     if (text === "\\bibitem") {
       const keyArgument = args.find((arg) => !arg.optional);
@@ -3232,6 +3279,26 @@ export function walkConstructs(env: WalkEnvironment, from: number, to: number, e
       // The text inside is walked as any text: the chips for its citations.
       return undefined;
     }
+    // Optica's `\bmsection{Funding}` (physics.plasm-ph 2611.30084): a bold run-in heading, "Funding." before the text of its paragraph.
+    if (text === "\\bmsection" && /^optica/i.test(defs.documentClass ?? "") && first && args.length === 1 && args[0] === mandatory[0] && !hasDirectError(node) && !macroAt(defs, "bmsection", node.from)) {
+      const heading = read(state, first.from, first.to).trim();
+      const end = mandatory[0].node.to;
+      if (heading && !/[$%#\\]/.test(heading)) {
+        consumed.push([node.from, end]);
+        if (structural && node.from >= from && node.from < to) emit({ kind: "style", from: node.from, to: end, reveal: "strict", replaces: [{ from: node.from, to: end, widget: new TextDrawingWidget(`\\textbf{${heading.replace(/\.$/, "")}.}`, end - node.from) }] });
+        return false;
+      }
+    }
+    // `\MakeUppercase{Zi-Jian Song}` in text (math.CA 2611.38476): the text in capitals; a click shows the command.
+    if (/^\\Make(?:Upp|Low)ercase$/.test(text) && first && args[0] === mandatory[0] && args.length === 1 && !read(state, ctrl.to, first.from - 1).trim() && !hasDirectError(node) && !macroAt(defs, text.slice(1), node.from)) {
+      const changed = changeCase(read(state, first.from, first.to), text === "\\MakeUppercase");
+      const end = mandatory[0].node.to;
+      if (changed !== null && changed.trim()) {
+        consumed.push([node.from, end]);
+        if (structural && node.from >= from && node.from < to) emit({ kind: "style", from: node.from, to: end, reveal: "strict", replaces: [{ from: node.from, to: end, widget: new TextDrawingWidget(changed, end - node.from) }] });
+        return false;
+      }
+    }
     // `\ensuremath{…}` in text (lhs2TeX's `\ensuremath{\Conid{C}}`, 2610.41832): its argument, as an inline formula.
     if (text === "\\ensuremath" && first && args[0] === mandatory[0] && !read(state, ctrl.to, first.from - 1).trim() && !hasDirectError(node)) {
       const expanded = expandLatexMacros(read(state, first.from, first.to), defs, { mode: "math", pos: node.from });
@@ -3241,6 +3308,11 @@ export function walkConstructs(env: WalkEnvironment, from: number, to: number, e
       emit({ kind: "math", from: node.from, to: end, reveal: "strict", replaces: [{ from: node.from, to: end, widget: new MathWidget(html, false, false, read(state, node.from, end), false, 0, end - node.from, referenced(expanded.text)) }] });
       consumed.push([node.from, end]);
       return false;
+    }
+    // `\subitem{+} text` in an itemize (physics.ins-det 2611.28851): LaTeX's index command, which starts an indented line; the `{+}` group prints as its text.
+    if (text === "\\subitem" && lists.length && !inIndexEnvironment(node) && !macroAt(defs, "subitem", node.from) && !hasDirectError(node)) {
+      indexLine(ctrl.from, ctrl.to, "cm-vis-list-subitem");
+      return undefined;
     }
     // An index's own commands (`theindex`, math.OA 2611.08668): `\subitem` and `\indexspace` set their line (indent, gap), `\hyperpage{12}`
     // prints its number, `\see{entry}{page}` "see entry". The source of each shows again at the caret.
@@ -4241,6 +4313,29 @@ function bibitemNumber(doc: Text, envFrom: number, at: number) {
     byEnvironment.set(envFrom, starts);
   }
   // The starts at or before `at` (sorted), by binary search.
+  let low = 0;
+  let high = starts.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (starts[mid] > at) high = mid; else low = mid + 1;
+  }
+  return low;
+}
+
+/** Where each `\bib` of the `biblist` at `envFrom` is (outside comments), per document version. */
+const amsrefsCache = new WeakMap<Text, Map<number, number[]>>();
+/** The number of the `\bib` at `at` in the `biblist` at `envFrom`: its place in the list. */
+function amsrefsNumber(doc: Text, envFrom: number, at: number) {
+  let byEnvironment = amsrefsCache.get(doc);
+  if (!byEnvironment) amsrefsCache.set(doc, byEnvironment = new Map());
+  let starts = byEnvironment.get(envFrom);
+  if (!starts) {
+    const text = doc.sliceString(envFrom);
+    const end = text.search(/\\end\s*\{biblist\}/);
+    const body = (end < 0 ? text : text.slice(0, end)).replace(/(^|[^\\])%[^\n]*/g, (comment, before: string) => before + " ".repeat(comment.length - before.length));
+    starts = [...body.matchAll(/\\bib(?![A-Za-z@])\s*\{/g)].map((match) => envFrom + match.index);
+    byEnvironment.set(envFrom, starts);
+  }
   let low = 0;
   let high = starts.length;
   while (low < high) {
@@ -5353,7 +5448,7 @@ function abstractIn(content: string) {
  * What may come right before `\maketitle` and is shown by it: the title block's declarations, and the metadata the
  * classes print small or not at all (acmart's `\ccsdesc`, `\setcopyright`, `\acmConference`; amsart's `\subjclass`).
  */
-const TITLE_DECLARATIONS = /^(?:openup|corref|fnref|tnoteref|thanksref|title|subtitle|author|date|thanks|and|AND|affiliation|address|email|institute|inst|keywords|titlerunning|authorrunning|runningtitle|shorttitle|shortauthors|editor|jmlrheading|ShortHeadings|firstpageno|vspace|vskip|smallskip|medskip|bigskip|subjclass|ccsdesc|orcid|additionalaffiliation|authornote|authornotemark|titlenote|subtitlenote|dedicatory|curraddr|urladdr|setcopyright|copyrightyear|acm[A-Z][A-Za-z]*|settopmatter|received|citestyle|Copyright|journaltitle|cpr|doival|lefttitle|righttitle|totalpg|jnlDoiYr|jnlPage|history|preprint|altaffiliation|collaboration|pacs|homepage|noaffiliation|affil|pagerange|pubyear|affiliations|abstract|ead|cormark|cortext|fnmark|fntext|tnotemark|tnotetext|credit|nonumnote|affilmark|lmcsorcid|authorinfo|makeatletter|makeatother|IEEEpubid|IEEEaftertitletext|IEEEpubidadjcol|markboth|markright|TITLE|RUNTITLE|RUNAUTHOR|ECRUNTITLE|ECRUNAUTHOR|ARTICLEAUTHORS|AUTHOR|AFF|EMAIL|URL|ABSTRACT|KEYWORDS|HISTORY|SUBJECTCLASS|AREAOFREVIEW|VOLUME|NO|MONTH|YEAR|FIRSTPAGE|LASTPAGE|SHORTYEAR|ISSUE|LONGFIRSTPAGE|DOI|MANUSCRIPTNO)$/;
+const TITLE_DECLARATIONS = /^(?:openup|corref|fnref|tnoteref|thanksref|title|subtitle|author|date|thanks|and|AND|affiliation|address|email|institute|inst|keywords|titlerunning|authorrunning|runningtitle|shorttitle|shortauthors|editor|jmlrheading|ShortHeadings|firstpageno|vspace|vskip|smallskip|medskip|bigskip|subjclass|ccsdesc|orcid|additionalaffiliation|authornote|authornotemark|titlenote|subtitlenote|dedicatory|curraddr|urladdr|setcopyright|copyrightyear|acm[A-Z][A-Za-z]*|settopmatter|received|citestyle|Copyright|journaltitle|cpr|doival|lefttitle|righttitle|totalpg|jnlDoiYr|jnlPage|history|preprint|altaffiliation|collaboration|pacs|homepage|noaffiliation|affil|pagerange|pubyear|affiliations|abstract|ead|emailAdd|thankstext|cormark|cortext|fnmark|fntext|tnotemark|tnotetext|credit|nonumnote|affilmark|lmcsorcid|authorinfo|makeatletter|makeatother|IEEEpubid|IEEEaftertitletext|IEEEpubidadjcol|markboth|markright|TITLE|RUNTITLE|RUNAUTHOR|ECRUNTITLE|ECRUNAUTHOR|ARTICLEAUTHORS|AUTHOR|AFF|EMAIL|URL|ABSTRACT|KEYWORDS|HISTORY|SUBJECTCLASS|AREAOFREVIEW|VOLUME|NO|MONTH|YEAR|FIRSTPAGE|LASTPAGE|SHORTYEAR|ISSUE|LONGFIRSTPAGE|DOI|MANUSCRIPTNO)$/;
 /** What ends a run of title declarations rather than staying source inside it: text, sections, environments. */
 const RUN_ENDERS = /^(?:begin|end|part|chapter|section|subsection|subsubsection|paragraph|subparagraph|item|maketitle|par|noindent|indent|bibliography|printbibliography|appendix|label|footnote|textbf|textit|emph|cite|ref|includegraphics|caption)$/;
 /** Definitions among them (acmart's `\renewcommand{\shortauthors}{…}`, a paper's `\newcommand{\gentxt}[1]{…}`): they print nothing. */
@@ -5483,6 +5578,13 @@ function titleDeclarationsStart(text: string, abstractWithTitle = false, wrapper
       i = end;
       continue;
     }
+    // `\twocolumn[` that opens right before `\maketitle` (physics.app-ph 2611.33481): the declarations before it are the title's; the opening is drawn as its own wrapper.
+    if (run && command?.[1] === "twocolumn" && /^\s*\[\s*$/.test(text.slice(end))) {
+      keep();
+      run.gaps.push({ from: start, to: text.length });
+      i = text.length;
+      continue;
+    }
     // A file the run includes (acmart's abstract in `\input{abstract}`) is drawn on its own, as a teaser figure is.
     if (run && command && /^(?:input|include)$/.test(command[1]) && groups.length === 1) {
       keep();
@@ -5577,12 +5679,18 @@ function commandGroups(text: string, command: string) {
 function scanTitleParts(text: string, documentClass: string | null) {
   const last = (command: string) => commandGroups(text, command).at(-1) ?? null;
   // LMCS's `\lmcsorcid{…}` and IEEEojcsys' `\affilmark{1,2}` (a superscript) in a name: the ORCID is not printed in the block.
-  const cleanName = (name: string) => name.replace(/\\lmcsorcid\s*\{[^{}]*\}/g, "").replace(/\\affilmark\s*\{([^{}]*)\}/g, "\\textsuperscript{$1}");
+  // svjour3's `\thanksref{e1,addr1}` (gr-qc 2611.41655): the number of each institute it names (its `\label` in `\institute`, in order); a note's key prints a symbol of its own.
+  const institutes = /^svjour3?$/.test(documentClass ?? "") ? [...(/\\institute\s*\{[\s\S]*/.exec(text)?.[0] ?? "").matchAll(/\\label\s*\{([^{}]*)\}/g)].map((match) => match[1].trim()) : [];
+  const thanksMarks = (name: string) => name.replace(/\\thanksref\s*\{([^{}]*)\}/g, (_, keys: string) => {
+    const numbers = keys.split(",").map((key) => institutes.indexOf(key.trim()) + 1).filter((number) => number > 0);
+    return numbers.length ? `\\textsuperscript{${numbers.join(",")}}` : "";
+  });
+  const cleanName = (name: string) => thanksMarks(name).replace(/\\lmcsorcid\s*\{[^{}]*\}/g, "").replace(/\\affilmark\s*\{([^{}]*)\}/g, "\\textsuperscript{$1}");
   // IEEEtran's user macro for "`\and` with a line break" (`\linebreakand`): an author break; comments (a drafted list) are not shown.
   const breakMacro = authorBreakMacro(text);
   const plainName = (name: string) => (breakMacro ? stripTexComments(name).replace(new RegExp(`\\\\${breakMacro}(?![A-Za-z@])`, "g"), "\\and") : name);
   const informs = INFORMS.test(documentClass ?? "");
-  const authors = (LIPICS.test(documentClass ?? "") ? lipicsAuthors(text) : commandGroups(text, informs ? "AUTHOR" : "author")).map(/^(?:lmcs|IEEEojcsys)$/.test(documentClass ?? "") ? cleanName : plainName);
+  const authors = (LIPICS.test(documentClass ?? "") ? lipicsAuthors(text) : commandGroups(text, informs ? "AUTHOR" : "author")).map(/^(?:lmcs|IEEEojcsys|svjour3?)$/.test(documentClass ?? "") ? cleanName : plainName);
   const author = !authors.length ? null : ACCUMULATING_AUTHORS.test(documentClass ?? "") ? authors.join(" \\and ") : authors.at(-1)!;
   const bodyStart = beginDocumentIndex(text);
   const jhep = documentClass === "jheppub";
