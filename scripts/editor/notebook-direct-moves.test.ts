@@ -5,7 +5,7 @@ import test from "node:test";
 import { pythonSidecarPath } from "../../src/lib/python/sidecar";
 import { StorageError } from "../../src/lib/storage/errors";
 import { createFolder, moveFile, moveFileToDirectory, renameFolder } from "../../src/lib/storage/files";
-import { definitionsPath, filePathFromParts, getAdminRoot, itemPath } from "../../src/lib/storage/paths";
+import { definitionsPath, filePathFromParts, getAdminRoot, itemPath, notebookPath } from "../../src/lib/storage/paths";
 import { moveFolderSidecars } from "../../src/lib/storage/sidecars";
 import { readWorkspaceMetadata, setFileTagsForPath, setStarredFilePath } from "../../src/lib/storage/workspace-metadata";
 import { splitLibraryPath, withTemporaryLibrary, writeAt, writeLibraryFile } from "./notebook-test-helpers";
@@ -156,4 +156,20 @@ test("a move rewrites a moved note's relative links to keep opening the same fil
   await writeLibraryFile("Nb/plain.md", "[Chapter](chapter.md)\n");
   const renamed = await moveFile("Nb/plain.md", "Nb", "renamed.md");
   assert.equal(renamed.links, undefined);
+}));
+
+test("a move into a folder spelled differently from the disk's follows the spelling on disk", (context) => withTemporaryLibrary(["Nb"], async () => {
+  const probe = notebookPath("Nb");
+  const alias = await stat(path.join(path.dirname(probe), path.basename(probe).toLowerCase())).catch(() => null);
+  const real = await stat(probe);
+  if (!alias || alias.dev !== real.dev || alias.ino !== real.ino) { context.skip("The fixture requires a case-insensitive volume."); return; }
+  await writeLibraryFile("Nb/Paper.pdf", "%PDF-1.4 a");
+  await writeLibraryFile("Nb/Docs/keep.md", "# Keep\n");
+  await writeLibraryFile("Nb/index.md", "[Paper](Paper.pdf)\n");
+  await setStarredFilePath("Nb/Paper.pdf", true);
+
+  const moved = await moveFileToDirectory("Nb/Paper.pdf", "Nb/docs");
+  assert.equal(moved.file.path, "Nb/Docs/Paper.pdf");
+  assert.deepEqual((await readWorkspaceMetadata()).starredFilePaths, ["Nb/Docs/Paper.pdf"]);
+  assert.match(await readFile(disk("Nb/index.md"), "utf8"), /Docs\/Paper\.pdf/);
 }));

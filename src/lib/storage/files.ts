@@ -19,6 +19,7 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { ARCHIVE_DIR, MARKDOWN_ASSETS_DIR, MAX_TEXT_FILE_BYTES } from "@/lib/storage/constants";
 import { StorageError } from "@/lib/storage/errors";
+import { splitListedDirectoryPath } from "@/lib/storage/listed-spelling";
 import { hasEdits, type PhotoEdits } from "@/lib/photo-edits";
 import { editedPhotoFormat, renderEditedPhoto } from "@/lib/photo-edits-server";
 import {
@@ -867,7 +868,8 @@ export async function moveFileToDirectory(
 ): Promise<LiberaFileMovePayload> {
   await ensureAdminRoot();
   const current = splitFilePath(relativePath);
-  const destination = splitDirectoryPath(destinationDirectory);
+  // The folder as the disk lists it: a typed or out-of-date spelling would put the records and links at a path the listing doesn't have.
+  const destination = await splitListedDirectoryPath(destinationDirectory);
   const safeNextName = destinationName?.trim()
     ? assertSafeSegment(destinationName, "File name")
     : current.name;
