@@ -12,7 +12,7 @@ const at = (value: string) => {
 };
 
 const build = (id: string, family: string, title: string) => ({
-  id, key: "lee2018", aliases: [], csl: { type: "article-journal" as const, author: [{ family, given: "A." }], issued: { "date-parts": [[2018]] }, title },
+  id, key: "lee2018", aliases: [], csl: { type: "article-journal" as const, author: [{ family, given: "A." }], issued: { "date-parts": [[2018]] as [number][] }, title },
   identifiers: {}, provenance: {}, status: "confirmed" as const, attachments: [], createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z", fieldUpdatedAt: {},
 });
 
