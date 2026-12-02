@@ -11,6 +11,7 @@ import { copyReferencesOnMove, markdownFilesUnder, planReferenceCopy, type Refer
 import { hashText, REWRITE_SKIP_REASONS } from "../../src/lib/references/rewrite";
 import type { CslItem, ReferenceEntry, ReferenceLibrary } from "../../src/lib/references/types";
 import { moveFile, moveFileToDirectory } from "../../src/lib/storage/files";
+import { planMigration, runMigration } from "../../src/lib/storage/migration";
 import { createNotebook } from "../../src/lib/storage/notebooks";
 import { notebookPath, notebookSystemDirectoryPath, referenceLibraryPath } from "../../src/lib/storage/paths";
 import { refreshNotebookCitations } from "../../src/lib/storage/reference-citations";
@@ -188,7 +189,7 @@ test("moves into a folder of another notebook reuse what was copied before, and 
   });
 });
 
-test("the files route returns the references result with the moved file", async () => {
+test("the files route sends a move to another notebook to the migration, which carries the references", async () => {
   await withData(async () => {
     await seedLibraries();
     await writeNote("Source/paper.md", "Cite [@lee2018].");
@@ -197,12 +198,16 @@ test("the files route returns the references result with the moved file", async 
       headers: { "content-type": "application/json", cookie: `${SESSION_COOKIE_NAME}=${createSessionToken()}` },
       body: JSON.stringify({ path: "Source/paper.md", destinationNotebook: "Dest", destinationName: "paper.md" }),
     }));
-    assert.equal(response.status, 200);
-    const body = await response.json() as { file: { path: string }; content: string; references: ReferenceMoveResult };
-    assert.equal(body.file.path, "Dest/paper.md");
-    const [{ key }] = body.references.copied;
-    assert.deepEqual(body.references.drafts, [{ path: "Dest/paper.md", map: { lee2018: key } }]);
-    assert.equal(body.content, `Cite [@${key}].`);
+    assert.equal(response.status, 409);
+    assert.match((await response.json() as { error: string }).error, /migration/);
+    assert.equal(await readFile(path.join(notebookPath("Source"), "paper.md"), "utf8"), "Cite [@lee2018].", "the direct move left the note where it was");
+
+    const request = { source: "Source", paths: ["Source/paper.md"], destination: { notebook: "Dest" } };
+    const result = await runMigration(request, (await planMigration(request)).token);
+    assert.equal(result.check, "clean");
+    const [{ key }] = result.references!.copied;
+    assert.notEqual(key, "lee2018", "Dest already has another work under lee2018");
+    assert.equal(await readFile(path.join(notebookPath("Dest"), "paper.md"), "utf8"), `Cite [@${key}].`);
   });
 });
 
