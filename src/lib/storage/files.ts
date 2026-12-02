@@ -36,6 +36,7 @@ import {
   pathExists,
   replaceFileIfUnchanged,
   withPathLocks,
+  writeFileExclusively,
 } from "@/lib/storage/fs-utils";
 import { localFileIdentity } from "@/lib/storage/file-identity";
 import { copyPdfTextCache } from "@/lib/storage/pdf-text-cache";
@@ -1137,7 +1138,18 @@ export async function writeUploadedFile(
     throw new StorageError(`File already exists: ${safeName}`, 409);
   }
 
-  await writeFile(targetPath, Buffer.from(await upload.arrayBuffer()));
+  const bytes = Buffer.from(await upload.arrayBuffer());
+  // Under the name's lock, the records check and the publication are one step: a name that still
+  // holds the records of a file that was there before is refused (the file would inherit them), and
+  // a file that arrived while the bytes were read is never replaced.
+  await withPathLocks([targetPath], async () => {
+    await assertNoLeftoverRecords(safeNotebook, targetParts, assertSupportedFileName(safeName), false, undefined, "upload");
+    try { await writeFileExclusively(targetPath, bytes); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new StorageError(`File already exists: ${safeName}`, 409);
+      throw error;
+    }
+  });
   notifySearchChanges([relativeFilePath(safeNotebook, targetParts)]);
   notifyReferenceFilesAdded([relativeFilePath(safeNotebook, targetParts)]);
 
