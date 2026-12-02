@@ -108,12 +108,14 @@ interface ScanScratch {
   recreatedFolders: Map<string, number>;
   /** When a folder entry was first seen gone from disk (by id); moves before it are not part of the folder's move (H8). */
   folderGoneSince: Map<string, number>;
+  /** Folders this host made on disk to place a layout folder (path key to the path): once the manifest no longer names one, an empty one is removed, so a folder renamed while this host waited does not reappear. */
+  hostMadeFolders: Map<string, string>;
 }
 const scanScratches = new WeakMap<object, ScanScratch>();
 function scanScratch(owner: object): ScanScratch {
   let scratch = scanScratches.get(owner);
   if (!scratch) {
-    scratch = { fairness: new ScanFairness(), respellSeen: new Map(), respellLogged: new Set(), ownRespells: new Set(), renameDeferrals: new Map(), recentMoves: [], recreatedFolders: new Map(), folderGoneSince: new Map() };
+    scratch = { fairness: new ScanFairness(), respellSeen: new Map(), respellLogged: new Set(), ownRespells: new Set(), renameDeferrals: new Map(), recentMoves: [], recreatedFolders: new Map(), folderGoneSince: new Map(), hostMadeFolders: new Map() };
     scanScratches.set(owner, scratch);
   }
   return scratch;
@@ -1460,6 +1462,7 @@ export class SharedProject {
           if (!(await statIfExists(absolute))?.isDirectory()) throw new Error("the folder was not created");
           touched.add(directory);
           scanScratch(this).recreatedFolders.set(manifestPathKey(directory), Date.now());
+          scanScratch(this).hostMadeFolders.set(manifestPathKey(directory), directory);
         }
         this.placedFolders.add(directory);
         this.folderErrors.delete(directory);
@@ -1524,6 +1527,16 @@ export class SharedProject {
       if (directory && directory !== ".") {
         await pruneEmptyDirectories(this.info.root, directory, keepDirectory, this.diskGuard());
       }
+    }
+    // A folder this host made while the manifest still named it, and the manifest has since renamed or dropped: retire it when it is still empty. A folder with anything in it, or one the user made, is never touched.
+    for (const [key, directory] of [...scanScratch(this).hostMadeFolders]) {
+      if (await keepDirectory(directory)) continue;
+      scanScratch(this).hostMadeFolders.delete(key);
+      if (!this.canEdit) continue;
+      try {
+        if (!(await statIfExists(await resolveInside(this.info.root, directory)))?.isDirectory()) continue;
+        await pruneEmptyDirectories(this.info.root, directory, (relative) => relative !== directory, this.diskGuard());
+      } catch { /* Left in place; nothing is lost. */ }
     }
     if (layoutChanged) {
       this.saveSoon();
