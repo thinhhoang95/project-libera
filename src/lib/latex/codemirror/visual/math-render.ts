@@ -31,8 +31,9 @@ export const KATEX_MACROS: Record<string, string> = {
   "\\o": "\\text{ø}",
   "\\O": "\\text{Ø}",
   // LaTeX 2e's font switches in a text box (`\text{\normalfont (EGCC)}`, `\text{\itshape for all}`, 2611.14951), as the old
-  // two-letter switches KaTeX has. `\mdseries` and `\scshape` have none: those formulas stay source.
+  // two-letter switches KaTeX has. `\mdseries` has none and is dropped; `\scshape` is read as small capitals below (2611.23406's `\text{\normalfont\scshape e}`).
   "\\normalfont": "\\rm", "\\upshape": "\\rm", "\\rmfamily": "\\rm",
+  "\\mdseries": "",
   "\\itshape": "\\it", "\\slshape": "\\it", "\\bfseries": "\\bf",
   "\\sffamily": "\\sf", "\\ttfamily": "\\tt",
   // The old emphasis switch in a text box (`$\mbox{\em ``ab''}$`, 2610.37006): italic.
@@ -187,6 +188,31 @@ function ooalignCell(row: string) {
 /** `\mathpalette\cmd\relax` where `\cmd` is an `\ooalign` once its macro is expanded: the overlay, which does not depend on the style. */
 function mathpaletteForKatex(latex: string) {
   return replaceGroups(latex, /\\mathpalette\s*\\ooalign\s*/g, (content) => `\\ooalign{${content}}`);
+}
+
+/**
+ * A big operator TeX draws as a sum with an integral over it (`\DeclareMathOperator*{\SumInt}{\mathchoice{\ooalign{$\displaystyle\sum$\cr\hidewidth$\displaystyle\int$\hidewidth\cr}}{...}{...}{...}}`,
+ * 2611.41886's sum-integral): the same overlay in each style, as a large operator with limits. Any other
+ * `\operatorname*{\mathchoice...}` is left, and the formula stays source.
+ */
+function sumIntegralForKatex(latex: string) {
+  return replaceGroups(latex, /\\operatorname\s*\*\s*/g, (content) => {
+    const choice = /^\s*\\mathchoice\s*/.exec(content);
+    if (!choice) return `\\operatorname*{${content}}`;
+    const branches: string[] = [];
+    let at = choice[0].length;
+    for (let n = 0; n < 4; n++) {
+      const group = readGroup(content, at + content.slice(at).search(/\S/), TEX_GROUPS);
+      if (!group) break;
+      branches.push(group.content);
+      at = group.end;
+    }
+    const styles = ["\\displaystyle", "\\textstyle", "\\scriptstyle", "\\scriptscriptstyle"];
+    const overlay = (branch: string) => /^\s*\\ooalign\s*\{/.test(branch) && /\\sum(?![A-Za-z])/.test(branch) && /\\int(?![A-Za-z])/.test(branch) && !/\\(?:oint|iint|prod)(?![A-Za-z])/.test(branch);
+    if (branches.length !== 4 || content.slice(at).trim() || !branches.every(overlay)) return `\\operatorname*{${content}}`;
+    const stacked = (style: string) => `\\mathclap{\\hphantom{${style}\\sum}\\mathclap{${style}\\int}}${style}\\sum`;
+    return `\\mathop{\\mathchoice${styles.map((style) => `{${stacked(style)}}`).join("")}}\\limits`;
+  });
 }
 
 /**
@@ -670,13 +696,14 @@ function changeCaseForKatex(latex: string, direction: "Upper" | "Lower") {
 function raiseboxEnsuremathForKatex(latex: string) {
   let out = "";
   let at = 0;
-  for (const match of latex.matchAll(/\\raisebox\s*\{[^{}]*\}\s*(?=\{\s*\\ensuremath\s*\{)/g)) {
+  for (const match of latex.matchAll(/\\raisebox\s*\{[^{}]*\}\s*(?:\[[^\]]*\]\s*){0,2}(?=\{\s*\\ensuremath\s*\{)/g)) {
     if (match.index < at) continue;
     const box = readGroup(latex, match.index + match[0].length, TEX_GROUPS);
     const inner = box && /^\s*\\ensuremath\s*(?=\{)/.exec(box.content);
     const formula = inner ? readGroup(box.content, inner[0].length, TEX_GROUPS) : null;
     if (!box || !inner || !formula || box.content.slice(formula.end).trim() || formula.content.includes("$")) continue;
-    out += `${latex.slice(at, match.index)}${match[0]}{$${formula.content}$}`;
+    // The optional height and depth (`\raisebox{3.5pt}[0pt][0pt]{…}`, 2611.31809's `\toix`) only size the box: dropped.
+    out += `${latex.slice(at, match.index)}${match[0].replace(/\s*\[[\s\S]*$/, "")}{$${formula.content}$}`;
     at = box.end;
   }
   return at ? out + latex.slice(at) : latex;
@@ -733,6 +760,35 @@ function tabularCell(cell: string) {
     at = match.index + match[0].length;
   }
   return out + text(cell.slice(at));
+}
+
+/**
+ * A `\parbox` in a formula (`\text{\parbox{1.75cm}{\centering source \\ amplitude}}`, 2611.40357): its lines stacked, centred, as a
+ * one-column array. The width and the alignment (`\centering`, `\raggedright`) only set how lines break, which `\\` already did. A box
+ * with anything else in it (another environment, a command that is not text) is left, and the formula stays source.
+ */
+function parboxForKatex(latex: string) {
+  const pattern = /\\parbox\s*(?:\[[^\]]*\]\s*){0,2}\{[^{}]*\}\s*(?=\{)/g;
+  let out = "";
+  let at = 0;
+  for (let match: RegExpExecArray | null; (match = pattern.exec(latex));) {
+    if (match.index < at) continue;
+    const box = readGroup(latex, pattern.lastIndex, TEX_GROUPS);
+    if (!box || /\\(?:begin|end|parbox|vspace|hspace)(?![A-Za-z@])/.test(box.content)) continue;
+    const rows = rowsWithBreaks(box.content.replace(/\\(?:centering|raggedright|raggedleft|noindent)(?![A-Za-z@])\s*/g, "")).map((row) => tabularCell(row.text) || "\\,");
+    // `\text{\parbox{…}{…}}`: the text box holds nothing but the parbox.
+    const wrapped = /\\text\s*\{\s*$/.exec(latex.slice(at, match.index));
+    const after = /^\s*\}/.exec(latex.slice(box.end));
+    const array = `\\begin{array}{c}${rows.join("\\\\")}\\end{array}`;
+    if (wrapped && after) {
+      out += latex.slice(at, match.index - wrapped[0].length) + array;
+      at = pattern.lastIndex = box.end + after[0].length;
+    } else if (!wrapped) {
+      out += latex.slice(at, match.index) + array;
+      at = pattern.lastIndex = box.end;
+    }
+  }
+  return out + latex.slice(at);
 }
 
 /**
@@ -794,13 +850,16 @@ export function forKatex(latex: string) {
   // letter's left half (`\bar{}` is that macron, centred on nothing, so it is moved half its width; with `h` this construct is
   // indistinguishable from KaTeX's own `\hbar`, checked in a browser). Any other `\mathchar` is left (KaTeX fails).
   if (latex.includes("\\mathchar")) latex = latex.replace(BARRED_LETTER, (_, letter: string) => (letter === "h" ? "\\hbar " : `\\mathord{\\mathrlap{\\kern0.25em\\bar{}}${letter}}`));
+  // The Yoneda embedding's よ (`\text{\usefont{U}{min}{m}{n}\symbol{'210}}`, the hiragana of the `min` font, 2611.31809's `\yon`): drawn
+  // for that one font and slot only; any other `\usefont` stays, and the formula stays source.
+  if (latex.includes("\\usefont")) latex = latex.replace(/\\usefont\s*\{U\}\s*\{min\}\s*\{m\}\s*\{n\}\s*(?:\\selectfont\s*)?\\symbol\s*\{\s*'210\s*\}/g, "よ");
   // A length in line heights (`\hspace{.1\baselineskip} \rule{.5pt}{.5\baselineskip}`, 2611.13338): KaTeX knows only units, so
   // the factor times the line (1.2em, TeX's 12pt over 10pt) or the paragraph indent (1.5em).
   if (LINE_LENGTH.test(latex)) latex = latex.replace(LINE_LENGTH_USE, (_, factor: string | undefined, name: string) => `${Math.round((factor ? Number(factor) || 0 : 1) * (name === "parindent" ? 1.5 : 1.2) * 1000) / 1000}em`);
   // `\raise.17ex\hbox{…}` (Mask R-CNN's `\app`, a raised ∼): KaTeX has no \raise or \lower; the box is drawn in place.
   let out = latex.includes("\\raise") || latex.includes("\\lower") ? latex.replace(RAISE, "") : latex;
   // The small-capitals switch in a text box (`$F\in\mbox{\sc Files}$`, 2610.37006): `\textsc`.
-  if (out.includes("\\sc")) out = out.replace(/\\(mbox|text|textrm|textnormal)\s*\{\s*\\sc(?![A-Za-z@])\s*([^{}]*)\}/g, "\\$1{\\textsc{$2}}");
+  if (out.includes("\\sc")) out = out.replace(/\\(mbox|text|textrm|textnormal)\s*\{\s*(?:\\(?:normalfont|upshape|rmfamily|mdseries)(?![A-Za-z@])\s*)*\\(?:sc|scshape)(?![A-Za-z@])\s*([^{}]*)\}/g, "\\$1{\\textsc{$2}}");
   // `\hyperref[def:RF]{\textup{(RF)}}` in a formula (2611.11566's `\RF`): a link, whose text is drawn.
   if (out.includes("\\footnotemark")) out = out.replace(/\\footnotemark\s*\[[^\]]*\]/g, "\\footnotemark ");
   if (out.includes("\\hyperref")) out = out.replace(/\\hyperref\s*\[[^\]]*\]/g, "");
@@ -818,6 +877,7 @@ export function forKatex(latex: string) {
   if (out.includes("\\raisebox") && out.includes("\\ensuremath")) out = raiseboxEnsuremathForKatex(out);
   if (out.includes("\\textsc")) out = textscForKatex(out);
   if (out.includes("\\mathpalette")) out = mathpaletteForKatex(out);
+  if (out.includes("\\mathchoice") && out.includes("\\ooalign")) out = sumIntegralForKatex(out);
   if (out.includes("\\ooalign")) out = ooalignForKatex(out);
   // booktabs' rules in a formula's array (2611.11191's `\begin{array}…\toprule … \midrule`): KaTeX's `\hline`.
   // `\addlinespace` is space between rows; `\cmidrule` (a partial rule, which KaTeX cannot draw) stays: source.
@@ -827,6 +887,10 @@ export function forKatex(latex: string) {
   if (out.includes("\\fboxsep") || out.includes("\\fboxrule")) out = out.replace(/\\fbox(?:sep|rule)\s*=?\s*-?(?:\d+(?:\.\d*)?|\.\d+)\s*(?:pt|em|ex|mm|cm|in|bp)\s*/g, "");
   if (out.includes("\\lhook")) out = hookArrowsForKatex(out);
   if (out.includes("\\eqno")) out = eqnoForKatex(out);
+  // adjustbox only scales its content (`\begin{equation}\begin{adjustbox}{max width=0.94\linewidth} $\displaystyle … $ \end{adjustbox}\end{equation}`,
+  // 2611.12989): the formula inside it, without its dollars. Anything but a single `$…$` in the box is left.
+  if (out.includes("{adjustbox}")) out = out.replace(/\\begin\s*\{adjustbox\}\s*(?:\[[^\]]*\]\s*)?\{[^{}]*\}\s*\$([^$]*)\$\s*\\end\s*\{adjustbox\}/g, "$1");
+  if (out.includes("\\parbox")) out = parboxForKatex(out);
   if (out.includes("{tabular}")) out = tabularForKatex(out);
   if (out.includes("\\inferrule")) out = inferrulesForKatex(out);
   // tikzmark's `\tikzmarknode[draw=red]{name}{content}` (Self-RAG's framed Retrieve tokens): its content.
@@ -1065,7 +1129,8 @@ function partialKatex(latex: string, display: boolean): string | null {
   const marked = markFailingParts(latex, state, 0);
   if (!state.sources.length || !state.kept) return null;
   // A table KaTeX could not be given is never drawn as its raw text (`\begin{tabular}…` among drawn rows): the formula stays source.
-  if (state.sources.some((part) => /\\begin\s*\{(?:tabular|tabularx|longtable)/.test(part))) return null;
+  // The same for a picture (a `tikzpicture` in an `align`, 2611.39512): one unit, drawn by TikZ, never half drawn as raw text.
+  if (state.sources.some((part) => /\\begin\s*\{(?:tabular|tabularx|longtable|tikzpicture|picture|pgfpicture|xy|tikzcd)/.test(part))) return null;
   const html = katexHtml(marked, display);
   return html && html.replace(PLACEHOLDER, (_, index: string) => escapeHtml(state.sources[Number(index)] ?? ""));
 }

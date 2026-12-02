@@ -49,6 +49,8 @@ const TIKZCD_STYLES: Record<string, { kind: Kind; reverse: boolean }> = {
   "maps to": { kind: "mapsto", reverse: false }, mapsto: { kind: "mapsto", reverse: false }, Rightarrow: { kind: "double", reverse: false },
   Leftarrow: { kind: "double", reverse: true }, rightarrow: { kind: "plain", reverse: false }, leftarrow: { kind: "plain", reverse: true },
   leftrightarrow: { kind: "both", reverse: false }, squiggly: { kind: "squiggly", reverse: false }, tail: { kind: "tail", reverse: false },
+  // The arrow-tip shorthands (`->>` two heads, `>->` a tail, `->`) and `equals` (a double line): 2611.31809's diagrams.
+  "->>": { kind: "twohead", reverse: false }, ">->": { kind: "tail", reverse: false }, "->": { kind: "plain", reverse: false }, equals: { kind: "equal", reverse: false },
 };
 
 /** What xy and tikz-cd cells hold that KaTeX would draw as something else (decorations, positioning), or not at all. */
@@ -234,6 +236,8 @@ function readTikzArrow(text: string, from: number): { arrow: Arrow; end: number 
   let style: { kind: Kind; reverse: boolean } | null = null;
   let swap = false;
   let invisible = false;
+  let positioned = false;
+  let shift = 0;
   let corner: number | null = null;
   const labels: Array<{ label: string; swap: boolean }> = older !== null ? [{ label: older, swap: false }] : [];
   for (const option of options) {
@@ -269,7 +273,11 @@ function readTikzArrow(text: string, from: number): { arrow: Arrow; end: number 
         if (corner % 90 !== 0) return null;
       } else if (label.label.trim() !== "") labels.push(label);
     } else if (option === "swap") swap = true;
-    else if (option === "draw=none") invisible = true;
+    // `pos=0` on the corner mark: where along its arrow the mark sits, which the square's middle stands for (checked below).
+    else if (/^pos\s*=\s*[01]?\.?\d*$/.test(option)) positioned = true;
+    // `shift left` / `shift right`: the arrow runs beside its line; two opposite ones make an adjunction (as xy's `@<1ex>`).
+    else if (option === "shift left" || option === "shift right") { if (shift !== 0) return null; shift = option === "shift left" ? 1 : -1; }
+    else if (option === "draw=none" || option === "phantom") invisible = true;
     // How far an arrow stops short of its objects is no matter.
     else if (/^shorten\s*[<>]=\s*-?[\d.]+\s*(?:pt|mm|cm|em|ex)?$/.test(option)) continue;
     else if (TIKZCD_STYLES[option]) { if (style) return null; style = TIKZCD_STYLES[option]; }
@@ -289,10 +297,11 @@ function readTikzArrow(text: string, from: number): { arrow: Arrow; end: number 
   let mark: string | null = null;
   if (invisible) {
     // An invisible arrow is only the corner mark of a square (a pullback or pushout), drawn in the middle of its square.
-    if (corner === null || left !== null || right !== null || style || Math.abs(dx) !== 1 || Math.abs(dy) !== 1) return null;
+    if (corner === null || left !== null || right !== null || style || shift !== 0 || Math.abs(dx) !== 1 || Math.abs(dy) !== 1) return null;
     mark = CORNER_COMMAND[corner];
-  } else if (corner !== null) return null;
-  return { arrow: { dx, dy, ...(style ?? { kind: "plain", reverse: false }), left, right, ...PLAIN, mark, from: origin }, end };
+    if (!mark) return null;
+  } else if (corner !== null || positioned) return null;
+  return { arrow: { dx, dy, ...(style ?? { kind: "plain", reverse: false }), left, right, ...PLAIN, shift, mark, from: origin }, end };
 }
 
 /** tikz-cd's corner marks (quiver draws a pullback as `\lrcorner`, turned by `rotate=`), by their angle counted counterclockwise from `\lrcorner`. */
