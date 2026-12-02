@@ -527,29 +527,40 @@ export async function drainSharedRecordTransitions(notebook: string, options: Fo
 }
 
 /**
- * A move a collaborator (or Finder or Explorer on the host's disk) made is not followed by this user's own notes:
- * the mover rewrote the shared notes that linked in, but a local note elsewhere in this library (or in the notebook's
- * `_archive/`) is on this computer only. Each moved file's net move (a chain a to b to c is one a to c) is followed
- * by those local notes, on disk. One pass per drain, only when the log had such moves; the shared notes are left to
- * the mover. Never throws: a note left behind is what Check Notebook reports.
+ * A move that did not come through this user's own wrapper (a collaborator's, Finder's or Explorer's on the host's disk, which
+ * the host inferred from the manifest, or one replayed from the log) is followed by every note that links to it: the local notes of
+ * this library (and the notebook's `_archive/`) on disk, and the shared notes through the host. A collaborator's app rewrote the
+ * shared notes itself, but an inferred move had no mover to do it, so the shared pass runs here; it changes nothing a mover
+ * already rewrote (a note at the rewritten text is left, a link that no longer names the old path has nothing to rewrite).
+ * Each moved file's net move (a chain a to b to c is one a to c) is followed once per drain, only when the log had such moves.
+ * Returns the transitions whose link follow-up did not finish (a shared note that could not be read or kept changing): they stay
+ * unfinished, so they are not acknowledged and the next drain follows the links again. A note this account cannot edit is not
+ * one of them (retrying cannot change it; Check Notebook reports the link). Never throws.
  */
-async function followLocalLinksOfRemoteMoves(transitions: readonly FollowTransition[], outcomes: readonly TransitionOutcome[]) {
-  const net = new Map<string, { from: string; to: string; folder: boolean }>();
+async function followLinksOfRemoteMoves(notebook: string, transitions: readonly FollowTransition[], outcomes: readonly TransitionOutcome[]): Promise<Map<FollowTransition, string>> {
+  const net = new Map<string, { from: string; to: string; folder: boolean; members: FollowTransition[] }>();
   transitions.forEach((t, index) => {
     const outcome = outcomes[index];
     if (t.explicit || t.to === null || !outcome || outcome.state !== "applied" || t.from === t.to) return;
     const key = t.fileId ?? `${t.kind ?? "file"}:${t.from}`;
     const earlier = net.get(key);
-    net.set(key, { from: earlier?.from ?? t.from, to: t.to, folder: t.kind === "folder" });
+    net.set(key, { from: earlier?.from ?? t.from, to: t.to, folder: t.kind === "folder", members: [...earlier?.members ?? [], t] });
   });
-  const moves = [...net.values()].filter((move) => move.from !== move.to).map((move) => ({ from: move.from, to: move.to, ...(move.folder ? { folder: true } : {}) }));
-  if (!moves.length) return;
+  const failed = new Map<FollowTransition, string>();
+  const real = [...net.values()].filter((move) => move.from !== move.to);
+  if (!real.length) return failed;
+  const fail = (reason: string) => real.forEach((move) => move.members.forEach((t) => failed.set(t, reason)));
   try {
     const { followSharedMovedLinks } = await import("@/lib/storage/shared-move-links");
-    await followSharedMovedLinks(moves, { localOnly: true });
+    const result = await followSharedMovedLinks(real.map((move) => ({ from: move.from, to: move.to, ...(move.folder ? { folder: true } : {}) })));
+    // The shared notebook's notes that could not all be read (`unchecked`) are behind too; another notebook's disk problem is not this log's to wait for.
+    const behind = result.links.unchecked.includes(notebook) || result.links.skipped.some((skip) => skip.reason === "unreadable" || skip.reason === "edited");
+    if (result.unfinished.length || behind) fail(result.unfinished[0] ?? "links in shared notes did not follow the move");
   } catch (error) {
-    console.error("[shared-record-follow] Local links did not follow a collaborator's move:", error);
+    console.error("[shared-record-follow] Links did not follow a collaborator's move:", error);
+    fail("links to the moved file");
   }
+  return failed;
 }
 
 async function drain(notebook: string, options: FollowOptions): Promise<DrainResult> {
@@ -577,8 +588,13 @@ async function drain(notebook: string, options: FollowOptions): Promise<DrainRes
   // Changes whose wrapper had to leave them for the server's acknowledgement are this user's too (S-C2).
   const own = [...(options.own ?? []), ...expectedFor(notebook).map((item) => item.change)];
   const marked: FollowTransition[] = transitions.map((t) => own.some((change) => sameChange(change, t)) ? { ...t, explicit: true } : t);
-  const outcomes = await applyTransitions(notebook, marker.projectId, marked, manifest);
-  await followLocalLinksOfRemoteMoves(marked, outcomes);
+  const applied = await applyTransitions(notebook, marker.projectId, marked, manifest);
+  // A transition whose links did not all follow is not final: it stays in the log and the next drain follows the links again.
+  const linksBehind = await followLinksOfRemoteMoves(notebook, marked, applied);
+  const outcomes = applied.map((outcome, index): TransitionOutcome => {
+    const reason = linksBehind.get(marked[index]);
+    return reason === undefined ? outcome : { ...outcome, state: "unfinished", unfinished: [...outcome.unfinished, reason] };
+  });
   if (followState.expected.has(notebook)) forgetExpected(notebook, (change) => outcomes.some((outcome) => isFinal(outcome) && sameChange(change, outcome)));
   const done = outcomes.filter(isFinal).map((outcome) => outcome.seq).filter((seq): seq is number => seq !== undefined);
   let error: string | undefined;

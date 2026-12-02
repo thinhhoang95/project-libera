@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { mock, test } from "node:test";
 
-import type { FileListEntry, FileOpRequest, ManifestTransition } from "../../src/lib/collab/local-api";
+import type { FileListEntry, FileOpRequest, ManifestTransition, TextEdit } from "../../src/lib/collab/local-api";
 import { SharedOperationUnfinishedError } from "../../src/lib/collab/shared-outcomes";
 import { invalidateSharedNotebookCache } from "../../src/lib/collab/shared-notebook";
 import { deleteSharedFile, moveSharedFile } from "../../src/lib/collab/shared-writes";
@@ -87,6 +87,24 @@ class StubHost {
           const before = this.log.length;
           this.log = this.log.filter((item) => !seqs.includes(item.seq));
           return send(200, { removed: before - this.log.length });
+        }
+        // The shared notes' text is the working copy's: a drain that follows links into shared notes can read them (and write, as the host would).
+        if (url.pathname === "/docs/resolve") {
+          const relative = (url.searchParams.get("path") ?? "").split("/").slice(1).join("/");
+          if (!this.entries.some((item) => item.path === relative && item.kind === "doc")) return send(200, null);
+          return send(200, { docId: relative, projectId: "prj_test", fileId: `fil_${relative}`, path: `Shared/${relative}`, kind: "markdown", role: "editor", readOnly: false });
+        }
+        const doc = /^\/docs\/([^/]+)\/(text|edits)$/.exec(url.pathname);
+        if (doc) {
+          const target = path.join(this.notebook, ...decodeURIComponent(doc[1]).split("/"));
+          const current = readFileSync(target, "utf8");
+          if (doc[2] === "text") return send(200, { docId: decodeURIComponent(doc[1]), text: current, status: "synced" });
+          const { edits } = JSON.parse(body) as { edits: TextEdit[] };
+          if (edits.some((edit) => current.slice(edit.start, edit.end) !== edit.before)) return send(200, { applied: false, text: current, conflictAt: 0 });
+          let next = current;
+          for (const edit of [...edits].sort((a, b) => b.start - a.start)) next = next.slice(0, edit.start) + edit.text + next.slice(edit.end);
+          writeFileSync(target, next);
+          return send(200, { applied: true, text: next });
         }
         if (!/\/projects\/[^/]+\/files$/.test(url.pathname)) return send(404, { error: { code: "not-found", message: "No route." } });
         const op = JSON.parse(body) as FileOpRequest;

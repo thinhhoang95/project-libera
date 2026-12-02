@@ -1105,9 +1105,12 @@ async function checkNotebook(name: string, options: VerifyOptions): Promise<Inte
         const candidates = linkCandidates(href, note.documentPath);
         if (!candidates.length) continue;
         await disk.check(candidates);
-        const target = resolveLinkTargetWith(href, note.documentPath, disk.exists);
+        // A target inside a shared notebook is current when the host's list has it (at exactly this spelling) and the disk has it: a stale
+        // copy left at a path the manifest retired does not make the link good. A listed file the disk lacks stays arriving (unchecked) below.
+        const retired = (candidate: string) => manifestBefore?.state === "ok" && isSharedNotebookPath(candidate) && !manifestBefore.files.has(candidate);
+        const target = resolveLinkTargetWith(href, note.documentPath, (candidate) => disk.exists(candidate) && !retired(candidate));
         if (!target) {
-          if (candidates.some(disk.unknown) || candidates.some(listed)) { uncheckedLinks += 1; continue; }
+          if (candidates.some((candidate) => disk.unknown(candidate) && !retired(candidate)) || candidates.some(listed)) { uncheckedLinks += 1; continue; }
           add({ severity: "warning", path: note.documentPath, message: `The link "${href}" finds no file.`, fix: "Point the link at the file's current place.", ...say("linkNoFile", { href }, "linkNoFileFix") });
           continue;
         }
