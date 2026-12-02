@@ -1050,7 +1050,7 @@ const GREEK_CAPITALS = ["Gamma", "Delta", "Theta", "Lambda", "Xi", "Pi", "Sigma"
 const GREEK_LOWER = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu", "nu", "xi", "pi", "rho", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega", "varepsilon", "vartheta", "varpi", "varrho", "varsigma", "varphi"];
 /** The large operators of Computer Modern's extension font, by position (text and display sizes). */
 const LARGE_SYMBOLS: Record<number, string> = { 0x50: "\\sum", 0x58: "\\sum", 0x51: "\\prod", 0x59: "\\prod", 0x52: "\\int", 0x5a: "\\int", 0x53: "\\bigcup", 0x5b: "\\bigcup", 0x54: "\\bigcap", 0x5c: "\\bigcap", 0x56: "\\bigwedge", 0x5e: "\\bigwedge", 0x57: "\\bigvee", 0x5f: "\\bigvee", 0x60: "\\coprod", 0x61: "\\coprod" };
-const MATH_CLASSES: Record<string, string> = { mathord: "", mathalpha: "", mathop: "\\mathop", mathbin: "\\mathbin", mathrel: "\\mathrel", mathopen: "\\mathopen", mathclose: "\\mathclose", mathpunct: "\\mathpunct" };
+const MATH_CLASSES: Record<string, string> = { mathord: "", mathalpha: "", mathop: "\\mathop", mathbin: "\\mathbin", mathrel: "\\mathrel", mathopen: "\\mathopen", mathclose: "\\mathclose", mathpunct: "\\mathpunct", "0": "", "1": "\\mathop", "2": "\\mathbin", "3": "\\mathrel", "4": "\\mathopen", "5": "\\mathclose", "6": "\\mathpunct", "7": "" };
 
 /**
  * A math symbol by its font and position (`\DeclareMathSymbol{\R}{\mathalpha}{AMSb}{"52}` is `\mathbb{R}`,
@@ -1071,6 +1071,10 @@ function mathSymbolBody(mathClass: string, font: string, position: number): stri
   else if (font === "AMSb" && /[A-Z]/.test(char)) symbol = `\\mathbb{${char}}`;
   // The Shafarevich-Tate group's Cyrillic Sha, the OT2 encoding's letter X (`\DeclareSymbolFont{cyrletters}{OT2}{wncyr}{m}{n}`, 2611.11566).
   else if (font === "cyrletters" && (position === 0x58 || position === 0x78)) symbol = `\\mathord{\\text{${position === 0x58 ? "Ш" : "ш"}}}`;
+  // mathabx's circled perpendicular and its large form (2611.34787's `\DeclareMathSymbol{\obot}{2}{matha}{"6B}`, `\bigobot` in `mathx` at "CB):
+  // ⦹ as a binary operator, and as a large operator with limits above and below in a display.
+  else if (font === "matha" && position === 0x6b) symbol = "\\text{⦹}";
+  else if (font === "mathx" && position === 0xcb && /^(?:\\?mathop|1)$/.test(mathClass.trim())) return "\\mathop{\\text{\\Large ⦹}}\\limits";
   if (!symbol) return null;
   const wrapper = MATH_CLASSES[mathClass.replace(/^\\/, "").trim()];
   if (wrapper === undefined) return null;
