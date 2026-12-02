@@ -1,7 +1,7 @@
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { latexParser as parser } from "../codemirror/latex-parser";
 import { hashString, readGroup, readOptional, TEX_GROUPS } from "../../macros/core";
-import { definitionExtentAt, equationAlias, isPartLabelMacro, macroAt, readLatexInputs, type LatexDefinitions, type LatexMacro } from "./definitions";
+import { definitionExtentAt, equationAlias, includingMacro, isPartLabelMacro, macroAt, readLatexInputs, sectioningMacro, type LatexDefinitions, type LatexMacro } from "./definitions";
 import { expandLatexMacros, expandLatexMacroUse, FOOTNOTE_SYMBOLS } from "./expand";
 import { readCtable } from "../codemirror/visual/table-model";
 import { algorithmLineLabels, readAlgorithm2eBody, readAlgorithmicBody, type AlgorithmSpec } from "../codemirror/visual/algorithm";
@@ -1039,6 +1039,21 @@ export function computeLatexNumbering(tree: Tree, read: Read, defs: LatexDefinit
           if (key && target) setLabel(key, target);
           return false;
         }
+        // A command the document made a heading with (`\newcommand{\applicationsubsection}{\@startsection{subsection}{2}…}`): numbered as that level is.
+        const sectioning = sectioningMacro(macroAt(defs, command.slice(1), node.from));
+        const heading = sectioning ? argumentText(node) : null;
+        if (sectioning && heading !== null) {
+          const title = heading;
+          const starred = read(ctrl.to, ctrl.to + 1) === "*";
+          let number: string | null = null;
+          if (!starred && sectioning.level <= secnumdepth()) { step(sectioning.counter); number = format(sectioning.counter); }
+          entries.push({ pos: node.from, kind: "section", number, level: sectioning.level });
+          if (number) setTarget({ number, kind: "section", pos: node.from, title: stripTitle(title), ...headingNames(sectioning.counter) });
+          return undefined;
+        }
+        // `\newcommand{\TabDecisions}{\input{tables/table2_decisions}}`: the macro is that `\input`, numbered in place.
+        const including = includingMacro(macroAt(defs, command.slice(1), node.from));
+        if (including) { numberIncluded(node, including.file); return false; }
         if (structureNames.size && numberMacroUse(node, command)) return false;
         // linguex's examples: `\ex.` steps ExNo ("1"), its parts `\a.` and `\b.` are lettered ("1a"); a label refers to them.
         if (/^\\(?:ex|exg|exi|a|b)$/.test(command) && read(ctrl.to, ctrl.to + 1) === "." && defs.packages.includes("linguex") && !macroAt(defs, command.slice(1), node.from)) {

@@ -2,7 +2,7 @@ import type { EditorState, Text, Transaction } from "@codemirror/state";
 import type { WidgetType } from "@codemirror/view";
 import type { SyntaxNode, SyntaxNodeRef, Tree } from "@lezer/common";
 import { readGroup, readOptional, TEX_GROUPS } from "../../../macros/core";
-import { boxTitleOf, definitionExtentAround, definitionExtentAt, emptyLatexDefinitions, equationAlias, isInLatexComment, isPartLabelMacro, macroAt, macroEnvironment, readBoxDefinitions, type LatexBoxDefinition, type LatexDefinitions } from "../../macros/definitions";
+import { boxTitleOf, definitionExtentAround, definitionExtentAt, emptyLatexDefinitions, equationAlias, isInLatexComment, isPartLabelMacro, macroAt, includingMacro, macroEnvironment, readBoxDefinitions, sectioningMacro, type LatexBoxDefinition, type LatexDefinitions } from "../../macros/definitions";
 import { expandLatexMacros, expandLatexMacroUse, expandMacroUseWithProvenance, needsMathMode, provenanceOf, readMacroArguments, substituteArguments } from "../../macros/expand";
 import { expansionState, placeAtCall } from "./macro-provenance";
 import { CAPTION_OF, colorWrapper, coloredHeading, enumerateItemLabel, enumitemListStart, floatAlias, formatCounterValue, environmentName, FLOAT_KINDS, JMLR_REF_WORDS, floatKind, KOMA_CAPTION, LIST_CONTINUES, listOptionMap, restatableTheorem, stripTexComments, wrappedTheorem } from "../../macros/numbering";
@@ -2555,6 +2555,36 @@ export function walkConstructs(env: WalkEnvironment, from: number, to: number, e
       if (hand.from < from) return false;
       if (structural) emit({ kind: "title", from: hand.from, to: hand.to, reveal: "strict", replaces: [{ from: hand.from, to: hand.to, block: true, widget: new TitleWidget(hand.title, hand.author, hand.date, hand.to - hand.from) }] });
       consumed.push([hand.from, node.from]);
+      return false;
+    }
+    // A command the document made a heading with (`\newcommand{\applicationsubsection}{\@startsection{subsection}{2}…}`, math.MG 2611.36482):
+    // drawn as a heading of that level, numbered as one (numbering.ts counts it); its line shows the source at the caret, as a heading's does.
+    const sectioning = sectioningMacro(macroAt(defs, text.slice(1), node.from));
+    if (sectioning && structural) {
+      const argument = commandArguments(node).find((arg) => !arg.optional);
+      const inner = argument && argumentInner(argument.node);
+      if (argument && inner && inner.to > inner.from && !hasDirectError(node) && /^\*?\s*(?:\[[^\]]*\]\s*)?$/.test(read(state, ctrl.to, argument.node.from))) {
+        const className = SECTION_CLASSES[["Section", "SubSection", "SubSubSection"][sectioning.level - 1]];
+        const label = trailingLabel(state, node.parent, node.to);
+        const end = label ? label.to : node.to;
+        if (label) consumed.push([label.from, label.to]);
+        emit({
+          kind: "heading", from: node.from, to: end, reveal: "line", wholeLine: true,
+          replaces: [
+            { from: node.from, to: inner.from, widget: new HeadingNumberWidget(className, read(state, node.from, inner.from)) },
+            { from: inner.to, to: end },
+          ],
+          hiddenLines: [{ from: node.from, to: inner.to, class: `cm-vis-heading ${className}` }],
+        });
+        return undefined;
+      }
+    }
+    // A macro that is an `\input` (`\newcommand{\TabDecisions}{\input{tables/table2_decisions}}`, physics.bio-ph 2611.26182): the chip an `\input`
+    // gets, naming the file. A click shows the macro's use as source, as for the `\input` chip.
+    const including = includingMacro(macroAt(defs, text.slice(1), node.from));
+    if (including && structural && !hasDirectError(node) && !inArgument(node) && includeResolves(including.file, including.command === "input") && !commandArguments(node).length) {
+      emit({ kind: "symbol", from: node.from, to: ctrl.to, reveal: "strict", replaces: [{ from: node.from, to: ctrl.to, widget: new IncludeChipWidget(including.file, read(state, node.from, ctrl.to), ctrl.to - node.from) }] });
+      consumed.push([node.from, ctrl.to]);
       return false;
     }
     // booktabs' `\cmidrule`, `\cline` and `\specialrule` outside a tabular: a rule line, as `\midrule` and `\hline` are.

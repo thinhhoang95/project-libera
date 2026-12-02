@@ -98,6 +98,12 @@ export function unclosedPreambleBraces(input: Pick<Input, "length" | "read">): P
   return braces;
 }
 
+/** Whether the line that ends at `at` holds a comment (its `%` not escaped). */
+function commentEnds(head: string, at: number) {
+  const start = head.lastIndexOf("\n", at - 1) + 1;
+  return /(^|[^\\])%/.test(head.slice(start, at));
+}
+
 type PreambleBraces = { positions: number[]; edits: Map<number, string>; end: number };
 let lastHead: string | null = null;
 let lastBraces: PreambleBraces | null = null;
@@ -121,14 +127,25 @@ function scanPreambleBraces(head: string): PreambleBraces | null {
       if (def) {
         const from = i + def[0].length;
         let to = from;
-        while (to < head.length && to < from + 300 && !"{%\n".includes(head[to])) to++;
-        const text = head.slice(from, to);
+        // The parameter text may go on after a comment (`\def\centerarc[#1](#2);%` and the `{` on the next line): comments and line ends are kept.
+        const spans: number[] = [];
+        while (to < head.length && to < from + 300 && head[to] !== "{") {
+          if (head[to] === "%") { while (to < head.length && head[to] !== "\n") to++; continue; }
+          if (head[to] === "\n") {
+            if (!commentEnds(head, to)) break;
+            to++;
+            continue;
+          }
+          spans.push(to);
+          to++;
+        }
+        const text = spans.map((at) => head[at]).join("");
         const rest = text.split(/#[1-9]/).filter((part) => part !== "");
         // Text before `#1` (`\def\equationautorefname~#1\null{…}`, a delimiter ahead of the first parameter) is more than the grammar reads too.
         if (head[to] === "{" && text.includes("#") && (!text.startsWith("#") || rest.length >= 2 || rest.some((part) => /&|\\\\/.test(part)))) {
           const kept = (text.match(/#[1-9]/g) ?? []).join("");
           const patched = kept.padEnd(text.length, " ");
-          for (let n = 0; n < text.length; n++) if (patched[n] !== text[n]) edits.set(from + n, patched[n]);
+          for (let n = 0; n < text.length; n++) if (patched[n] !== text[n]) edits.set(spans[n], patched[n]);
         }
       }
       i++;
