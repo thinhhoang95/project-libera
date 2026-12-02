@@ -9,7 +9,7 @@ import { inspectReviewDocuments, inspectReviewKeys } from "./review-files";
 import { readWorkspaceMetadata } from "./workspace-metadata";
 import { detachReferenceAttachments, inspectReferenceLibrary, moveReferenceAttachments } from "./references";
 import { libraryNotebookNames } from "./library-links";
-import { followMovedLinks } from "./move-links";
+import { followMovedLinks, noteCommittedMoves } from "./move-links";
 import { dropPathKeyedStores, followPathKeyedStores } from "./path-keyed-stores";
 import { rewriteMovedPaths } from "@/lib/move-rewrites";
 import { copyReferencesOnMove, type ReferenceMoveResult } from "@/lib/references/moves";
@@ -330,7 +330,13 @@ export async function assertLocalFileIdentity(relativePath: string, expectedFile
 async function performFileMove(move: FileMove, options: LocalFileActionOptions = {}): Promise<LiberaFileMovePayload> {
   const moves = [{ from: move.currentRelativePath, to: move.nextRelativePath }];
   let payload: LiberaFileMovePayload;
-  try { payload = await withPathLocks([move.currentPath, move.nextPath], () => performLockedFileMove(move, options)); }
+  // Noted under the locks, once the file is at its destination: a later move of it composes with this one until its links have followed.
+  try {
+    payload = await withPathLocks([move.currentPath, move.nextPath], async () => {
+      try { const moved = await performLockedFileMove(move, options); noteCommittedMoves(moves); return moved; }
+      catch (error) { if (error instanceof MoveCommittedError) noteCommittedMoves(moves); throw error; }
+    });
+  }
   catch (error) {
     // The file moved but its result could not be read: links still follow, and the error says what they did.
     if (error instanceof MoveCommittedError && !options.deferLinks) {
@@ -700,6 +706,7 @@ export async function createFolder(parentPath: string, name: string) {
  * notes follow it (move-links.ts), and the tree comes back with what they did.
  */
 async function folderMovePayload(from: string, to: string): Promise<LiberaFolderMovePayload> {
+  noteCommittedMoves([{ from, to, folder: true }]);
   const { links, unfinished } = await followMovedLinks([{ from, to, folder: true }]);
   return {
     ...await getTree(),
