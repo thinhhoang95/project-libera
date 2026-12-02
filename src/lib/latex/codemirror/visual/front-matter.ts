@@ -192,6 +192,14 @@ export function frontMatterDetails(text: string, offset: number, documentClass: 
       if (use.name === "subtitle") { details.subtitle = trimmedLine("", use.arg.latex, use.arg.from); continue; }
       details.places = andPieces(use.arg).map((piece, index) => trimmedLine(`${index + 1} `, piece.latex, piece.from));
     }
+    // svjour3's `\thankstext{e1}{e-mail: ...}` (gr-qc 2611.41655): a note of the first page, the text in its second group.
+    for (const match of text.matchAll(/\\thankstext\s*\{[^{}]*\}\s*(?=\{)/g)) {
+      const index = match.index ?? 0;
+      if (isInLatexComment(text, index)) continue;
+      const open = index + match[0].length;
+      const group = readGroup(text, open, TEX_GROUPS);
+      if (group) details.notes.push(trimmedLine("", group.content, offset + open + 1));
+    }
     return details;
   }
   if ((ELSARTICLE.test(documentClass) && frontmatterEnv) || SNJNL.test(documentClass) || CAS.test(documentClass)) {

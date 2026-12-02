@@ -285,6 +285,21 @@ export function enumerateItemLabel(count: number, depth: number, template: strin
   return enumerateItemLabelFor(count, depth, template);
 }
 
+/** The enumerate package's counter in a label: the first of `1 a A i I` outside braces and not inside a control word (`\bfseries i.`: the `i` after it). */
+function enumerateCounterToken(label: string): { 0: string; index: number } | null {
+  let depth = 0;
+  for (let i = 0; i < label.length; i++) {
+    const char = label[i];
+    if (char === "\\") {
+      const word = /^[A-Za-z@]+/.exec(label.slice(i + 1));
+      i += word ? word[0].length : 1;
+    } else if (char === "{") depth++;
+    else if (char === "}") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && "1aAiI".includes(char)) return { 0: char, index: i };
+  }
+  return null;
+}
+
 function enumerateItemLabelFor(count: number, depth: number, template: string | null) {
   if (template) {
     // enumerate's `[(i)]` and enumitem's `label=(\alph*)`.
@@ -295,7 +310,7 @@ function enumerateItemLabelFor(count: number, depth: number, template: string | 
       if (starred !== label) return withoutLabelBraces(starred);
       // enumitem's `label=` is literal without a `\arabic*` (`label=$(\star)$`, `label=--`): its letters are not counters.
       if (keyed) return withoutLabelBraces(label);
-      const token = /[1aAiI]/.exec(label);
+      const token = enumerateCounterToken(label);
       if (token) {
         const style = token[0] === "1" ? "arabic" : token[0] === "a" ? "alph" : token[0] === "A" ? "Alph" : token[0] === "i" ? "roman" : "Roman";
         return label.slice(0, token.index) + formatCounterValue(count, style) + label.slice(token.index + 1);
