@@ -11,11 +11,14 @@ import { inkFolderPath, reconcileInkFolders } from "../../src/lib/storage/ink";
 import { audioPeaksPath, definitionsPath, filePathFromParts, getAdminRoot, getStateRoot, imageAnnotationsPath, notebookPath, orphanedSidecarsDirectoryPath, pdfAnnotationsPath, pdfOutlinePath, transcriptPath } from "../../src/lib/storage/paths";
 import { readReferenceLibrary } from "../../src/lib/storage/references";
 import { applyNotebookCleanup, planNotebookCleanup } from "../../src/lib/storage/cleanup";
-import { applyNotebookRepair, planNotebookRepair } from "../../src/lib/storage/repair";
+import { applyNotebookRepair, planNotebookRepair, type RepairMove } from "../../src/lib/storage/repair";
 import { readTetherTarget, settleBibTether, tetherBibFile } from "../../src/lib/references/bib-tether";
 import { pruneAudioSidecars } from "../../src/lib/storage/transcripts";
 import { readWorkspaceMetadata, setFileTagsForPath, setStarredFilePath } from "../../src/lib/storage/workspace-metadata";
 import { assertNotebookSound, SEEDED_INK, seeded, seedNotebook, withTemporaryLibrary, writeAt, writeLibraryFile, writeReferenceLibrary } from "./notebook-test-helpers";
+
+/** A pairing without what it rests on (evidence, tested in notebook-repair-evidence.test.ts). */
+const bare = (moves: RepairMove[]) => moves.map(({ from, to, records }) => ({ from, to, records }));
 
 /** What Finder does: the file moves, nothing else. */
 async function finderMove(from: string, to: string) {
@@ -56,7 +59,7 @@ test("files moved in Finder get their records back by name, and the notebook is 
   await pruneAudioSidecars("Nb");
 
   const plan = await planNotebookRepair("Nb");
-  assert.deepEqual(plan.moves, [
+  assert.deepEqual(bare(plan.moves), [
     { from: "Nb/audio/memo.m4a", to: "Nb/recordings/memo.m4a", records: ["tags", "transcript"] },
     { from: "Nb/notes/n.md", to: "Nb/journal/n.md", records: ["Python code", "definitions"] },
     { from: "Nb/papers/a.pdf", to: "Nb/reading/a.pdf", records: ["annotations", "definitions", "ink", "outline", "reference attachment", "star"] },
@@ -146,7 +149,7 @@ test("opening a moved note before the fix doesn't keep its comments from followi
   await addReviewThreads("Nb/new/commented.md", text, [{ range: { start: 8, end: 12 }, text: "new comment" }]);
 
   const plan = await planNotebookRepair("Nb");
-  assert.deepEqual(plan.moves, [{ from: "Nb/old/opened.md", to: "Nb/new/opened.md", records: ["review comments", "tags"] }]);
+  assert.deepEqual(bare(plan.moves), [{ from: "Nb/old/opened.md", to: "Nb/new/opened.md", records: ["review comments", "tags"] }]);
   assert.deepEqual(plan.unmatched.map((item) => [item.from, item.reason]), [["Nb/old/commented.md", "own"]]);
 
   const result = await applyNotebookRepair("Nb", plan.token);
@@ -238,7 +241,7 @@ test("ink and side files the tree's upkeep set aside follow their file, and are 
   assert.ok(!(await exists(pdfAnnotationsPath("Nb", ["a", "p.pdf"]))), "the annotations were set aside");
 
   const plan = await planNotebookRepair("Nb");
-  assert.deepEqual(plan.moves, [
+  assert.deepEqual(bare(plan.moves), [
     { from: "Nb/a/p.pdf", to: "Nb/b/p.pdf", records: ["annotations", "outline"] },
     { from: "Nb/a/x.md", to: "Nb/b/x.md", records: ["ink", "star"] },
   ]);
@@ -276,7 +279,7 @@ test("a file moved into the archive is found there, and counts toward several", 
   await mkdir(path.join(notebookPath("Nb"), "_archive"), { recursive: true });
   await rename(filePathFromParts("Nb", ["a", "x.md"]), path.join(notebookPath("Nb"), "_archive", "x.md"));
   const alone = await planNotebookRepair("Nb");
-  assert.deepEqual(alone.moves, [{ from: "Nb/a/x.md", to: "Nb/_archive/x.md", records: ["star"] }]);
+  assert.deepEqual(bare(alone.moves), [{ from: "Nb/a/x.md", to: "Nb/_archive/x.md", records: ["star"] }]);
   // Another file of the name in view: the archived one is not guessed.
   await writeLibraryFile("Nb/c/x.md", "# Other\n");
   const crowded = await planNotebookRepair("Nb");
@@ -320,7 +323,7 @@ test("names are matched under Unicode form and case", () => withTemporaryLibrary
   await rename(filePathFromParts("Nb", ["p", "Paper.pdf"]), filePathFromParts("Nb", ["p", "paper.tmp"]));
   await rename(filePathFromParts("Nb", ["p", "paper.tmp"]), filePathFromParts("Nb", ["p", "paper.pdf"]));
   const plan = await planNotebookRepair("Nb");
-  assert.deepEqual(plan.moves, [
+  assert.deepEqual(bare(plan.moves), [
     { from: `Nb/a/${nfc}`, to: `Nb/b/${nfd}`, records: ["star"] },
     { from: "Nb/p/Paper.pdf", to: "Nb/p/paper.pdf", records: ["tags"] },
   ]);
@@ -498,7 +501,7 @@ test("68: a .bib moved in one notebook is found when only another notebook's lib
   await settleBibTether("Other");
   await finderMove("Nb/refs/refs.bib", "Nb/moved/refs.bib");
   const plan = await planNotebookRepair("Nb");
-  assert.deepEqual(plan.moves, [{ from: "Nb/refs/refs.bib", to: "Nb/moved/refs.bib", records: ["tethered .bib"] }]);
+  assert.deepEqual(bare(plan.moves), [{ from: "Nb/refs/refs.bib", to: "Nb/moved/refs.bib", records: ["tethered .bib"] }]);
   const result = await applyNotebookRepair("Nb", plan.token);
   assert.deepEqual(result.problems, []);
   assert.deepEqual(result.outcomes.map((outcome) => outcome.status), ["moved"]);
