@@ -56,7 +56,7 @@ test("both skills are listed, and their instructions load on demand", async () =
       assert.ok(slides.includes(topic), `slide-deck mentions ${topic}`);
     }
     const visuals = (await load(context, "visualization-interactivity-in-markdown")).text;
-    for (const topic of ["# Charts, diagrams and interactive HTML in Markdown", "```chart", "```mermaid", "@html/", "prefers-color-scheme", "Insert diagram", "load the slide-deck skill"]) {
+    for (const topic of ["# Charts, diagrams and interactive HTML in Markdown", "```chart", "```mermaid", "@html/", "prefers-color-scheme", "Insert diagram", "load the slide-deck skill", "HTML Page…", "window.libera?.hold?.()", "do not swap it for a chart"]) {
       assert.ok(visuals.includes(topic), `visualization mentions ${topic}`);
     }
     assert.ok(!visuals.includes("html live") && !slides.includes("html live"), "the retired ```html live block is not taught");

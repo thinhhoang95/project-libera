@@ -22,7 +22,7 @@ Libera's Markdown can draw charts and diagrams from fenced code blocks, and embe
    - For a slide deck (\`.slides.md\`), load the slide-deck skill too: it covers slide layout, columns and fitting.
 3. Write the block (or the page's file and its embed line), then reply with what you added and where, in a sentence or two. The user sees it in the note's preview or the Visual editor.
 
-When you edit an existing chart, diagram or applet, Read it first and keep its settings and style. Change only what the user asked.
+When you edit an existing chart, diagram or applet, Read it first and keep its settings and style. Change only what the user asked. If the open file is a page in an \`@html\` folder, the user opened it with **Edit HTML**, and that page is the applet they mean.
 
 In read-only permission you cannot change files: put the block (or the page's HTML) in your answer as a fenced block the user can paste or save, and name the note it belongs in. The user can drop a saved \`.html\` file into the Visual editor to embed it.
 
@@ -35,7 +35,7 @@ Use a block from this skill instead when the numbers are already there and the r
 ${LIVE_BLOCKS_GUIDE}
 ## Notes
 
-- In the Visual editor a block's code stays editable, with its drawing under it, redrawn half a second after typing stops; **Insert chart** and **Insert diagram** in its toolbar add starter blocks. An embedded page runs under a bar with **Reload** and **Edit HTML**; the user adds one by dropping an \`.html\` file (with its scripts and styles, or a whole folder) into the note, or with **Insert interactive HTML**.
+- In the Visual editor a block's code stays editable, with its drawing under it, redrawn half a second after typing stops; **Insert chart** and **Insert diagram** in its toolbar add starter blocks. An embedded page runs under a bar with **Reload** and **Edit HTML**; **Edit HTML** opens the page's file in a code tab, so the user may have the page open rather than the note. The user adds a page by dropping an \`.html\` file (with its scripts and styles, or a whole folder) into the note, or with the toolbar's HTML page button or **HTML Page…** in the Insert menu.
 - Charts read a \`data:\` file relative to the note: \`data: sales.csv\` for a file next to it, \`data: ../data/sales.csv\` for one in another folder of the same notebook.
 - A note's blocks follow the app's light or dark theme and change with it, so never assume a white background in an HTML page: use \`prefers-color-scheme\` (with \`color-scheme: light dark\`), or give the page its own background.
 - Several small charts read better than one crowded chart: one idea per chart, with a title that states it ("Revenue grew 20% in 2026", not "Revenue").
@@ -43,7 +43,7 @@ ${LIVE_BLOCKS_CHECK}`;
 
 export const visualizationInteractivitySkill: AgentSkill = {
   name: VISUALIZATION_SKILL,
-  description: "Add or edit charts (```chart), Mermaid diagrams (```mermaid: flowcharts, sequence, class, ER, Gantt, mind maps, timelines) and interactive HTML/JavaScript applets (embedded HTML pages: calculators, sliders, simulations, custom charts) in Markdown notes and slides. Use when the user asks to visualize data, make or change a chart, graph, plot or diagram, draw a process or structure, or build a small interactive widget, calculator or applet. Plots that need computing are drawn with Python (python-results skill).",
+  description: "Add or edit charts (```chart), Mermaid diagrams (```mermaid: flowcharts, sequence, class, ER, Gantt, mind maps, timelines) and interactive HTML/JavaScript pages embedded in Markdown notes and slides (calculators, sliders, simulations, quizzes, games, dashboards, custom charts). Use when the user asks to visualize data, make or change a chart, graph, plot or diagram, draw a process or structure, or make or change an HTML page or file, a web page, an interactive widget, calculator, applet or mini-app. Plots that need computing are drawn with Python (python-results skill).",
   instructions,
   finishPass: finishLiveBlocks,
 };

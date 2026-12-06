@@ -22,9 +22,11 @@ Two fenced code blocks draw something instead of showing code, in notes and in s
 
 - A block tagged \`chart\`: a chart from a few lines of settings. Use it for numbers: comparisons, trends, shares, distributions.
 - A block tagged \`mermaid\`: a diagram from Mermaid text. Use it for processes, structures, sequences, timelines and schedules.
-- An embedded HTML page: a complete page in its own file, embedded like an image. Use it only for what the other two cannot do: something the reader interacts with (a slider, a calculator, a simulation), or a custom visual.
+- An embedded HTML page: a complete page in its own file, embedded like an image. Use it for what the other two cannot do (something the reader interacts with, such as a slider, a calculator or a simulation, or a custom visual), and whenever the user asks for HTML.
 
-Prefer the simplest that does the job: a chart over an HTML page, a Markdown table when the numbers matter more than their shape. A fenced \`html\` block is only ever shown as code.
+When the user only asks to show something, prefer the simplest form that works: a chart rather than an HTML page, and a Markdown table when the exact numbers matter more than their shape. When the user asks for HTML, a web page, a widget, an app, a game, a dashboard or anything the reader clicks, drags or types into, write an embedded page and do not swap it for a chart.
+
+The embedded page is the only way HTML runs in a note. A fenced \`html\` block is shown as code, and an \`.html\` file saved elsewhere in the notebook is not embedded as a page. So "make an HTML file" means a page in an \`@html\` folder, embedded in a note: in the open note, or in a new note if the open note is not the right place (see "Interactive HTML pages").
 
 They render in the note's preview and the Visual editor (a block under its code), in slides, the presentation and PDF exports. Notes use the app's light or dark theme; slides use the deck's \`$theme\`. They do not render in this chat or in search results: to show the user a chart, diagram or page, put it in a file.
 
@@ -71,7 +73,7 @@ flowchart LR
 
 The page lives in its own file, in a folder whose name ends with \`@html\` inside the note's assets folder, and the note embeds it on a line of its own like an image:
 
-1. The note's assets folder is \`_assets/\` followed by the note's folders and its file name without \`.md\`, each with every run of characters other than letters, digits, \`.\`, \`_\` and \`-\` turned into one \`-\`. For the note \`Course/Physics/Waves and optics.md\` (notebook \`Course\`) it is \`_assets/Physics/Waves-and-optics\`.
+1. The note's assets folder is \`_assets/\` followed by the note's folders and its file name without \`.md\`, each with every run of characters other than letters, digits, \`.\`, \`_\` and \`-\` turned into one \`-\`, and any \`-\` at either end removed. For the note \`Course/Physics/Waves and optics.md\` (notebook \`Course\`) it is \`_assets/Physics/Waves-and-optics\`. Only the final \`.md\` is removed, so for the deck \`Talk.slides.md\` it is \`_assets/Talk.slides\`.
 2. Embed it first, where it belongs in the note, on a line of its own, with the page's title as the alt text and the path from \`_assets\` (without the notebook name): \`![Two-slit interference](_assets/Physics/Waves-and-optics/interference@html/interference.html)\`. Pick a short name for the folder (letters, digits, \`-\`), followed by \`@html\`; use a new folder for each page. Edit the note before writing the page: under "modify open files" you may only write into an \`@html\` folder that the open note's text already embeds.
 3. Then write the page with Write: \`Course/_assets/Physics/Waves-and-optics/interference@html/interference.html\` (the notebook name, then the same path). Until the page exists the note shows a missing-page message; the finish check below lists an embed whose page is not there.
 
@@ -114,9 +116,11 @@ The page lives in its own file, in a folder whose name ends with \`@html\` insid
 - Write a complete page: doctype, \`<head>\` with \`<meta charset="utf-8">\` and a \`<title>\`, and \`<body>\`. Scripts, styles and data can be inline, or more files in the same \`@html\` folder loaded by relative path (\`<script src="app.js">\`, \`fetch("data.json")\`, ES modules).
 - The page runs in a sandboxed frame with its own origin: it can read the files of its own \`@html\` folder and nothing else of Libera's: not the user's other files, cookies or the note around it. Put the data it needs in the page or in its folder.
 - In the user's own notebooks it may load libraries, styles, fonts and data over https (a library from cdn.jsdelivr.net, with an exact version). Embedded pages cannot be added to shared notebooks yet: there, use a chart or diagram, or describe the page.
-- The frame grows to the page's height. Let the content set the height: no \`height: 100vh\` or full-window layouts, and give a chart canvas a container with a fixed height.
+- The frame grows to the page's height, up to 12000 pixels. Let the content set the height: do not use \`height: 100vh\` or other full-window layouts (a page sized to the frame is held at 480 pixels), and put a chart canvas in a container with a fixed height.
 - The page follows the reader's light or dark theme through \`prefers-color-scheme\`: set \`color-scheme: light dark\` and choose colors that work in both, or set its own background.
-- Script errors show under the page. PDF exports print the page as it first draws, so do not hide what the reader needs behind an interaction.
+- \`alert()\`, \`confirm()\` and \`prompt()\` do nothing in the frame, and the page cannot navigate the note around it: show messages and inputs in the page itself, and give links to outside sites \`target="_blank"\`.
+- Script errors, failed loads and unhandled rejections show under the page. You cannot see them, so write only code you are sure of.
+- PDF exports print the page once it has loaded, so do not hide what the reader needs behind an interaction. If the page draws later (after a \`fetch\`, a timer or an async library), make the export wait: \`const release = window.libera?.hold?.();\` before that work and \`release?.()\` once the page has drawn. Each page gets 6 seconds in all.
 - To change an embedded page, Read and Edit its file; the embed line in the note stays the same. A note's \`.md\` text shows only the embed line, so Read the page itself before changing it.
 `;
 
