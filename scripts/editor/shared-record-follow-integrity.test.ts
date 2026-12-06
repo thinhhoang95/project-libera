@@ -24,7 +24,8 @@ import { resetBibMirrorScheduler } from "../../src/lib/references/bib-mirror";
 import { resetBibTethers } from "../../src/lib/references/bib-tether";
 import { addReviewThreads, findReview } from "../../src/lib/storage/markdown-reviews";
 import { createNotebook } from "../../src/lib/storage/notebooks";
-import { imageAnnotationsPath } from "../../src/lib/storage/paths";
+import { imageAnnotationsPath, pdfAnnotationsPath } from "../../src/lib/storage/paths";
+import { readChatState, writeChatState } from "../../src/lib/storage/document-chat";
 import { readReferenceLibrary } from "../../src/lib/storage/references";
 import { drainSharedRecordTransitions, drainSharedRecordTransitionsIfPending, nudgeSharedRecordTransitions } from "../../src/lib/storage/shared-record-follow";
 import { readWorkspaceMetadata, setFileTagsForPath } from "../../src/lib/storage/workspace-metadata";
@@ -303,4 +304,52 @@ test("Battery: a drain with nothing pending is one host call, and tree loads ask
   assert.equal(nudged.applied, 1);
   assert.equal(host.hits.transitions, 2);
   assert.equal(await drainSharedRecordTransitionsIfPending("Shared"), null, "idle again once applied");
+}));
+
+const blobEntry = (relative: string): FileListEntry => ({ fileId: `fil_${relative}`, path: relative, kind: "blob", updatedAt: 1 });
+
+test("Review 1206: a collaborator's PDF deletion retires the local notes even while the cloud folder still holds the stale copy", () => withShared(async ({ host, notebook }) => {
+  writeFileSync(path.join(notebook, "paper.pdf"), "pdf bytes");
+  host.entries.push(blobEntry("paper.pdf"));
+  const notes = pdfAnnotationsPath("Shared", ["paper.pdf"]);
+  writeRecord(notes, '{"annotations":[{"id":"n"}]}');
+  host.remove("paper.pdf");
+  writeFileSync(path.join(notebook, "paper.pdf"), "pdf bytes"); // OneDrive has not deleted it yet
+  const result = await drainSharedRecordTransitions("Shared");
+  assert.equal(result.applied, 1, JSON.stringify(result));
+  assert.ok(!fs.existsSync(notes), "the notes were set aside, not left orphaned at the old path");
+  assert.deepEqual(host.log, []);
+}));
+
+test("Review 1206: a PDF re-added under the same name keeps its notes (the delete is held)", () => withShared(async ({ host, notebook }) => {
+  writeFileSync(path.join(notebook, "paper.pdf"), "pdf bytes");
+  host.entries.push(blobEntry("paper.pdf"));
+  const notes = pdfAnnotationsPath("Shared", ["paper.pdf"]);
+  writeRecord(notes, '{"annotations":[{"id":"n"}]}');
+  host.remove("paper.pdf");
+  host.entries.push({ ...blobEntry("paper.pdf"), fileId: "fil_readded" });
+  writeFileSync(path.join(notebook, "paper.pdf"), "new bytes");
+  await drainSharedRecordTransitions("Shared");
+  assert.ok(fs.existsSync(notes), "another file owns the path now: its notes are not retired");
+}));
+
+test("Review 1206: a shared move and delete reach the saved document chats", () => withShared(async ({ host }) => {
+  const chat = { id: "c1", title: "t", prompt: "", selections: [], messages: [], excludedDocumentPaths: ["Shared/sub/note.md", "Shared/sub/photo.png"] };
+  await writeChatState("history", { activeId: "c1", chats: [chat] });
+  host.rename("sub/note.md", "sub/renamed.md");
+  host.remove("sub/photo.png");
+  await drainSharedRecordTransitions("Shared");
+  const saved = await readChatState("history") as { chats: Array<{ excludedDocumentPaths: string[] }> };
+  assert.deepEqual(saved.chats[0].excludedDocumentPaths, ["Shared/sub/renamed.md"]);
+}));
+
+test("Review 1206: a PDF moved and then deleted in one batch does not leave the move waiting", () => withShared(async ({ host, notebook }) => {
+  writeFileSync(path.join(notebook, "a.pdf"), "pdf bytes");
+  host.entries.push(blobEntry("a.pdf"));
+  host.rename("a.pdf", "b.pdf");
+  host.remove("b.pdf");
+  const result = await drainSharedRecordTransitions("Shared");
+  assert.equal(result.waiting, 0, JSON.stringify(result));
+  assert.equal(result.applied, 2, JSON.stringify(result));
+  assert.deepEqual(host.log, []);
 }));

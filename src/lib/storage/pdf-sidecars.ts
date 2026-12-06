@@ -151,7 +151,7 @@ async function setAside(notebook: string, store: KindStore, sidecarPath: string,
  * file ID when the event has one), never attributed by guess.
  * Returns how many side-cars it copied.
  */
-export async function followSharedPdfChanges(moves: Array<{ from: string; to: string; fileId?: string }>, removed: string[], options: { explicit?: boolean } = {}) {
+export async function followSharedPdfChanges(moves: Array<{ from: string; to: string; fileId?: string }>, removed: string[], options: { explicit?: boolean; manifestRemoved?: boolean } = {}) {
   const explicit = options.explicit === true;
   let changed = await replayPendingPdfMoves();
   // Destinations are exclusive and sources are retained. Occupied paths and
@@ -165,7 +165,7 @@ export async function followSharedPdfChanges(moves: Array<{ from: string; to: st
   }
   // A removed PDF's notes are set aside (recoverable, and put back with the same
   // bytes under the same name), so a new PDF saved at that name starts clean.
-  for (const libraryPath of removed) await retireRemovedPdf(libraryPath);
+  for (const libraryPath of removed) await retireRemovedPdf(libraryPath, options.manifestRemoved === true);
   return changed;
 }
 
@@ -174,11 +174,12 @@ export async function followSharedPdfChanges(moves: Array<{ from: string; to: st
  * path still has the bytes they record (a rename back, a re-delivery). Nothing
  * is erased: setAside keeps the full record in `orphaned-sidecars`.
  */
-async function retireRemovedPdf(libraryPath: string) {
+async function retireRemovedPdf(libraryPath: string, manifestRemoved = false) {
   try {
     if (getFileType(libraryPath) !== "pdf") return;
     const { notebook, pathParts } = splitFilePath(libraryPath);
-    const present = await pdfExists(libraryPath);
+    // `manifestRemoved`: the host's manifest, not the disk, is the authority for a shared notebook; a cloud folder may still hold the stale copy.
+    const present = manifestRemoved ? false : await pdfExists(libraryPath);
     if (present === null) return; // Unreadable: not known to be gone.
     const pdf = filePathFromParts(notebook, pathParts);
     for (const store of KINDS) {
