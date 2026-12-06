@@ -455,6 +455,8 @@ export function sharedMayClear(action: CleanupAction, notebook: string): boolean
     case "set-aside": return !hostOwnsSideFile(action.file.startsWith("ink/") ? "ink" : action.file.startsWith("annotations/") ? "pdf-annotations" : "", notebook);
     // A live PDF's marks sidecar left at a path the manifest no longer lists (an earlier build's) is reported, so it is clearable once the manifest confirms the path is gone (`staleness` holds it when listed or arriving); Try to fix still refuses it as the host's.
     case "side-file": return (!hostOwnsSideFile(action.kind, notebook) && (Boolean(action.gone) || action.kind === "pdf-text" || action.kind === "audio-peaks")) || (action.kind === "pdf-annotations" && Boolean(action.gone));
+    // An image or embedded-page bundle no note shows (left behind when its note was deleted): Acknowledge re-reads the notes before removing it, and the removal reaches the host as the user deleting the file, as on the local path. Python code (`.py`) stays the host's.
+    case "asset": return !action.path.toLowerCase().endsWith(".py");
     default: return false;
   }
 }
