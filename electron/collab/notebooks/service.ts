@@ -49,7 +49,7 @@ import type { CollabHostEvent } from "../core/host";
 import { normalizedServerUrl, sameAuthority } from "../core/authority";
 import { ControlError, type ControlDeps, type ControlHandler, type ControlRouter, type NotebookService } from "../control/types";
 import { classifyFile, createSharedDocument, mimeForPath } from "./documents";
-import { ARCHIVE_DIRECTORY, SHARE_PENDING_FILE, SHARED_MARKER_FILE, PathRefusedError, WriteCancelledError, checkWriteGuard, contentGuard, htmlBundleMembersNotShared, isActiveSqliteDatabase, randomId, readIfExists, isNotFound, sha256, statIfExists, walkNotebook, writeFileAtomic, type WriteGuard } from "./fs-ops";
+import { ARCHIVE_DIRECTORY, SHARE_PENDING_FILE, SHARED_MARKER_FILE, PathRefusedError, WriteCancelledError, checkWriteGuard, contentGuard, htmlBundleMembersNotShared, isActiveSqliteDatabase, randomId, readIfExists, isNotFound, onDiskSpellingOf, sha256, statIfExists, walkNotebook, writeFileAtomic, type WriteGuard } from "./fs-ops";
 import { MAX_UPLOAD_BYTES } from "./scan-reads";
 import { entryRecord, manifestEntryBytes, splitManifestBatches } from "./layout";
 import { convertLocalTranscripts, removableSidecars } from "./transcript-conversion";
@@ -813,7 +813,9 @@ export class NotebookServiceImpl implements NotebookService {
    * folder is recorded once, durably, for Next to apply.
    */
   private followRebind(projectId: string, name: string, previous: string, moved: string): void {
-    if (path.resolve(previous) !== path.resolve(moved)) deleteNotebookBinding(this.lifecycleDirectory, previous);
+    // On case-folding volumes both spellings are one binding key: the case-only rebind must keep it.
+    const fold = process.platform === "win32" || process.platform === "darwin" ? (p: string) => path.resolve(p).toLowerCase() : (p: string) => path.resolve(p);
+    if (fold(previous) !== fold(moved)) deleteNotebookBinding(this.lifecycleDirectory, previous);
     if (path.dirname(previous) !== path.dirname(moved)) return;
     try { recordRootTransition(this.lifecycleDirectory, { projectId, from: path.basename(previous), to: path.basename(moved) }); }
     catch (error) { this.logger.warn(`Shared notebook ${name}: the folder rename could not be recorded for its stars, tags and other records.`, error); }
@@ -827,8 +829,15 @@ export class NotebookServiceImpl implements NotebookService {
    * has no such candidate and keeps its runtime, whose disk work pauses.
    */
   private async rebindMovedRoot(handle: ProjectHandle): Promise<boolean> {
-    if (!this.started || this.projects.get(handle.projectId) !== handle || await statIfExists(handle.root)) return false;
-    const moved = await this.movedRoot(handle.projectId, handle.root);
+    if (!this.started || this.projects.get(handle.projectId) !== handle) return false;
+    let moved: string | null;
+    if (await statIfExists(handle.root)) {
+      // Case-insensitive volume: a case-only rename still stats under the old spelling. Follow the spelling on disk.
+      moved = await onDiskSpellingOf(handle.root);
+      if (!moved) return false;
+      const marker = await readMarker(moved).catch(() => null);
+      if (marker?.projectId !== handle.projectId) return false;
+    } else moved = await this.movedRoot(handle.projectId, handle.root);
     if (!moved || moved === handle.root || this.projects.get(handle.projectId) !== handle) return false;
     const runtime = handle.runtime;
     handle.runtime = null;
