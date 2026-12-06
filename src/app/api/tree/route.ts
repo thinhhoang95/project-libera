@@ -19,8 +19,9 @@ const followRecordsInBackground = (names: string[]) => {
 /** What a rebind's address rewrites did, in the shape a notebook rename's response has (`links`, `unfinished`), so the client updates open drafts and undo baselines the same way. */
 function rebindFields(outcome: RootRebindOutcome | undefined) {
   if (!outcome) return {};
-  const { links, unfinished } = outcome;
+  const { links, unfinished, moved } = outcome;
   return {
+    ...(moved.length ? { moved } : {}),
     ...(links.rewritten.length || links.skipped.length || links.unchecked.length ? { links } : {}),
     ...(unfinished.length ? { unfinished: [{ step: "links" as const, status: "failed" as const, message: unfinished.join("; ") }] } : {}),
   };

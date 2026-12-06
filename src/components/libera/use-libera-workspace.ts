@@ -678,11 +678,15 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
    * A shared notebook's folder was renamed outside Libera and the server rewrote what notes wrote for the old name
    * while building this tree (`links`, as a notebook rename returns): open drafts and undo baselines get the same rewrite.
    */
-  function followRebindLinks(result: { links?: LiberaLinkRewrites } | null | undefined) {
+  function followRebindLinks(result: { links?: LiberaLinkRewrites; moved?: { from: string; to: string }[]; unfinished?: LiberaMoveStep[] } | null | undefined) {
     const links = result?.links;
-    if (!links?.rewritten.length) return;
-    applyLinkRewritesToTabs(links);
-    afterMoveReviewState(links.rewritten.map((item) => item.path));
+    if (links?.rewritten.length) {
+      applyLinkRewritesToTabs(links);
+      afterMoveReviewState(links.rewritten.map((item) => item.path));
+    }
+    // As for a notebook rename in the app: the other windows and this window's panels follow, and steps that did not finish are said.
+    if (result?.moved?.length) broadcastMoves(result.moved, links);
+    if (links || result?.unfinished?.length) reportMoveOutcome({ notebook: result?.moved?.[0]?.to ?? links?.rewritten[0]?.path.split("/")[0] ?? "", links, unfinished: result?.unfinished });
   }
 
   async function refreshTree(expandNotebook?: string, options?: { onlyIfChanged?: boolean; maintain?: boolean }) {
