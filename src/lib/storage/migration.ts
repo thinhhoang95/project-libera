@@ -2187,7 +2187,7 @@ export async function runMigration(request: MigrationRequest, expectedToken: str
     try {
       if (journal.create) {
         const create = journal.create;
-        await createNotebook(plan.destination.notebook, { color: create.color, emoji: create.emoji, groupId: create.groupId ?? null });
+        await createNotebook(plan.destination.notebook, { color: create.color, emoji: create.emoji, groupId: create.groupId ?? null }, { byMigration: true });
         const created = await stat(notebookPath(plan.destination.notebook));
         journal.roots.destination = { dev: created.dev, ino: created.ino };
       }
