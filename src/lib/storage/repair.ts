@@ -25,7 +25,7 @@ import { notifySearchChanges } from "@/lib/storage/search-updates";
 import { cachedPdfIdentity } from "@/lib/storage/pdf-identity";
 import { listSidecars, SIDECAR_KINDS, type ListedSidecar, type SidecarKind } from "@/lib/storage/sidecars";
 import { inventoryComplete, listNotebookInventory } from "@/lib/storage/integrity";
-import { readWorkspaceMetadata, renameFileMetadataPaths } from "@/lib/storage/workspace-metadata";
+import { inspectWorkspaceMetadata, readWorkspaceMetadata, renameFileMetadataPaths } from "@/lib/storage/workspace-metadata";
 import { StorageError } from "@/lib/storage/errors";
 import { assertLifecycleReservation, withNotebookOperation } from "@/lib/storage/migration-fence";
 import { isTextFileType } from "@/lib/types";
@@ -396,7 +396,7 @@ async function plan(name: string): Promise<{ plan: RepairPlan; asides: Map<strin
   }
   /** What a candidate file is, for the confirmation: the disk's size and time, or on a shared notebook the manifest's identity (a file not yet on the disk is still a file the host lists). */
   const fingerprint = async (libraryPath: string): Promise<Fingerprint | null> => {
-    if (!manifest) return fingerprintOf(libraryPath);
+    if (!manifest || !isSharedNotebookPath(libraryPath)) return fingerprintOf(libraryPath);
     const entry = manifest.files.get(libraryPath);
     return entry ? { size: entry.size ?? 0, mtimeMs: entry.updatedAt, fileId: entry.fileId } : null;
   };
@@ -404,8 +404,13 @@ async function plan(name: string): Promise<{ plan: RepairPlan; asides: Map<strin
   const hostRecords = new Set<string>();
   const hostKey = (libraryPath: string, record: string) => `${libraryPath}\0${record}`;
   // The archive counts: a file moved there in Finder is a candidate, and a second file of its name there makes "several".
-  // A shared notebook's files are the manifest's (the archive is local only there).
-  const visible = manifest ? { files: [...manifest.files.keys()].sort(), truncated: false, unreadable: [] as string[] } : await listNotebookInventory(notebook);
+  // A shared notebook's files are the manifest's, and its local-only `_archive` (not in the manifest) is read from the disk, as in a local notebook.
+  let visible: { files: string[]; truncated: boolean; unreadable: string[] };
+  if (manifest) {
+    const local = await listNotebookInventory(notebook);
+    const archived = local.files.filter((file) => !isSharedNotebookPath(file));
+    visible = { files: [...manifest.files.keys(), ...archived].sort(), truncated: local.truncated, unreadable: local.unreadable.filter((folder) => !isSharedNotebookPath(folder)) };
+  } else visible = await listNotebookInventory(notebook);
   // A name is unique only if every file was seen.
   if (!inventoryComplete(visible) && visible.truncated) throw new StorageError(`${notebook} has too many files to match moved files by name.`, 413);
   if (!inventoryComplete(visible)) throw new StorageError(`${plural(visible.unreadable.length, "folder")} of ${notebook} could not be read (${visible.unreadable.slice(0, 3).join(", ")}${visible.unreadable.length > 3 ? ", ..." : ""}), so a file's name can't be known to be the only one. Fix its permissions or reconnect the drive, then try again.`, 409);
@@ -472,10 +477,11 @@ async function plan(name: string): Promise<{ plan: RepairPlan; asides: Map<strin
   for (const asset of unused ?? []) {
     if (!asset.toLowerCase().endsWith(".py")) continue;
     const note = pythonSidecarDocumentPath(asset);
-    if (note) { add(note, PYTHON, () => signatureAt(asset)); if (shared) hostRecords.add(hostKey(note, PYTHON)); }
+    if (note) { add(note, PYTHON, () => signatureAt(asset)); if (isSharedNotebookPath(note)) hostRecords.add(hostKey(note, PYTHON)); }
   }
 
-  const metadata = await readWorkspaceMetadata();
+  const { metadata, damaged: metadataDamaged } = await inspectWorkspaceMetadata();
+  if (metadataDamaged !== undefined) unread.add("stars and tags");
   for (const starred of metadata.starredFilePaths) add(starred, STARRED);
   for (const tagged of Object.keys(metadata.fileTags)) add(tagged, TAGS, async () => JSON.stringify(metadata.fileTags[tagged]));
   const reviewKeys = await inspectReviewKeys(getStateRoot());
@@ -492,18 +498,18 @@ async function plan(name: string): Promise<{ plan: RepairPlan; asides: Map<strin
     }
     const tether = await readTetherTarget(library).catch(() => ({ damaged: "unreadable" }));
     if (tether && "damaged" in tether) unread.add("reference libraries");
-    else if (tether && "libraryPath" in tether) { add(tether.libraryPath, TETHER, async () => library); if (shared) hostRecords.add(hostKey(tether.libraryPath, TETHER)); }
+    else if (tether && "libraryPath" in tether) { add(tether.libraryPath, TETHER, async () => library); if (isSharedNotebookPath(tether.libraryPath)) hostRecords.add(hostKey(tether.libraryPath, TETHER)); }
   }
   // The agent's changes waiting for review, and the runs that can still be undone, are the note's records too.
   const agent = await readAgentReviews();
   if (agent.unreadable) unread.add("agent changes");
-  for (const entry of agent.found) { add(entry.path, AGENT, async () => entry.stamp); if (shared) hostRecords.add(hostKey(entry.path, AGENT)); }
+  for (const entry of agent.found) { add(entry.path, AGENT, async () => entry.stamp); if (isSharedNotebookPath(entry.path)) hostRecords.add(hostKey(entry.path, AGENT)); }
   const { listRunFiles } = await import("@/lib/agent/snapshots");
   const runs = await listRunFiles();
   if (runs.unreadable) unread.add("agent undo history");
   const runsAt = new Map<string, string[]>();
   for (const file of runs.files) if (!file.shared && !file.reverted) runsAt.set(file.path, [...runsAt.get(file.path) ?? [], file.runId]);
-  for (const [filePath, runIds] of runsAt) { add(filePath, UNDO, async () => runIds.sort().join(",")); if (shared) hostRecords.add(hostKey(filePath, UNDO)); }
+  for (const [filePath, runIds] of runsAt) { add(filePath, UNDO, async () => runIds.sort().join(",")); if (isSharedNotebookPath(filePath)) hostRecords.add(hostKey(filePath, UNDO)); }
 
   // Paths whose records stay behind: not in the notebook, and surely gone
   // (a path that could not be checked is never taken for missing).
@@ -633,7 +639,7 @@ async function plan(name: string): Promise<{ plan: RepairPlan; asides: Map<strin
     if ((missingByName.get(key) ?? 0) > 1) { unmatched.push({ from, records: kept, reason: "shared-name", candidates: named }); continue; }
     // The bytes the records recorded: stronger than the name. When no same-named file here has them but a file of another notebook does, the file moved there; a same-named file here is a bystander and is not offered.
     const identity = await identityOfRecords(from);
-    if (identity && !shared) {
+    if (identity && !isSharedNotebookPath(from)) {
       let here = false;
       for (const file of named) if (await hasBytes(file, identity)) { here = true; break; }
       const elsewhere = here ? null : await findElsewhere(from, identity);
@@ -788,7 +794,7 @@ async function applyRepair(name: string, token: string, confirmed: readonly stri
       const fileType = getFileType(from.name) ?? "";
       const jobs: Job[] = [];
       for (const kind of SIDECAR_KINDS) {
-        if (!kind.appliesTo(fileType) || (shared && hostOwnsSideFile(kind.id, notebook))) continue;
+        if (!kind.appliesTo(fileType) || (isSharedNotebookPath(move.from) && hostOwnsSideFile(kind.id, notebook))) continue;
         const source = kind.filePath(notebook, from.pathParts);
         const destination = kind.filePath(notebook, to.pathParts);
         if (!(await pathExists(source))) continue;
@@ -796,7 +802,7 @@ async function applyRepair(name: string, token: string, confirmed: readonly stri
       }
       for (const entry of asides.get(move.from) ?? []) {
         const kind = SIDECAR_KINDS.find((candidate) => candidate.id === entry.kind);
-        if (!kind?.appliesTo(fileType) || (shared && hostOwnsSideFile(kind.id, notebook))) continue;
+        if (!kind?.appliesTo(fileType) || (isSharedNotebookPath(move.from) && hostOwnsSideFile(kind.id, notebook))) continue;
         const destination = kind.filePath(notebook, to.pathParts);
         if (entry.record === "ink") {
           const source = path.join(entry.at, "ink");

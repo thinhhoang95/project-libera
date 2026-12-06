@@ -23,7 +23,7 @@ import { decodeMarkdownHeadingHash, findMarkdownHeadingAnchorIndex, markdownHead
 import { markdownHtmlAnchors } from "@/lib/markdown-link-occurrences";
 import { listLegacyAnnotations, savedAnnotationIds, type SavedAnnotationIds } from "@/lib/storage/annotations";
 import { parseTranscript, transcriptCompanionFilePath } from "@/lib/storage/transcripts";
-import { isHtmlFileName } from "@/lib/html-embeds";
+import { htmlEmbedBundleFolder, isHtmlFileName } from "@/lib/html-embeds";
 import { htmlEmbedBundlesWithoutPage, htmlEmbedConflictCopies, htmlEmbedPageCandidate, isHtmlEmbedBundlePath, markdownImageTargets, notebookAssetReferenceKeys, rawFileDiskPath, unreferencedMarkdownAssets } from "@/lib/storage/markdown-assets";
 import { markdownPathOccurrences } from "@/lib/move-rewrites";
 import { rawFileSourcePath } from "@/lib/markdown-image-sources";
@@ -1007,10 +1007,25 @@ async function checkNotebook(name: string, options: VerifyOptions): Promise<Inte
         else if (state === "unknown") { ownersCut = true; unknownOwners += 1; }
       }
     }
+    // An unused bundle that is where a note's missing (or differently spelled) page went, as the Images check says, is that page's bundle: kept for the note to be pointed at again, never offered to Acknowledge.
+    const movedBundles = new Set<string>();
+    if (unused.some(isHtmlEmbedBundlePath)) {
+      const shown = new Set<string>();
+      for (const note of readable) for (const key of notebookAssetReferenceKeys(notebook, note.documentPath, note.content)) shown.add(key);
+      for (const note of readable) {
+        for (const target of markdownImageTargets(note.documentPath, note.content)) {
+          const [owner, ...rest] = target.libraryPath?.split("/") ?? [];
+          if (owner !== notebook || rest[0] !== MARKDOWN_ASSETS_DIR || !isHtmlFileName(target.libraryPath!)) continue;
+          const found = await htmlEmbedPageCandidate(owner, rest.join("/"), shown).catch(() => null);
+          const bundle = found ? htmlEmbedBundleFolder(found.assetPath) : null;
+          if (bundle) movedBundles.add(foldedFileName(`${owner}/${bundle}`));
+        }
+      }
+    }
     for (const asset of unused) {
       // An embedded page's bundle: one finding for the folder (its pages, scripts and data are one unit), never one per file.
       if (isHtmlEmbedBundlePath(asset)) {
-        add({ severity: "info", path: asset, message: "An embedded HTML page, with its files, that no note shows (an open, unsaved note may still use it).", fix: "It can be removed once no note needs it.", ...(addressUnread ? {} : { clear: [{ type: "asset", path: asset }] }), ...say("htmlEmbedUnused", undefined, "htmlEmbedUnusedFix") });
+        add({ severity: "info", path: asset, message: "An embedded HTML page, with its files, that no note shows (an open, unsaved note may still use it).", fix: "It can be removed once no note needs it.", ...(addressUnread || movedBundles.has(foldedFileName(asset)) ? {} : { clear: [{ type: "asset", path: asset }] }), ...say("htmlEmbedUnused", undefined, "htmlEmbedUnusedFix") });
         continue;
       }
       const python = asset.toLowerCase().endsWith(".py");
@@ -1590,7 +1605,7 @@ async function checkNotebook(name: string, options: VerifyOptions): Promise<Inte
   if (shared) {
     // What the report says can be done (the dialog offers only that): Acknowledge removes this computer's own records, never the host's, and only on a manifest the host confirmed and that held still; Try to fix pairs this computer's records the same way.
     const usable = manifestBefore?.state === "ok" && manifestStable;
-    const pairable = new Set(["starredFileMissing", "taggedFileMissing", "reviewFileMissing", "referenceAttachmentMissing"]);
+    const pairable = new Set(["starredFileMissing", "taggedFileMissing", "reviewFileMissing", "referenceAttachmentMissing", "sideFilesKept"]);
     for (const finding of findings) {
       if (finding.clear) {
         const kept = usable ? finding.clear.filter((action) => sharedMayClear(action, notebook)) : [];
