@@ -141,9 +141,10 @@ export function computeLayout(entries: Iterable<ManifestEntry>): Layout {
     valid.push(entry);
   }
   // Directories first, so a file can never claim a name a folder needs.
+  // A folder's own entry names its segment before any file under it does, so an explicit respell of the folder is not outvoted by an older child entry still carrying the old spelling.
+  for (const entry of valid) if (entry.kind === "folder") placeDirectory(entry.path.split("/"));
   for (const entry of valid) {
-    const segments = entry.path.split("/");
-    placeDirectory(entry.kind === "folder" ? segments : segments.slice(0, -1));
+    if (entry.kind !== "folder") placeDirectory(entry.path.split("/").slice(0, -1));
   }
   for (const directory of directories) taken.set(manifestPathKey(directory), directory);
   for (const entry of valid) {
