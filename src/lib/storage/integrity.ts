@@ -551,7 +551,7 @@ async function checkNotebook(name: string, options: VerifyOptions): Promise<Inte
   const checks: IntegrityCheckResult[] = [];
   const disk = fileExistence();
   /** The shared notebook lists this file (so one the disk lacks is still arriving, not gone). */
-  const listed = (libraryPath: string) => manifestBefore?.state === "ok" && isSharedNotebookPath(libraryPath) && manifestHasFile(manifestBefore, libraryPath);
+  const listed = (libraryPath: string) => manifestBefore?.state === "ok" && under(libraryPath, notebook) && isSharedNotebookPath(libraryPath) && manifestHasFile(manifestBefore, libraryPath);
   /** Files the manifest lists that this computer does not have yet. */
   let undeliveredFiles: Promise<string[]> | null = null;
   const undelivered = () => undeliveredFiles ??= (async () => {
@@ -1102,7 +1102,7 @@ async function checkNotebook(name: string, options: VerifyOptions): Promise<Inte
     const opensAtStart = "it opens the file at its start.";
     // A live PDF's marks are the live document's, not its recovery sidecar's (which lags or is absent): asked once per PDF, only for a PDF a link points into. Unknown is partial.
     const annotationIdsOf = async (libraryPath: string): Promise<SavedAnnotationIds> => {
-      if (!shared || getFileType(libraryPath) !== "pdf") return savedAnnotationIds(libraryPath);
+      if (!isSharedNotebookPath(libraryPath) || getFileType(libraryPath) !== "pdf") return savedAnnotationIds(libraryPath);
       const live = await livePdfMarkIds(libraryPath);
       return live.state === "ids" ? live : live.state === "sidecar" ? savedAnnotationIds(libraryPath) : { state: "unreadable" };
     };
@@ -1128,10 +1128,12 @@ async function checkNotebook(name: string, options: VerifyOptions): Promise<Inte
           try { const libraryPath = rawFileSourcePath(href); if (libraryPath) target = { libraryPath, absolutePath: rawFileDiskPath(libraryPath) }; } catch { /* an address that can't be read names no file */ }
           if (!target) { add({ severity: "warning", path: note.documentPath, message: `The link "${href}" finds no file.`, fix: "Point the link at the file's current place.", ...say("linkNoFile", { href }, "linkNoFileFix") }); continue; }
           budget.probe();
-          const state = await probeFileOnce(target.absolutePath);
-          if (state === "unknown") uncheckedLinks += 1;
-          else if (state === "absent" && listed(target.libraryPath)) uncheckedLinks += 1;
-          else if (state === "absent") add({ severity: "warning", path: note.documentPath, message: `The link "${href}" finds no file.`, fix: "Point the link at the file's current place.", ...say("linkNoFile", { href }, "linkNoFileFix") });
+          // Found as a link is (the exact spelling), and a copy the shared list retired is not the file.
+          await disk.check([target.libraryPath]);
+          const retiredRaw = manifestBefore?.state === "ok" && under(target.libraryPath, notebook) && isSharedNotebookPath(target.libraryPath) && !manifestBefore.files.has(target.libraryPath);
+          if (disk.exists(target.libraryPath) && !retiredRaw) continue;
+          if ((disk.unknown(target.libraryPath) && !retiredRaw) || listed(target.libraryPath)) uncheckedLinks += 1;
+          else add({ severity: "warning", path: note.documentPath, message: `The link "${href}" finds no file.`, fix: "Point the link at the file's current place.", ...say("linkNoFile", { href }, "linkNoFileFix") });
           continue;
         }
         if (href.startsWith("#")) {
@@ -1143,7 +1145,7 @@ async function checkNotebook(name: string, options: VerifyOptions): Promise<Inte
         await disk.check(candidates);
         // A target inside a shared notebook is current when the host's list has it (at exactly this spelling) and the disk has it: a stale
         // copy left at a path the manifest retired does not make the link good. A listed file the disk lacks stays arriving (unchecked) below.
-        const retired = (candidate: string) => manifestBefore?.state === "ok" && isSharedNotebookPath(candidate) && !manifestBefore.files.has(candidate);
+        const retired = (candidate: string) => manifestBefore?.state === "ok" && under(candidate, notebook) && isSharedNotebookPath(candidate) && !manifestBefore.files.has(candidate);
         const target = resolveLinkTargetWith(href, note.documentPath, (candidate) => disk.exists(candidate) && !retired(candidate));
         if (!target) {
           if (candidates.some((candidate) => disk.unknown(candidate) && !retired(candidate)) || candidates.some(listed)) { uncheckedLinks += 1; continue; }
