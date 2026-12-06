@@ -35,6 +35,7 @@ import { moveTetheredFilesBatch } from "@/lib/references/bib-tether";
 import { copyFileIfExists, isCaseOnlyRename, pathExists, renameCaseAlias, retireIfUnchanged, snapshotFile, withPathLocks } from "@/lib/storage/fs-utils";
 import { deleteReviewPath, moveReviewPaths } from "@/lib/storage/markdown-reviews";
 import { followSharedPdfChanges } from "@/lib/storage/pdf-sidecars";
+import { dropPathKeyedStores, followPathKeyedStores } from "@/lib/storage/path-keyed-stores";
 import { filePathFromParts, splitFilePath } from "@/lib/storage/paths";
 import { detachReferenceAttachmentsChecked, moveReferenceAttachmentsChecked } from "@/lib/storage/references";
 import { notifySearchChanges } from "@/lib/storage/search-updates";
@@ -234,7 +235,8 @@ export async function moveSharedLocalRecords(from: string, to: string, since?: n
 async function followPdf(t: FollowTransition) {
   // This user's own move through the host is explicit: their legacy (hash-less) notes follow it. A collaborator's, or one replayed from the log, is decided by the collaborator rule.
   if (t.to !== null) await followSharedPdfChanges([{ from: t.from, to: t.to, ...(t.fileId ? { fileId: t.fileId } : {}) }], [], t.explicit ? { explicit: true } : {});
-  else await followSharedPdfChanges([], [t.from]);
+  // The host's manifest says it is removed (the drain judged no other file owns the path): a stale copy a cloud folder has not deleted yet does not keep its notes.
+  else await followSharedPdfChanges([], [t.from], { manifestRemoved: true });
 }
 
 /** A recording's local sidecars; the host moved or dropped the companion transcript in the same manifest change. */
@@ -331,7 +333,7 @@ function judge(t: FollowTransition, manifest: Manifest | null, batch: FollowTran
 const isFolder = (t: FollowTransition) => t.kind === "folder";
 
 /** Every step for one transition. Returns what was left alone and what failed. */
-async function applyOne(t: FollowTransition, verdict: Verdict, history: FollowTransition[]): Promise<TransitionOutcome> {
+async function applyOne(t: FollowTransition, verdict: Verdict, history: FollowTransition[], batch: readonly FollowTransition[] = []): Promise<TransitionOutcome> {
   const outcome: TransitionOutcome = { ...(t.seq === undefined ? {} : { seq: t.seq }), ...(t.fileId === undefined ? {} : { fileId: t.fileId }), from: t.from, to: t.to, state: "applied", held: [], unfinished: [], pending: [] };
   if (verdict.kind === "obsolete") return { ...outcome, state: "obsolete" };
   if (verdict.kind === "hold") {
@@ -351,9 +353,11 @@ async function applyOne(t: FollowTransition, verdict: Verdict, history: FollowTr
     if (t.to !== null) {
       await attempt("stars and tags", () => renameFileMetadataPath(t.from, t.to as string));
       await attempt("panel state", () => renameNotebookPanelExpandedPathPrefix(t.from, t.to as string));
+      await followPathKeyedStores([{ from: t.from, to: t.to, folder: true }]);
     } else {
       await attempt("stars and tags", () => removeFileMetadataPath(t.from));
       await attempt("panel state", () => removeNotebookPanelExpandedPathPrefix(t.from));
+      await dropPathKeyedStores([t.from]);
     }
   } else if (t.to !== null) {
     const to = t.to;
@@ -365,11 +369,15 @@ async function applyOne(t: FollowTransition, verdict: Verdict, history: FollowTr
       outcome.held.push(...moved.held);
       if (moved.failed.length) throw new Error(moved.failed.join("; "));
     });
+    // Saved document chats and the "where was I" recap follow the move, as for a local one (never throws).
+    await followPathKeyedStores([{ from: t.from, to }]);
     await attempt("local stores", async () => { outcome.unfinished.push(...await moveDerivedRecords(t.from, to, { held: outcome.held, pending: outcome.pending as string[] })); });
     // Undo history of earlier agent runs follows, once for the whole batch (applyTransitions).
     if (isTextFileType(type ?? undefined)) history.push(t);
     // A recording or PDF still on its way keeps its transition until it is there; its notes are copied only to bytes that match.
-    if ((type === "audio" || type === "pdf") && toType === type && !(await arrived(to))) waiting = true;
+    // Not when a later step of the same file (in this batch) already moved it on from `to` or deleted it: the file will never arrive there.
+    const superseded = t.fileId !== undefined && batch.some((other) => other !== t && other.fileId === t.fileId && (other.seq ?? 0) > (t.seq ?? 0) && foldedPath(other.from) === foldedPath(to));
+    if ((type === "audio" || type === "pdf") && toType === type && !superseded && !(await arrived(to))) waiting = true;
   } else {
     const parts = splitFilePath(t.from);
     if (type === "audio") await attempt("recording sidecars", () => followAudio(t));
@@ -386,6 +394,7 @@ async function applyOne(t: FollowTransition, verdict: Verdict, history: FollowTr
       if (failures.length) throw new Error(failures.map((failure) => failure.notebook || "the libraries").join(", "));
     });
     await attempt("stars and tags", () => removeFileMetadataPath(t.from));
+    await dropPathKeyedStores([t.from]);
   }
   notifySearchChanges(t.to === null ? [t.from] : [t.from, t.to]);
   if (outcome.unfinished.length) return { ...outcome, state: "unfinished" };
@@ -445,7 +454,7 @@ async function applyTransitions(notebook: string, projectId: string | null, tran
         continue;
       }
       let outcome: TransitionOutcome;
-      try { outcome = await applyOne(t, judge(t, manifest, ordered), history); }
+      try { outcome = await applyOne(t, judge(t, manifest, ordered), history, ordered); }
       catch (error) {
         console.error(`[shared-record-follow] ${t.from}:`, error);
         outcome = { ...(t.seq === undefined ? {} : { seq: t.seq }), ...(t.fileId === undefined ? {} : { fileId: t.fileId }), from: t.from, to: t.to, state: "unfinished", held: [], unfinished: [`records of ${t.from}`] };
