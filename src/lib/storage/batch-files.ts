@@ -5,6 +5,7 @@ import { isSharedOperationUnfinished } from "@/lib/collab/shared-outcomes";
 import { StorageError } from "@/lib/storage/errors";
 import { assertLocalFileIdentity, assertNoLeftoverRecords, assertSidecarsCanMove, deleteFile, moveFileToDirectory, MoveCommittedError, readLiberaFile } from "@/lib/storage/files";
 import { foldedFileName } from "@/lib/storage/file-names";
+import { hostOwnsSideFile } from "@/lib/storage/shared-manifest-view";
 import { rewriteMovedPaths } from "@/lib/move-rewrites";
 import { assertNotMigrating, itemLibraryPath } from "@/lib/storage/migration-fence";
 import { followMovedLinks, type PathMove } from "@/lib/storage/move-links";
@@ -223,7 +224,7 @@ export async function preflightSharedMove(items: BatchItem[], destinationDirecto
       try {
         const fileType = assertSupportedFileName(name);
         const nextParts = [...destinationParts.pathParts, name];
-        await assertNoLeftoverRecords(destinationParts.notebook, nextParts, fileType, false, splitFilePath(item.path).pathParts);
+        await assertNoLeftoverRecords(destinationParts.notebook, nextParts, fileType, false, splitFilePath(item.path).pathParts, "move", (kind) => hostOwnsSideFile(kind, destinationParts.notebook));
         const kept = manifestCompanionRecords(entryPaths, destinationParts.notebook, nextParts, fileType);
         if (kept.length) throw new StorageError(`${relative} still has the ${kept.join(" and ")} of a file that was there before. Check the notebook to give them to a file or remove them, then move again.`, 409);
       } catch (error) {

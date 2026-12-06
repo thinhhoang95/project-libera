@@ -533,6 +533,8 @@ function relativeParts(source: string, libraryPath: string) {
   });
 }
 
+/** The most names tried for one file (`name-1`, `name-2`, ...) before giving up. */
+const MAX_MIGRATION_NAME_ATTEMPTS = 500;
 function withSuffix(name: string, index: number) {
   const extension = name.startsWith(".") && name.lastIndexOf(".") === 0 ? "" : path.extname(name);
   const stem = extension ? name.slice(0, -extension.length) : name;
@@ -875,6 +877,7 @@ async function buildPlan(request: MigrationRequest, { readOnly = false }: { read
       next = `${recordingName}${COMPANION_SUFFIX}`;
       takenFiles.add(foldedPath([destinationName, ...parent, next].join("/")));
     } else for (let index = 1; ; index += 1) {
+      if (index > MAX_MIGRATION_NAME_ATTEMPTS) throw new StorageError(`No free name was found for ${[...parent, name].join("/")} after ${MAX_MIGRATION_NAME_ATTEMPTS} tries. Check the notebook, then try again.`, 409);
       const target = [destinationName, ...parent, next].join("/");
       const key = foldedPath(target);
       let clash = takenFiles.has(key) || takenFolders.has(key);
