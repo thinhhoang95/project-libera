@@ -10,7 +10,8 @@ import { createRoot } from "react-dom/client";
 import { useLiberaWorkspace } from "../../src/components/libera/use-libera-workspace";
 import { emptyTree } from "../../src/components/libera/api-client";
 import { toggleWorkspacePath } from "../../src/components/libera/workspaces-panel";
-import { CLOSED_VIEW_STATE_LIMIT, createWorkspaceStructureTokenizer, createWorkspaceView, saveWorkspaceGroup, emptyWorkspaceLibrary, emptyWorkspaceSession, filterWorkspaceTree, parseWorkspaceLibrary, readClosedViewStates, rememberClosedViewStates, remapWorkspacePaths, trackWorkspaceFileChange, workspaceIncludesPath, type WorkspaceLibrary } from "../../src/lib/workspaces";
+import { useCanvasViewStateCapture } from "../../src/components/libera/canvas-view-state";
+import { CLOSED_VIEW_STATE_LIMIT, createWorkspaceStructureTokenizer, createWorkspaceView, saveWorkspaceGroup, emptyWorkspaceLibrary, emptyWorkspaceSession, filterWorkspaceTree, parseWorkspaceLibrary, readClosedViewStates, rememberClosedViewStates, remapWorkspacePaths, trackWorkspaceFileChange, workspaceFileChangeAffectsLibrary, workspaceIncludesPath, type WorkspaceLibrary } from "../../src/lib/workspaces";
 import type { OpenTab } from "../../src/components/libera/types";
 import { readWorkspaces, writeWorkspaces } from "../../src/lib/storage/workspaces";
 import type { LiberaFileNode, LiberaNotebookNode, LiberaTree } from "../../src/lib/types";
@@ -20,7 +21,7 @@ import { WorkspaceViewContext } from "../../src/components/libera/workspace-view
 import { readSidebarSortToken } from "../../src/components/libera/sidebar-sort-preference";
 import { readNotebookFileSort, readNotebookFileView } from "../../src/components/libera/notebook-home-preferences";
 const require = createRequire(import.meta.url);
-const { writeWorkspaceRecovery } = require("../../electron/workspace-recovery.cjs");
+const { writeWorkspaceRecovery, writeWorkspaceRecoveryAsync, flushWorkspaceRecovery } = require("../../electron/workspace-recovery.cjs");
 
 const date = "2026-09-23T00:00:00Z";
 const file = (path: string, fileType: LiberaFileNode["fileType"] = "markdown"): LiberaFileNode => ({ kind: "file", name: path.split("/").at(-1)!, notebook: path.split("/")[0], path, fileType, size: 10, createdAt: date, updatedAt: date });
@@ -776,5 +777,84 @@ test("the structure token stands in revisions for saved text, and changes exactl
     assert.notEqual(token(session([tab("c", "one")])), before);
   } finally {
     JSON.stringify = realStringify;
+  }
+});
+
+test("saving a file already in scope does not flush viewers or rewrite workspace files", async () => {
+  const dom = new JSDOM("<!doctype html><div id='root'></div>", { url: "http://localhost", pretendToBeVisual: true });
+  for (const key of ["window", "document", "navigator", "HTMLElement"] as const) Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const originalFetch = globalThis.fetch;
+  let disk: WorkspaceLibrary = { ...emptyWorkspaceLibrary(), activeWorkspaceId: "active", workspaces: [
+    { id: "active", name: "Active", color: "#7c6fba", scope: { mode: "include", paths: ["Notes/Research"] }, session: emptyWorkspaceSession() },
+  ] };
+  assert.equal(workspaceFileChangeAffectsLibrary(disk, "active", { paths: [a.path] }), false);
+  assert.equal(workspaceFileChangeAffectsLibrary(disk, "active", { paths: [d.path] }), true);
+  assert.equal(workspaceFileChangeAffectsLibrary(disk, null, { paths: [d.path] }), false);
+  assert.equal(workspaceFileChangeAffectsLibrary(disk, null, { removed: [a.path] }), true);
+  let workspacePuts = 0;
+  let rememberCalls = 0;
+  let captures = 0;
+  window.liberaWorkspaces = {
+    checkpoint: () => ({ saved: true }),
+    remember: async () => { rememberCalls++; return { saved: true }; },
+  };
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("/api/workspaces")) {
+      if (init?.method === "PUT") { workspacePuts++; disk = parseWorkspaceLibrary(JSON.parse(String(init.body))); return Response.json({ saved: true }); }
+      return Response.json(disk);
+    }
+    if (String(url).startsWith("/api/tree")) return Response.json(tree);
+    if (String(url).startsWith("/api/files?")) {
+      const requested = new URL(String(url), "http://localhost").searchParams.get("path")!;
+      return Response.json({ file: file(requested), content: "before" });
+    }
+    if (url === "/api/files" && init?.method === "PATCH") {
+      const body = JSON.parse(String(init.body));
+      return Response.json({ file: file(body.path), content: body.content });
+    }
+    return Response.json({});
+  };
+  let workspace!: ReturnType<typeof useLiberaWorkspace>["workspace"];
+  function Harness() {
+    workspace = useLiberaWorkspace(true).workspace;
+    useCanvasViewStateCapture(() => { captures++; });
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    await act(async () => { root.render(createElement(Harness)); });
+    await act(async () => { await workspace.openFile(a); });
+    await act(async () => { workspace.setActiveDraft("after"); });
+    captures = workspacePuts = rememberCalls = 0;
+    await act(async () => { await workspace.saveActiveTab(); });
+    assert.equal(workspace.activeTab?.saved, "after");
+    assert.equal(captures, 0, "saving a file already in scope does not synchronously flush viewers");
+    assert.equal(workspacePuts, 0, "saving a file already in scope does not rewrite .libera-workspaces.json");
+    assert.equal(rememberCalls, 0, "saving a file already in scope does not run recovery IPC");
+  } finally {
+    await act(async () => { root.unmount(); });
+    delete window.liberaWorkspaces;
+    globalThis.fetch = originalFetch;
+    dom.window.close();
+  }
+});
+
+test("async workspace recovery serializes and coalesces concurrent writes", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "libera-recovery-async-"));
+  try {
+    const base = emptyWorkspaceLibrary();
+    await Promise.all([
+      writeWorkspaceRecoveryAsync(directory, JSON.stringify({ ...base, updatedAt: 1 })),
+      writeWorkspaceRecoveryAsync(directory, JSON.stringify({ ...base, updatedAt: 2, activeWorkspaceId: null, librarySession: { ...emptyWorkspaceSession(), selectedNotebookName: "First" } })),
+      writeWorkspaceRecoveryAsync(directory, JSON.stringify({ ...base, updatedAt: 3, activeWorkspaceId: null, librarySession: { ...emptyWorkspaceSession(), selectedNotebookName: "Latest" } })),
+    ]);
+    await flushWorkspaceRecovery(directory);
+    const saved = JSON.parse(await readFile(path.join(directory, ".libera-workspaces-recovery.json"), "utf8")) as WorkspaceLibrary;
+    assert.equal(saved.updatedAt, 3);
+    assert.equal(saved.librarySession?.selectedNotebookName, "Latest");
+    assert.throws(() => writeWorkspaceRecoveryAsync(directory, "not-json"));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });

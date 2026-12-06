@@ -3377,7 +3377,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     if (outcome === "conflict" || outcome === "failed") return;
     // The text is saved (or was); a note's ink blocks and their renderings go with it.
     await savePendingFor(activeTab);
-    if (outcome === "saved") await refreshTree(activeTab.file.notebook);
+    if (outcome === "saved") await refreshTree(activeTab.file.notebook, { onlyIfChanged: true });
   }
 
   /**

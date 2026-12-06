@@ -193,6 +193,26 @@ export function workspaceIncludesPath(scope: WorkspaceScope, path: string) {
   return scope.mode === "all" || (scope.mode === "include" ? selected : !selected);
 }
 
+/**
+ * Whether a file change alters any saved workspace's scope, view or paths.
+ * Saving text to a file already inside the active workspace (or with no
+ * workspace active) changes none of these, so it does not need to flush
+ * mounted viewers, re-render the library or rewrite `.libera-workspaces.json`.
+ */
+export function workspaceFileChangeAffectsLibrary(
+  library: WorkspaceLibrary,
+  workspaceId: string | null,
+  change: WorkspaceFileChange,
+): boolean {
+  const moves = change.moved ? (Array.isArray(change.moved) ? change.moved : [change.moved]) : [];
+  if (moves.length || change.removed?.length) return true;
+  if (!workspaceId) return false;
+  const active = library.workspaces.find((workspace) => workspace.id === workspaceId);
+  if (!active) return false;
+  if (change.notebookGroup) return true;
+  return (change.paths ?? []).some((path) => !workspaceIncludesPath(active.scope, path));
+}
+
 // Keep exceptions narrow: creating a file in an excluded folder must not reveal
 // the folder's other contents or change how future files are filtered.
 export function trackWorkspaceFileChange(library: WorkspaceLibrary, workspaceId: string | null, change: WorkspaceFileChange): WorkspaceLibrary {

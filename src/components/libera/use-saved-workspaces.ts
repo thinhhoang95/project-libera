@@ -14,7 +14,7 @@ import type { LiberaFileNode, LiberaFilePayload, LiberaTree, LiberaTreeNode } fr
 import {
   applyWorkspaceView, createWorkspaceView, captureWorkspaceSession, emptyWorkspaceLibrary, emptyWorkspaceSession,
   filterWorkspaceTree, parseWorkspaceLibrary, remapWorkspacePaths, saveWorkspaceSession, trackWorkspaceFileChange,
-  createWorkspaceStructureTokenizer,
+  createWorkspaceStructureTokenizer, workspaceFileChangeAffectsLibrary,
   type SavedWorkspace, type WorkspaceLibrary, type WorkspaceSession, type WorkspaceFileChange, type WorkspaceView,
 } from "@/lib/workspaces";
 
@@ -24,6 +24,23 @@ import { registerStateFlusher, stateRequestKeepalive } from "./deferred-save";
 
 /** Tab and layout changes reach the synced workspace file at most this often; closing saves sooner. */
 const STRUCTURE_SAVE_DELAY_MS = 60_000;
+const WORKSPACE_TOKEN_PREFIX = '{"version":1,"updatedAt":0,';
+
+function serializeWorkspaceLibrary(next: WorkspaceLibrary) {
+  const token = JSON.stringify({
+    version: next.version,
+    updatedAt: 0,
+    activeWorkspaceId: next.activeWorkspaceId,
+    workspaces: next.workspaces,
+    librarySession: next.librarySession,
+  });
+  const body = next.updatedAt === 0
+    ? token
+    : token.startsWith(WORKSPACE_TOKEN_PREFIX)
+      ? `{"version":1,"updatedAt":${next.updatedAt},${token.slice(WORKSPACE_TOKEN_PREFIX.length)}`
+      : JSON.stringify(next);
+  return { body, token };
+}
 
 type Options = {
   authenticated: boolean;
@@ -52,6 +69,8 @@ export function useSavedWorkspaces(options: Options) {
   const locked = useRef(false);
   const readyRef = useRef(false);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const rememberTask = useRef<Promise<unknown>>(Promise.resolve());
+  const rememberAttempt = useRef(0);
   const lastSaved = useRef("");
   const lastJournal = useRef("");
   const lastStructure = useRef<string | null>(null);
@@ -79,38 +98,51 @@ export function useSavedWorkspaces(options: Options) {
     flushSync(captureCanvasViewState);
     return saveWorkspaceSession(libraryRef.current, captureWorkspaceSession(current.current.session, current.current.readDraft));
   }
-  function journal(next: WorkspaceLibrary, closing = false) {
+  function journal(next: WorkspaceLibrary, closing = false, serialized = serializeWorkspaceLibrary(next)) {
+    const { body, token } = serialized;
     if (closing && window.liberaWorkspaces) {
-      const result = window.liberaWorkspaces.checkpoint(JSON.stringify(next), current.current.tree.root);
+      const result = window.liberaWorkspaces.checkpoint(body, current.current.tree.root);
       if (!result.saved) throw new Error(result.error ?? tRef.current("saveBeforeClosingError"));
     }
-    const token = JSON.stringify({ ...next, updatedAt: 0 });
     if (token === lastJournal.current) return;
     if (window.liberaWorkspaces?.remember) {
-      const result = window.liberaWorkspaces.remember(JSON.stringify(next), current.current.tree.root);
-      if (!result.saved) {
-        current.current.onError(result.error ?? tRef.current("saveRecoveryError"));
+      const attemptId = ++rememberAttempt.current;
+      const previousJournal = lastJournal.current;
+      lastJournal.current = token;
+      const handleResult = (result: { saved: boolean; error?: string }) => {
+        if (!result.saved) {
+          if (rememberAttempt.current === attemptId) lastJournal.current = previousJournal;
+          current.current.onError(result.error ?? tRef.current("saveRecoveryError"));
+        }
+      };
+      const write = window.liberaWorkspaces.remember(body, current.current.tree.root);
+      if (write && typeof (write as Promise<unknown>).then === "function") {
+        const pending = (write as Promise<{ saved: boolean; error?: string }>).then(handleResult, (error: unknown) => {
+          if (rememberAttempt.current === attemptId) lastJournal.current = previousJournal;
+          current.current.onError(error instanceof Error ? error.message : tRef.current("saveRecoveryError"));
+        });
+        rememberTask.current = pending;
         return;
       }
-      lastJournal.current = token;
+      handleResult(write as { saved: boolean; error?: string });
       return;
     }
-    try { window.localStorage.setItem(journalKey, JSON.stringify(next)); lastJournal.current = token; }
+    try { window.localStorage.setItem(journalKey, body); lastJournal.current = token; }
     catch { current.current.onError(tRef.current("recoveryStorageFullError")); }
   }
   function cancelStructureSave() {
     window.clearTimeout(structureSaveTimer.current);
     structureSaveTimer.current = undefined;
   }
-  function persist(next: WorkspaceLibrary) {
+  function persist(next: WorkspaceLibrary, serialized = serializeWorkspaceLibrary(next)) {
     // Every save carries the whole session, including any change still waiting.
     cancelStructureSave();
     const structure = structureToken(current.current.session);
     pendingSnapshot.current = next;
-    journal(next);
-    const body = JSON.stringify(next);
+    journal(next, false, serialized);
+    const { body } = serialized;
     const url = workspacesUrl;
-    const token = `${url}:${JSON.stringify({ ...next, updatedAt: 0 })}`;
+    const token = `${url}:${serialized.token}`;
     const task = queue.current.catch(() => undefined).then(async () => {
       if (token !== lastSaved.current) {
         await apiRequest(url, { method: "PUT", body, keepalive: stateRequestKeepalive(body) });
@@ -254,13 +286,16 @@ export function useSavedWorkspaces(options: Options) {
       if (!readyRef.current) return;
       const next = locked.current ? pendingSnapshot.current : snapshot();
       if (!next) return;
-      try { journal(next, true); }
+      const serialized = serializeWorkspaceLibrary(next);
+      try { journal(next, true, serialized); }
       catch (error) { current.current.onError(error instanceof Error ? error.message : tRef.current("saveWorkspaceError")); throw error; }
-      if (!window.liberaWorkspaces) return persist(next);
+      if (!window.liberaWorkspaces) return persist(next, serialized);
       // Electron's recovery file is sufficient even after the server stops, so
       // a waiting save may fail here. Without one, leave the synced file alone.
-      if (structureSaveTimer.current !== undefined) return persist(next).catch(() => undefined);
-      return queue.current.catch(() => undefined);
+      const pendingSync = structureSaveTimer.current !== undefined
+        ? persist(next, serialized).catch(() => undefined)
+        : queue.current.catch(() => undefined);
+      return Promise.all([pendingSync, rememberTask.current.catch(() => undefined)]).then(() => undefined);
     }
     const unregister = registerStateFlusher(onLeave, true);
     return () => {
@@ -381,7 +416,12 @@ export function useSavedWorkspaces(options: Options) {
       const workspaceId = libraryRef.current.activeWorkspaceId;
       const task = (async () => {
         const result = await operation();
-        const next = trackWorkspaceFileChange(snapshot(), workspaceId, describe(result));
+        const change = describe(result);
+        // Plain saves to a file already in the active workspace (or library mode)
+        // alter no workspace scope or view; skip the synchronous viewer flush and
+        // full workspace serialization on the save hot path.
+        if (!workspaceFileChangeAffectsLibrary(libraryRef.current, workspaceId, change)) return result;
+        const next = trackWorkspaceFileChange(snapshot(), workspaceId, change);
         publish(next);
         // A disk-write failure must not turn a successful file operation into a
         // retry that creates a duplicate. Keep the journal and retry checkpoints.

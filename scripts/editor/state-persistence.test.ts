@@ -227,3 +227,67 @@ test("a visible window journals on the 30 second tick only after input or a text
     dom.window.close();
   }
 });
+
+test("async desktop recovery deduplicates in-flight writes, retries after failure, and flushes on leave", async (context) => {
+  const dom = new JSDOM("<div id='root'></div>", { url: "http://localhost:54321" });
+  for (const key of ["window", "document", "navigator", "HTMLElement"] as const) Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const previousFetch = globalThis.fetch;
+  let nativeFlush!: () => Promise<void>;
+  const pendingWrites: Array<{ body: string; resolve: (result: { saved: boolean; error?: string }) => void }> = [];
+  const errors: string[] = [];
+  window.liberaPersistence = { onFlush: (flush) => { nativeFlush = flush; return () => {}; } };
+  window.liberaWorkspaces = {
+    checkpoint: () => ({ saved: true }),
+    readRecovery: async () => null,
+    remember: (body) => new Promise((resolve) => { pendingWrites.push({ body, resolve }); }),
+  };
+  globalThis.fetch = async () => Response.json(emptyWorkspaceLibrary());
+  let setSession!: React.Dispatch<React.SetStateAction<WorkspaceSession>>;
+  function Harness() {
+    const [session, applySession] = useState(emptyWorkspaceSession);
+    setSession = applySession;
+    useSavedWorkspaces({
+      authenticated: true, tree: { ...emptyTree(), root: "/library" }, refreshTree: async () => emptyTree(), session,
+      readDraft: (value) => value.draft, applySession, onError: (message) => { errors.push(message); },
+    });
+    return null;
+  }
+  const root = createRoot(document.getElementById("root")!);
+  try {
+    context.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+    await act(async () => root.render(createElement(Harness)));
+    const tab = { id: "a", file: { name: "a.md", path: "Notes/a.md", notebook: "Notes", fileType: "markdown" }, draft: "one", saved: "one", status: "clean" } as OpenTab;
+    await act(async () => setSession({ ...emptyWorkspaceSession(), tabs: [tab], activeTabId: tab.id }));
+    // Trigger 30s journal while the write stays pending.
+    await act(async () => context.mock.timers.tick(30_000));
+    assert.equal(pendingWrites.length, 1);
+    // A second identical snapshot while in flight must not send another IPC write.
+    window.dispatchEvent(new dom.window.Event("wheel"));
+    await act(async () => context.mock.timers.tick(30_000));
+    assert.equal(pendingWrites.length, 1, "identical snapshots deduplicate while async remember is in flight");
+    // Fail the first write; the next snapshot with the same content must retry.
+    await act(async () => { pendingWrites.shift()!.resolve({ saved: false, error: "busy" }); });
+    assert.deepEqual(errors, ["busy"]);
+    window.dispatchEvent(new dom.window.Event("wheel"));
+    await act(async () => context.mock.timers.tick(30_000));
+    assert.equal(pendingWrites.length, 1, "failed async remember allows the next tick to retry");
+    // Closing waits for the in-flight async remember to finish.
+    let flushDone = false;
+    const flushing = nativeFlush().then(() => { flushDone = true; });
+    await Promise.resolve();
+    assert.equal(flushDone, false, "onLeave waits for pending async recovery writes");
+    await act(async () => {
+      pendingWrites.shift()!.resolve({ saved: true });
+      await flushing;
+    });
+    assert.equal(flushDone, true);
+  } finally {
+    context.mock.timers.reset();
+    await act(async () => root.unmount());
+    delete window.liberaWorkspaces;
+    delete window.liberaPersistence;
+    globalThis.fetch = previousFetch;
+    dom.window.close();
+  }
+});

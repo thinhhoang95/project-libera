@@ -46,7 +46,12 @@ const { createUpdaterService } = require("./updater.cjs");
 const { createPreferencesOverlay } = require("./preferences-overlay.cjs");
 const { OPENROUTER_SPEECH_MODELS_URL, OPENROUTER_TRANSCRIPTION_MODELS_URL, createOpenRouterModelCatalog } = require("./openrouter-models.cjs");
 const { clearLoginCookie } = require("./login-cookies.cjs");
-const { writeWorkspaceRecovery, localWorkspaceRecoveryRoot } = require("./workspace-recovery.cjs");
+const {
+  writeWorkspaceRecovery,
+  writeWorkspaceRecoveryAsync,
+  flushWorkspaceRecovery,
+  localWorkspaceRecoveryRoot,
+} = require("./workspace-recovery.cjs");
 const { requestStateFlush } = require("./state-flush.cjs");
 const {
   contextStateRoot,
@@ -2374,16 +2379,17 @@ function installWindowControlHandlers() {
       event.returnValue = { saved: false, error: error.message };
     }
   });
-  ipcMain.on("workspaces:remember", (event, body, contextRoot) => {
+  ipcMain.handle("workspaces:remember", async (event, body, contextRoot) => {
     try {
       const stateRoot = checkpointRoot(event, contextRoot);
       const localRoot = localWorkspaceRecoveryRoot(getProfileUserData(), stateRoot);
-      writeWorkspaceRecovery(localRoot, body, stateRoot);
-      event.returnValue = { saved: true };
-    } catch (error) { event.returnValue = { saved: false, error: error.message }; }
+      await writeWorkspaceRecoveryAsync(localRoot, body, stateRoot);
+      return { saved: true };
+    } catch (error) { return { saved: false, error: error.message }; }
   });
   ipcMain.handle("workspaces:read-recovery", async (event, contextRoot) => {
     const localRoot = localWorkspaceRecoveryRoot(getProfileUserData(), checkpointRoot(event, contextRoot));
+    await flushWorkspaceRecovery(localRoot);
     try { return await fsp.readFile(path.join(localRoot, ".libera-workspaces-recovery.json"), "utf8"); }
     catch (error) { if (error.code === "ENOENT") return null; throw error; }
   });

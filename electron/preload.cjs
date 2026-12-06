@@ -112,7 +112,7 @@ contextBridge.exposeInMainWorld("liberaClipboard", {
 
 contextBridge.exposeInMainWorld("liberaWorkspaces", {
   checkpoint: (body, root) => ipcRenderer.sendSync("workspaces:checkpoint", body, root),
-  remember: (body, root) => ipcRenderer.sendSync("workspaces:remember", body, root),
+  remember: (body, root) => ipcRenderer.invoke("workspaces:remember", body, root),
   readRecovery: (root) => ipcRenderer.invoke("workspaces:read-recovery", root),
 });
 

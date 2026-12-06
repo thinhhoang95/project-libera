@@ -71,7 +71,7 @@ declare global {
     liberaPersistence?: { onFlush: (listener: () => Promise<void>) => () => void };
     liberaWorkspaces?: {
       checkpoint: (body: string, root: string) => { saved: boolean; error?: string };
-      remember?: (body: string, root: string) => { saved: boolean; error?: string };
+      remember?: (body: string, root: string) => { saved: boolean; error?: string } | Promise<{ saved: boolean; error?: string }>;
       readRecovery?: (root: string) => Promise<string | null>;
     };
     liberaDirectory?: {
