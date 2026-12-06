@@ -11,6 +11,7 @@ import {
   diskLinkSource,
   followLinkRewrites,
   hashText,
+  mayNameMoved,
   planMovedLinks,
   replanMovedNote,
   type AppliedLinkRewrite,
@@ -85,7 +86,10 @@ function sharedLinkSource(localOnly = false): LinkSource {
       for (const libraryPath of libraryPaths) {
         if (!sharedIn(libraryPath)) { local.push(libraryPath); continue; }
         const notebook = notebookOf(libraryPath);
-        if (!files.has(notebook)) files.set(notebook, new Set((await entriesOf(notebook)).filter((entry) => entry.kind !== "folder").map((entry) => entry.path)));
+        if (files.has(notebook)) continue;
+        // A shared notebook that cannot be listed (revoked, disconnected) leaves its links alone; the failure is cached for the pass, not retried per link.
+        try { files.set(notebook, new Set((await entriesOf(notebook)).filter((entry) => entry.kind !== "folder").map((entry) => entry.path))); }
+        catch (error) { console.error(`[shared-move-links] Could not list ${notebook}:`, error); files.set(notebook, new Set()); }
       }
       await disk.existence.check(local);
     },
@@ -106,7 +110,7 @@ function sharedLinkSource(localOnly = false): LinkSource {
       // The notebook's link index lags the live text (and never lists `/api/files/raw/` embeds, HTML anchors or chart data), so it does not narrow the
       // search. Every Markdown note the host lists is read (a few at a time) and kept only when its own text can name a moved item: it moved, it
       // holds a moved or arriving name, or a `%`, `&` or `\` that could spell one (the test the plan applies too).
-      const candidate = (file: string, content: string) => hint.was(file) !== file || hint.names.some((name) => content.includes(name)) || /[%&\\]/.test(content);
+      const candidate = (file: string, content: string) => hint.was(file) !== file || mayNameMoved(content, hint.names);
       const entries = (await entriesOf(notebook)).filter((entry) =>
         !localOnly
         && entry.kind !== "folder"
@@ -241,7 +245,7 @@ export async function followSharedMovedLinks(moves: readonly PathMove[], { local
     const local = await applyMovedLinks(plan.notes.filter((note) => !sharedIn(note.path)), replan);
     const shared = localOnly ? { applied: [], skipped: [] } : await applySharedNotes(plan.notes.filter((note) => sharedIn(note.path)), replan);
     const applied = [...local.applied, ...shared.applied];
-    const failures = await followLinkRewrites(applied, { history: (filePath) => !sharedIn(filePath) });
+    const failures = await followLinkRewrites(applied, { history: (filePath) => !sharedIn(filePath), replan });
     const skipped = [...plan.skipped, ...local.failed, ...shared.skipped];
     const broken = new Set([...local.failed, ...shared.skipped.filter((skip) => skip.reason === "unreadable")].map((skip) => skip.path));
     return {

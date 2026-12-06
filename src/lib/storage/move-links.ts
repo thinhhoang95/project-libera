@@ -335,7 +335,7 @@ async function blockedFrom(filePath: string, ownMigration: boolean, throughHost:
  * a single-quoted chart value writes `'` as `''`), or a chart block (whose
  * value may be folded over lines or written with a YAML escape).
  */
-function mayNameMoved(content: string, names: readonly string[]) {
+export function mayNameMoved(content: string, names: readonly string[]) {
   if (/[%&\\]/.test(content)) return true;
   if (names.some((name) => content.includes(name) || (name.includes("'") && content.includes(name.replace(/'/g, "''"))))) return true;
   return /^ {0,3}(?:`{3,}|~{3,})\s*chart\b/m.test(content);

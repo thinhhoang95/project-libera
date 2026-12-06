@@ -44,6 +44,8 @@ class StubHost {
   /** Paths whose text the host was asked to edit. */
   readonly edited: string[] = [];
   role = "editor";
+  /** Projects whose file list the host refuses (a revoked notebook). */
+  readonly failProjects = new Set<string>();
   /** Called after the host answered a read of a document's text: lets a test make a collaborator type in between. */
   afterRead: ((relative: string, count: number) => void) | null = null;
   private readonly reads = new Map<string, number>();
@@ -92,6 +94,7 @@ class StubHost {
         };
         if (request.headers.authorization !== `Bearer ${this.token}`) return send(404, { error: { code: "not-found", message: "No route." } });
         const url = new URL(request.url ?? "", "http://host");
+        if (/\/projects\/[^/]+\/file-entries$/.test(url.pathname) && [...this.failProjects].some((project) => url.pathname.includes(project))) return send(403, { error: { code: "forbidden", message: "Revoked." } });
         if (/\/projects\/[^/]+\/file-entries$/.test(url.pathname)) return send(200, { entries: this.entries() });
         if (url.pathname === "/docs/resolve") {
           const relative = (url.searchParams.get("path") ?? "").split("/").slice(1).join("/");
@@ -336,4 +339,32 @@ test("battery: every note is read once for a move, and only notes that name a mo
   assert.ok(!host.edited.includes("unrelated.md"), "a note that does not name the moved file is not written");
   assert.equal(host.texts.get("a/note.md"), "[other](../other.md)\n");
   assert.equal(host.texts.get("unindexed.md"), "[other](other.md)\n", "a note the index does not know yet is read");
+}));
+
+test("review-1206 F13: a link into a revoked shared notebook does not abort the pass; other links still follow", () => withShared(async ({ host, local, read, dataDir }) => {
+  const other = path.join(dataDir, "users", "admin", "Revoked");
+  mkdirSync(other, { recursive: true });
+  writeFileSync(path.join(other, ".libera-shared.json"), JSON.stringify({ projectId: "prj_revoked", serverUrl: "https://collab.example", accountId: "acc_me", manifestDocId: "doc_manifest", sharedAt: new Date().toISOString() }));
+  invalidateSharedNotebookCache();
+  host.failProjects.add("prj_revoked");
+  host.put("a/other.md", "# Other\n");
+  host.put("a/note.md", "[other](other.md)\n");
+  local("Local/n.md", "[shared](Shared/a/other.md) [gone](Revoked/x.md)\n");
+
+  const payload = await moveSharedFile("Shared/a/other.md", "Shared");
+
+  assert.equal(host.texts.get("a/note.md"), "[other](../other.md)\n");
+  assert.equal(read("Local/n.md"), "[shared](Shared/other.md) [gone](Revoked/x.md)\n");
+  assert.ok(linksOf(payload)?.rewritten.some((item) => item.path === "Local/n.md"));
+}));
+
+test("review-1206 F22: a shared note with a quote-escaped chart data path follows the moved data file", () => withShared(async ({ host }) => {
+  host.put("a/note.md", "```chart\ndata: 'it''s.csv'\ntype: bar\n```\n");
+  host.put("a/it's.csv", "x,y\n1,2\n");
+  host.put("b/keep.md", "keep\n");
+
+  await moveSharedFile("Shared/a/it's.csv", "Shared/b");
+
+  assert.match(host.texts.get("a/note.md")!, /\.\.\/b\/it''s\.csv/);
+  await assertNotebookSound("Shared");
 }));
