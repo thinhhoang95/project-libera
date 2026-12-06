@@ -912,7 +912,7 @@ export async function moveSharedFile(relativePath: string, destinationDirectory:
   const followed = sourcePath === nextPath ? { unfinished: [] as string[] } : await followCommittedChange(current.notebook, committed, { config });
   // Links and asset paths that opened the file, or that it wrote, follow it (shared notes through the host).
   // A batch (`deferLinks`) follows links once for all its files afterwards, so files moving together are not rewritten back and forth.
-  const linked = sourcePath === nextPath || options.deferLinks ? null : await (await import("@/lib/storage/shared-move-links")).followSharedMovedLinks([{ from: sourcePath, to: nextPath }]);
+  const linked = sourcePath === nextPath || options.deferLinks ? null : await (await import("@/lib/storage/shared-move-links")).followSharedMovedLinks(sharedMoveList(sourcePath, nextPath));
   const unfinished = [...followed.unfinished, ...(linked?.unfinished ?? [])];
   if (unfinished.length) {
     // The rewrites that were applied still ride on the error, so the other open tabs can be told (R-M3).
@@ -920,6 +920,13 @@ export async function moveSharedFile(relativePath: string, destinationDirectory:
   }
   const saved = await savedFile(nextPath, moving.size, () => readSharedText(nextPath, options).then((result) => result.text, () => undefined));
   return { ...saved, ...(linked && (linked.links.rewritten.length || linked.links.skipped.length || linked.links.unchecked.length) ? { links: linked.links } : {}) };
+}
+
+/** A file's move for link rewriting; a note's Python sidecar moves with it, so links to the `.py` follow too (as a local move does). */
+function sharedMoveList(from: string, to: string): { from: string; to: string }[] {
+  const moves = [{ from, to }];
+  if (getFileType(from.split("/").at(-1) ?? "") === "markdown" && getFileType(to.split("/").at(-1) ?? "") === "markdown" && pythonSidecarPath(from) !== pythonSidecarPath(to)) moves.push({ from: pythonSidecarPath(from), to: pythonSidecarPath(to) });
+  return moves;
 }
 
 /** The manifest file ID at a Libera path, or undefined when the list cannot be read or has nothing there. */
@@ -1248,6 +1255,7 @@ export async function copyFileIntoSharedDirectory(relativePath: string, destinat
   let keyMap = new Map<string, string>();
   let pdfSeed: import("./protocol/pdf").PdfImportRequest | undefined;
   let copiedImages = 0;
+  let copiedImageSources: Record<string, string> = {};
   const ownFigures: string[] = [];
   let placed: FileOpResult;
   try {
@@ -1300,6 +1308,7 @@ export async function copyFileIntoSharedDirectory(relativePath: string, destinat
       }
       content = rewriteMarkdownImageSources(content, imageSources);
       copiedImages = createdAssets.length;
+      copiedImageSources = imageSources;
       if (missing) unfinished.push({ step: "images", status: "held", message: `${missing} image${missing === 1 ? "" : "s"} the note links to could not be found, so ${missing === 1 ? "it stays" : "they stay"} linked to the original's location.` });
     }
 
@@ -1371,7 +1380,7 @@ export async function copyFileIntoSharedDirectory(relativePath: string, destinat
     }
     if (fileType === "image") await copyLocal("The annotations", imageAnnotationsPath(current.notebook, current.pathParts), imageAnnotationsPath(destination.notebook, placedParts));
     if (DEFINITIONS_FILE_TYPES.some((type) => type === fileType)) await copyLocal("The definitions", definitionsPath(current.notebook, current.pathParts), definitionsPath(destination.notebook, placedParts));
-    await step("reviews", "The review comments", () => copyReviewPath(relativePath, placedPath, keyMap.size ? (text) => rewriteCitationKeys(text, keyMap).text : undefined));
+    await step("reviews", "The review comments", () => copyReviewPath(relativePath, placedPath, keyMap.size || Object.keys(copiedImageSources).length ? (text) => { const withImages = Object.keys(copiedImageSources).length ? rewriteMarkdownImageSources(text, copiedImageSources) : text; return keyMap.size ? rewriteCitationKeys(withImages, keyMap).text : withImages; } : undefined));
   }
   if (references && keyMap.size) references.drafts.push({ path: placedPath, map: Object.fromEntries(keyMap) });
 
