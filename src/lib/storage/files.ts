@@ -160,7 +160,17 @@ export async function createMarkdownFile(
     throw new StorageError("File already exists.", 409);
   }
 
-  await writeFile(targetPath, content, "utf8");
+  // Under the name's lock, the records check and the publication are one step: a name that still holds the
+  // records of a file that was there before is refused (the note would inherit them), and a file that
+  // arrived meanwhile is never replaced.
+  await withPathLocks([targetPath], async () => {
+    await assertNoLeftoverRecords(safeNotebook, targetParts, assertSupportedFileName(safeName), false, undefined, "create");
+    try { await writeFileExclusively(targetPath, Buffer.from(content, "utf8")); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new StorageError("File already exists.", 409);
+      throw error;
+    }
+  });
   notifySearchChanges([relativeFilePath(safeNotebook, targetParts)]);
 
   return readLiberaFile(relativeFilePath(safeNotebook, targetParts));
@@ -703,7 +713,15 @@ export async function createFolder(parentPath: string, name: string) {
     throw new StorageError("Folder already exists.", 409);
   }
 
-  await mkdir(targetPath);
+  // Under the name's lock: a name that still holds the records of files that were there before is refused.
+  await withPathLocks([targetPath], async () => {
+    await assertNoLeftoverFolderRecords(parent.notebook, [...parent.pathParts, safeName]);
+    try { await mkdir(targetPath); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new StorageError("Folder already exists.", 409);
+      throw error;
+    }
+  });
 
   return getTree();
 }
