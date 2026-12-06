@@ -1229,13 +1229,14 @@ async function stageItem(journal: Journal, index: number, item: JournalItem, bat
  * `_assets` folders it made once they are empty. An item staging never began is left entirely
  * alone: whatever is at its planned paths is not this migration's.
  */
-async function discardItem(journal: Journal, index: number, item: JournalItem) {
+async function discardItem(journal: Journal, index: number, item: JournalItem, inUse?: (target: string) => boolean) {
   if (!item.stagingBegan && !item.images) { delete item.method; return; }
   await rm(stagedPath(journal, index, item), { force: true, recursive: true }).catch(() => undefined);
   await rm(`${stagedPath(journal, index, item)}.tmp`, { force: true }).catch(() => undefined);
-  for (const created of [...(item.createdImages ?? []), ...(item.images?.created ?? [])]) await rm(created, { force: true }).catch(() => undefined);
+  // What a note of the batch that moved (or is moving) already uses (a shared image, a reused bundle) stays.
+  for (const created of [...(item.createdImages ?? []), ...(item.images?.created ?? [])]) if (!inUse?.(created)) await rm(created, { force: true }).catch(() => undefined);
   // A bundle folder this staging made (named exclusively, so it is the migration's), with whatever it holds; a reused one is its first note's.
-  for (const bundle of item.bundles ?? []) if (!bundle.reused) await rm(bundle.destination, { force: true, recursive: true }).catch(() => undefined);
+  for (const bundle of item.bundles ?? []) if (!bundle.reused && !inUse?.(bundle.destination)) await rm(bundle.destination, { force: true, recursive: true }).catch(() => undefined);
   const assets = path.join(notebookPath(item.to.split("/")[0]), MARKDOWN_ASSETS_DIR);
   for (const directory of item.ownedDirectories ?? []) {
     // The folder did not exist when planned, but a sync client or the user can
@@ -1262,6 +1263,23 @@ async function bundleProblems(item: JournalItem) {
     for (const problem of await verifyHtmlBundle(bundle, "source")) problems.push(`${item.from}: ${path.basename(bundle.source)}/${problem}`);
   }
   return problems;
+}
+
+/** Whether a note that is not pending (published or finished) uses `target`: a reused bundle copy, or an image its text now points at. */
+function usedByMovedItem(journal: Journal, states: ItemState[], skip: number, target: string) {
+  const normal = (value: string) => value.replace(/\\/g, "/");
+  const file = normal(target);
+  const parts = file.split("/");
+  return journal.items.some((other, at) => {
+    if (at === skip || !states[at] || states[at] === "pending") return false;
+    if ((other.bundles ?? []).some((bundle) => normal(bundle.destination) === file)) return true;
+    return Object.values(other.images?.imageSources ?? {}).some((address) => {
+      let decoded = address.split(/[?#]/)[0];
+      try { decoded = decodeURIComponent(decoded); } catch { /* Used as written. */ }
+      const tail = decoded.split("/");
+      return tail.at(-1) === parts.at(-1) && (tail.at(-2) ?? "") === (parts.at(-2) ?? "");
+    });
+  });
 }
 
 /** Before a note is published: its copied HTML bundles are whole, or nothing of it moves. */
@@ -2087,7 +2105,7 @@ async function runMoving(journal: Journal, continueRemaining: boolean): Promise<
     await saveJournal(journal);
     for (const { item, index } of order) {
       if (states[index] === "pending" && !continueRemaining) {
-        await discardItem(journal, index, item);
+        await discardItem(journal, index, item, (target) => usedByMovedItem(journal, states, index, target));
         continue;
       }
       try { states[index] = await moveItem(journal, index, item, states[index]); }
