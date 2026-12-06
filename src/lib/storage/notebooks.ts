@@ -244,7 +244,7 @@ export async function followAssetAddresses(from: string, to: string, links?: Lib
  */
 async function assertNoLeftoverNotebookRecords(nextName: string, own: boolean, action = "rename") {
   const records = await destinationRecords();
-  if (records.blocker) throw new StorageError(`${nextName} can't be checked for records of a notebook that was there before: ${records.blocker} Then rename again.`, 409);
+  if (records.blocker) throw new StorageError(`${nextName} can't be checked for records of a notebook that was there before: ${records.blocker}`, 409);
   const names = await records.atNotebook(nextName, own);
   if (!names.length) return;
   const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];

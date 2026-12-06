@@ -21,7 +21,7 @@ function rebindFields(outcome: RootRebindOutcome | undefined) {
   if (!outcome) return {};
   const { links, unfinished, moved } = outcome;
   return {
-    ...(moved.length ? { moved } : {}),
+    ...(moved.length ? { rebindMoved: moved } : {}),
     ...(links.rewritten.length || links.skipped.length || links.unchecked.length ? { links } : {}),
     ...(unfinished.length ? { unfinished: [{ step: "links" as const, status: "failed" as const, message: unfinished.join("; ") }] } : {}),
   };

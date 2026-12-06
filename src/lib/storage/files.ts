@@ -1,14 +1,12 @@
 import { migrateImageAnnotationDirectory, migrateImageAnnotations, migratePdfAnnotationDirectory, migratePdfAnnotations, updatePdfCommentThreads, writePdfAnnotations } from "./annotations";
 import { moveReviewPath, moveReviewPaths, deleteReviewPath, copyReviewPath } from "./markdown-reviews";
-import { discardReviewsAt, discardReviewsUnder, hasReviewEntry, listReviewEntryPaths, transformReviewBaselines, withMovedReview, withMovedReviewsUnder } from "@/lib/agent/review-store";
+import { discardReviewsAt, discardReviewsUnder, hasReviewEntry, transformReviewBaselines, withMovedReview, withMovedReviewsUnder } from "@/lib/agent/review-store";
 import { reviewIndexBlocker } from "./destination-records";
 import { rewriteMarkdownImageSources } from "@/lib/markdown-image-sources";
 import { rewriteCitationKeys } from "@/lib/references/citation-syntax";
 import { isEmptyReview, type ReviewDocument } from "@/lib/markdown-review";
-import { inspectReviewDocuments, inspectReviewKeys } from "./review-files";
-import { readWorkspaceMetadata } from "./workspace-metadata";
-import { detachReferenceAttachments, inspectReferenceLibrary, moveReferenceAttachments } from "./references";
-import { libraryNotebookNames } from "./library-links";
+import { inspectReviewDocuments } from "./review-files";
+import { detachReferenceAttachments, moveReferenceAttachments } from "./references";
 import { followMovedLinks, noteCommittedMoves } from "./move-links";
 import { dropPathKeyedStores, followPathKeyedStores } from "./path-keyed-stores";
 import { rewriteMovedPaths } from "@/lib/move-rewrites";
@@ -31,7 +29,6 @@ import {
   assertCanCreateParents,
   assertDirectoryExists,
   copyFileIfExists,
-  holdsFiles,
   isCaseOnlyRename,
   moveFileWithoutReplacing,
   pathExists,
