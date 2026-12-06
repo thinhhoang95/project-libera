@@ -4,7 +4,8 @@ import { isEmptyReview, type ReviewDocument } from "@/lib/markdown-review";
 import { legacyPythonSidecarPath } from "@/lib/python/sidecar";
 import { bibTetherStatePath, readTetherTarget } from "@/lib/references/bib-tether";
 import { foldedFileName } from "@/lib/storage/file-names";
-import { pathExists } from "@/lib/storage/fs-utils";
+import { holdsFiles, pathExists } from "@/lib/storage/fs-utils";
+import { pythonCodeAt } from "@/lib/storage/markdown-assets";
 import { filePathFromParts, getStateRoot, referenceLibraryPath, relativeFilePath, splitFilePath } from "@/lib/storage/paths";
 import { libraryNotebookNames } from "@/lib/storage/library-links";
 import { readOrphans } from "@/lib/storage/pdf-sidecars";
@@ -99,11 +100,11 @@ export async function destinationRecords() {
   // A damaged library or tether file is not a blocker for every path (Check Notebook reports it for its own notebook and calls it
   // unverified elsewhere): it only holds back the paths its bytes still name, or all of them when even the bytes can't be read.
   const damagedStores: { label: string; mentions: (relative: string) => Promise<boolean> }[] = [];
-  const damagedStore = (label: string, file: string, notebook: string) => {
-    let text: Promise<string | null> | undefined;
+  const damagedStore = async (label: string, file: string, notebook: string) => {
+    // Read now (a damaged store is rare and small): bytes that can't be read say nothing about any path, so the store is a blocker, not a match for every candidate (name allocation would never end).
+    const raw = await readFile(file, "utf8").then(normalizedText, () => null);
+    if (raw === null) unreadable.push(label);
     damagedStores.push({ label, mentions: async (relative) => {
-      text ??= readFile(file, "utf8").then(normalizedText, () => null);
-      const raw = await text;
       if (raw === null) return true;
       const inside = relative.startsWith(`${notebook}/`) ? relative.slice(notebook.length + 1) : "";
       return raw.includes(normalizedText(relative)) || (inside !== "" && raw.includes(normalizedText(inside)));
@@ -111,10 +112,10 @@ export async function destinationRecords() {
   };
   for (const library of await libraryNotebookNames()) {
     const inspected = await inspectReferenceLibrary(library).catch((error: unknown) => ({ damaged: error instanceof Error ? error.message : String(error) }));
-    if ("damaged" in inspected) damagedStore(`The reference library of ${library} (${inspected.damaged})`, referenceLibraryPath(library), library);
+    if ("damaged" in inspected) await damagedStore(`The reference library of ${library} (${inspected.damaged})`, referenceLibraryPath(library), library);
     else for (const entry of Object.values(inspected.library?.entries ?? {})) for (const attachment of entry.attachments) if (attachment.kind !== "url") attached.add(attachment.path);
     const tether = await readTetherTarget(library).catch((error: unknown) => ({ damaged: error instanceof Error ? error.message : String(error) }));
-    if (tether && "damaged" in tether) damagedStore(`The .bib tether of ${library} (${tether.damaged})`, bibTetherStatePath(library), library);
+    if (tether && "damaged" in tether) await damagedStore(`The .bib tether of ${library} (${tether.damaged})`, bibTetherStatePath(library), library);
     else if (tether && "libraryPath" in tether) tethered.add(tether.libraryPath);
   }
   // The agent's undo history: restoring a run writes the file back at its path.
@@ -155,7 +156,7 @@ export async function destinationRecords() {
      * whose folder is not there): stars, tags, review comments, pending agent changes, undo history, reference attachments, a
      * .bib tether, set-aside side files. `own`: the notebook is the one being renamed under another spelling of the name.
      */
-    async atNotebook(notebook: string, own = false): Promise<string[]> {
+    async atNotebook(notebook: string, own = false, scope?: { notebook: string; hostOwned?: (kind: string) => boolean }): Promise<string[]> {
       const exact = own;
       const kept = new Set<string>();
       if (reviewKeys.damaged !== undefined) kept.add("review comments");
@@ -173,8 +174,24 @@ export async function destinationRecords() {
       if (tagged.hasUnder(notebook, exact)) kept.add("tags");
       if (attached.hasUnder(notebook, exact)) kept.add("reference attachment");
       if (tethered.hasUnder(notebook, exact)) kept.add(".bib tether");
-      if (!own && [...(await setAsideFor(notebook).catch(() => new Map<string, PathSet>()))].some(([, paths]) => paths.hasUnder(notebook, false))) kept.add("set-aside side file");
+      if (!own && [...(await setAsideFor(scope?.notebook ?? notebook).catch(() => new Map<string, PathSet>()))].some(([kind, paths]) => !scope?.hostOwned?.(kind) && paths.hasUnder(notebook, false))) kept.add("set-aside side file");
       for (const store of damagedStores) if (await store.mentions(`${notebook}/`)) kept.add(`${store.label} may hold records here`);
+      return [...kept];
+    },
+    /**
+     * The names of the records still kept for any file under a folder path (a folder rename, or a name picked for an archived
+     * folder): the same stores and folded-name reading as `at`, over every path below `parts`. `ownSidecars`: the name is the
+     * folder's own under another spelling. `incomingNotes`: the paths the moving folder's notes will take, whose Python code may be there.
+     */
+    async atFolder(notebook: string, parts: string[], options: DestinationOptions & { incomingNotes?: string[] } = {}): Promise<string[]> {
+      const own = options.ownSidecars === true;
+      const kept = new Set(await this.atNotebook(relativeFilePath(notebook, parts), own, { notebook, hostOwned: options.hostOwned }));
+      if (!own) {
+        for (const kind of SIDECAR_KINDS) {
+          if (!kind.cache && !options.hostOwned?.(kind.id) && await holdsFiles(kind.directoryPath(notebook, parts))) kept.add(RECORD_NAMES[kind.id] ?? kind.id);
+        }
+        if (!options.hostOwned?.("python") && (await pythonCodeAt(options.incomingNotes ?? [])).length) kept.add(RECORD_NAMES.python);
+      }
       return [...kept];
     },
     /** The names of the records still at `parts` of `notebook`; empty when the path is free of them. */

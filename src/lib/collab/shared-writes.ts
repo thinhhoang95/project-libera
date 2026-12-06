@@ -74,6 +74,8 @@ import { canWriteSubdoc } from "./protocol/roles";
 import { SharedDocumentError, sharedManifestPath, sharedNotebookMarker } from "./shared-notebook";
 
 /** How long a save waits for the folder's writer before answering from what it knows. */
+/** The most names tried for a copy (`name-1`, `name-2`, ...) before giving up. */
+const MAX_COPY_NAME_ATTEMPTS = 500;
 const ARRIVAL_WAIT_MS = 1_000;
 const ARRIVAL_CHECK_MS = 50;
 
@@ -1047,7 +1049,7 @@ export async function renameSharedFolder(relativePath: string, name: string, opt
   const reviewed = listed.filter((entry) => manifestPathBelow(entry.path, sourcePath) !== null);
   // The paths the folder's notes will take, whose Python code may already be there (as the local rename passes them).
   const incomingNotes = reviewed.filter((entry) => entry.kind !== "folder" && getFileType(entry.path.split("/").at(-1) ?? "") === "markdown").map((entry) => `${nextPath}/${manifestPathBelow(entry.path, sourcePath)}`);
-  if (sourcePath !== nextPath) await assertNoLeftoverFolderRecords(current.notebook, parts, false, incomingNotes);
+  if (sourcePath !== nextPath) await assertNoLeftoverFolderRecords(current.notebook, parts, false, incomingNotes, (kind) => hostOwnsSideFile(kind, current.notebook));
   const config = hostConfig(sourcePath, options);
   // The host renames the folder only if it still holds exactly the entries listed here.
   const result = await host(sourcePath, () => fileOp(source.projectId, { op: "rename", path: source.path, to: parts.join("/"), ...(sourcePath === nextPath ? {} : { expectedDescendantIds: reviewed.map((entry) => entry.fileId) }) }, config));
@@ -1203,10 +1205,11 @@ export async function copyFileIntoSharedDirectory(relativePath: string, destinat
   const stem = path.basename(requestedName, requestedExtension);
   let parts: string[];
   for (let index = 0; ; index += 1) {
+    if (index > MAX_COPY_NAME_ATTEMPTS) throw new StorageError(`No free name was found for ${requestedName} after ${MAX_COPY_NAME_ATTEMPTS} tries. Check the notebook, then try again.`, 409);
     const candidate = [...destination.pathParts, index ? `${stem}-${index}${requestedExtension}` : requestedName];
     if (taken.has(manifestPathKey(relativeFilePath(destination.notebook, candidate)))) continue;
     if (await pathExists(itemPath(destination.notebook, candidate))) continue;
-    if ((await records.at(destination.notebook, candidate, fileType)).length || manifestCompanionRecords(listedPaths, destination.notebook, candidate, fileType).length) continue;
+    if ((await records.at(destination.notebook, candidate, fileType, { hostOwned: (kind) => hostOwnsSideFile(kind, destination.notebook) })).length || manifestCompanionRecords(listedPaths, destination.notebook, candidate, fileType).length) continue;
     parts = candidate;
     break;
   }

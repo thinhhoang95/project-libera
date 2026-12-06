@@ -643,8 +643,8 @@ async function leftoverRecords(notebook: string, parts: string[], fileType: stri
  * there before (deleted outside the app): refused like a file move, before
  * anything moves. `ownSidecars`: the name is the folder's own under another spelling.
  */
-export async function assertNoLeftoverFolderRecords(notebook: string, parts: string[], ownSidecars = false, incomingNotes: string[] = []) {
-  const names = await leftoverFolderRecords(notebook, parts, ownSidecars, incomingNotes);
+export async function assertNoLeftoverFolderRecords(notebook: string, parts: string[], ownSidecars = false, incomingNotes: string[] = [], hostOwned?: (kind: string) => boolean) {
+  const names = await leftoverFolderRecords(notebook, parts, ownSidecars, incomingNotes, hostOwned);
   if (!names.length) return;
   const list = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
   throw new StorageError(`${relativeFilePath(notebook, parts)} still has the ${list} of files that were there before. Check the notebook to give them to a file or remove them, then rename again.`, 409);
@@ -654,31 +654,11 @@ export async function assertNoLeftoverFolderRecords(notebook: string, parts: str
  * What records of files that were there before a folder name still holds (assertNoLeftoverFolderRecords). Reads only.
  * `incomingNotes`: the paths the moving folder's notes will take, whose Python code may already be there.
  */
-async function leftoverFolderRecords(notebook: string, parts: string[], ownSidecars = false, incomingNotes: string[] = []) {
-  const prefix = `${relativeFilePath(notebook, parts)}/`;
-  const kept = new Set<string>();
-  if (!ownSidecars && (await pythonCodeAt(incomingNotes)).length) kept.add(RECORD_NAMES.python);
-  if (!ownSidecars) {
-    for (const kind of SIDECAR_KINDS) {
-      if (!kind.cache && await holdsFiles(kind.directoryPath(notebook, parts))) kept.add(RECORD_NAMES[kind.id] ?? kind.id);
-    }
-  }
-  const reviews = await inspectReviewKeys(getStateRoot());
-  if (reviews.damaged) kept.add("review comments");
-  for (const key of new Set(reviews.keys.filter((candidate) => candidate.startsWith(prefix)))) {
-    const documents = await inspectReviewDocuments<ReviewDocument>(getStateRoot(), key);
-    if (!documents || !documents.every(isEmptyReview)) { kept.add("review comments"); break; }
-  }
-  if ((await listReviewEntryPaths()).paths.some((candidate) => candidate.startsWith(prefix))) kept.add("pending agent changes");
-  const metadata = await readWorkspaceMetadata();
-  if (metadata.starredFilePaths.some((candidate) => candidate.startsWith(prefix))) kept.add("star");
-  if (Object.keys(metadata.fileTags).some((candidate) => candidate.startsWith(prefix))) kept.add("tags");
-  for (const library of await libraryNotebookNames()) {
-    const inspected = await inspectReferenceLibrary(library).catch(() => null);
-    if (!inspected || "damaged" in inspected) continue;
-    if (Object.values(inspected.library?.entries ?? {}).some((entry) => entry.attachments.some((attachment) => attachment.kind !== "url" && attachment.path.startsWith(prefix)))) { kept.add("reference attachment"); break; }
-  }
-  return [...kept];
+async function leftoverFolderRecords(notebook: string, parts: string[], ownSidecars = false, incomingNotes: string[] = [], hostOwned?: (kind: string) => boolean) {
+  // The one reader of destination records (destination-records.ts): fail-closed on a store that can't be read, names compared folded.
+  const records = await destinationRecords();
+  if (records.blocker) throw new LeftoverRecordsError(records.blocker, 409);
+  return records.atFolder(notebook, parts, { ownSidecars, incomingNotes, hostOwned });
 }
 
 function suggestedCopyName(name: string) {
@@ -829,6 +809,7 @@ export async function archiveFolder(relativePath: string) {
     const indexBlocker = await reviewIndexBlocker();
     if (indexBlocker) throw new StorageError(indexBlocker, 409);
     for (let index = 1; (await leftoverFolderRecords(current.notebook, [ARCHIVE_DIR, available.name], false, incoming(available.name))).length; index += 1) {
+      if (index > MAX_NAME_ATTEMPTS) throw new StorageError(`No free archive name was found for ${currentName} after ${MAX_NAME_ATTEMPTS} tries. Check the notebook, then try again.`, 409);
       available = await findAvailableDirectoryPath(archiveDirectoryPath, `${currentName}-${index}`);
     }
     const nextParts = [ARCHIVE_DIR, available.name];
