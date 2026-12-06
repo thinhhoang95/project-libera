@@ -18,6 +18,7 @@ import {
 import { rawFileSourcePath } from "@/lib/markdown-image-sources";
 import { MARKDOWN_ASSETS_DIR } from "@/lib/storage/constants";
 import { StorageError } from "@/lib/storage/errors";
+import { foldedFileName } from "@/lib/storage/file-names";
 import { assertMarkdownFileName } from "@/lib/storage/file-types";
 import { markdownAssetSourceTarget, rawFileDiskPath } from "@/lib/storage/markdown-assets";
 import { assertNotMigrating } from "@/lib/storage/migration-fence";
@@ -484,7 +485,8 @@ export async function verifyHtmlBundle(record: HtmlBundleRecord, side: "source" 
     if (!stats) { if (side === "destination") problems.push(`${file.path} (missing)`); continue; }
     if (!stats.isFile() || stats.size !== file.size || await fileSha256(memberPath(root, file.path)).catch(() => "") !== file.hash) problems.push(`${file.path} (changed)`);
   }
-  if (side === "source") {
+  // A lone page (key `file:`) records its parent folder as the source but only the page as a member: its neighbours are not its to inventory.
+  if (side === "source" && !record.key.startsWith("file:")) {
     const known = new Set(record.files.map((file) => file.path));
     for (const file of await bundleFiles(root, false)) if (!known.has(file.path)) problems.push(`${file.path} (added after it was copied)`);
   }
@@ -518,7 +520,7 @@ export async function copyHtmlEmbedForNote(from: string, source: string, to: str
     ? path.dirname(markdownAssetPath(sourceNotebook, `${folderParts.join("/")}/placeholder`).targetPath)
     : path.dirname(rawFileDiskPath(pagePath));
   const stem = scope.file ? scope.file.replace(/\.[^.]+$/, "") : (folderParts.at(-1) ?? "page").replace(/@html$/, "");
-  const sharedSource = isSharedNotebookPath(`${sourceNotebook}/${MARKDOWN_ASSETS_DIR}`);
+  const sharedSource = isSharedNotebookPath(scope.file ? pagePath : `${sourceNotebook}/${MARKDOWN_ASSETS_DIR}`);
   // A shared notebook's bundle is read from the collaboration host (its manifest and bytes), not from a working copy that can lag:
   // `authority` holds the members' bytes. Null when there is no shared authority to ask (the disk is the only copy).
   let authority: Map<string, Buffer> | null = null;
@@ -531,7 +533,7 @@ export async function copyHtmlEmbedForNote(from: string, source: string, to: str
       for (const entry of entries) {
         if (entry.kind === "folder") continue;
         const full = entry.path;
-        const relative = scope.file ? (full === pagePath ? scope.file : null) : full.startsWith(`${sourceNotebook}/${prefix}`) ? full.slice(sourceNotebook.length + 1 + prefix.length) : null;
+        const relative = scope.file ? (foldedFileName(full) === foldedFileName(pagePath) ? scope.file : null) : full.startsWith(`${sourceNotebook}/${prefix}`) ? full.slice(sourceNotebook.length + 1 + prefix.length) : null;
         if (!relative || relative.split("/").some((part) => JUNK_NAMES.has(part) || part.startsWith("."))) continue;
         const body = await readSharedAuthorityEntry(entry);
         if (!body) throw new StorageError(`${full} left the shared notebook while it was being read, so ${pagePath} was not copied. Try again.`, 409);
