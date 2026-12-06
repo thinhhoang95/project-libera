@@ -963,7 +963,7 @@ export async function copyFileToDirectory(
 ) {
   await ensureAdminRoot();
   const current = splitFilePath(relativePath);
-  const destination = splitDirectoryPath(destinationDirectory);
+  const destination = await splitListedDirectoryPath(destinationDirectory);
   const requestedName = destinationName?.trim()
     ? assertSafeSegment(destinationName, "File name")
     : suggestedCopyName(current.name);
@@ -1044,7 +1044,14 @@ export async function copyFileToDirectory(
   // mapped as for a move, and the copied review's snapshot follows the same key map.
   const references = await copyCitedReferences(current.notebook, destination.notebook, relativePath, copyPath);
   const keys = references?.drafts.find((draft) => draft.path === copyPath)?.map;
-  await copyReviewPath(relativePath, copyPath, keys ? (text) => rewriteCitationKeys(text, new Map(Object.entries(keys))).text : undefined);
+  const copiedImages = images?.imageSources;
+  const reviewSnapshot = keys || (copiedImages && Object.keys(copiedImages).length)
+    ? (text: string) => {
+        const withImages = copiedImages ? rewriteMarkdownImageSources(text, copiedImages) : text;
+        return keys ? rewriteCitationKeys(withImages, new Map(Object.entries(keys))).text : withImages;
+      }
+    : undefined;
+  await copyReviewPath(relativePath, copyPath, reviewSnapshot);
   // A copy is a new file: no reference is attached to it, and the original keeps its references.
   notifySearchChanges([copyPath]);
   return withReferences(await readLiberaFile(copyPath), references);

@@ -11,6 +11,7 @@ import { assertNotMigrating, itemLibraryPath } from "@/lib/storage/migration-fen
 import { followMovedLinks, type PathMove } from "@/lib/storage/move-links";
 import { assertDirectoryExists, pathExists } from "@/lib/storage/fs-utils";
 import { assertSupportedFileName } from "@/lib/storage/file-types";
+import { pythonSidecarPath } from "@/lib/python/sidecar";
 import { filePathFromParts, itemPath, splitDirectoryPath, splitFilePath } from "@/lib/storage/paths";
 import type { LiberaFileMovePayload, LiberaLinkRewrites, LiberaMoveStep } from "@/lib/types";
 
@@ -326,6 +327,8 @@ export async function moveFilesToDirectory(rawItems: BatchItem[], rawDestination
   return result;
 }
 
+const isMarkdownPath = (filePath: string) => { try { return assertSupportedFileName(filePath.split("/").at(-1) ?? "") === "markdown"; } catch { return false; } };
+
 /**
  * The links step of a local batch, once, for every file that moved (also when
  * a later file stopped the batch: those that moved still need their links).
@@ -336,7 +339,13 @@ async function followBatchLinks(result: BatchMoveResult, follow: NonNullable<Bat
   if (!result.moved.length) return;
   // Every file that moved takes part, those that ended unfinished (payload null) included: their links need to follow too,
   // and the result's `links` is how the app tells the tabs of those files.
-  const { links, unfinished } = await follow(result.moved.map(({ from, to }) => ({ from, to })));
+  // A moved note's Python script moves with it: a link to the `.py` follows too (as a single move's does).
+  const moves: PathMove[] = [];
+  for (const { from, to } of result.moved) {
+    moves.push({ from, to });
+    if (isMarkdownPath(from) && isMarkdownPath(to) && pythonSidecarPath(from) !== pythonSidecarPath(to)) moves.push({ from: pythonSidecarPath(from), to: pythonSidecarPath(to) });
+  }
+  const { links, unfinished } = await follow(moves);
   for (const entry of result.moved) {
     const own = links.rewritten.find((note) => note.path === entry.to);
     if (!own || !entry.payload) continue;
