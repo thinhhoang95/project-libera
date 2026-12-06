@@ -319,7 +319,7 @@ async function collect(notebook: string, repair: RepairPlan, options: CleanupOpt
   const partial = new Set(report.checks.filter((check) => check.status === "incomplete" || check.status === "failed").map((check) => check.id));
   // Records of a name Try to fix did not pair though a file has the name, and why: several files have it (one of them may be the file; held), or the one file has records of its own
   // (`own`: stale when the record names the bytes it was made for and no file has them), or Try to fix could not read a store or found two copies (held, with that said).
-  const named = new Map(repair.unmatched.filter((item) => item.candidates.length).map((item) => [item.from, item.reason] as const));
+  const named = new Map(repair.unmatched.filter((item) => item.candidates.length && item.reason !== "elsewhere").map((item) => [item.from, item.reason] as const));
   const clearable: Array<IntegrityFinding & { clear: CleanupAction[] }> = [];
   const holds = new Map<HoldReason, number>();
   const hold = (reason: HoldReason) => holds.set(reason, (holds.get(reason) ?? 0) + 1);
