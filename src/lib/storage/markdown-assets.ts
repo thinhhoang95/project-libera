@@ -562,14 +562,18 @@ export function notebookAssetReferenceKeys(notebook: string, documentPath: strin
  * connected on this computer may hold such notes: it can't be searched, so it
  * can't be said that nothing there shows the image.
  */
-export async function rawEmbedsInOtherNotebooks(notebook: string, { includeOwn = false }: { includeOwn?: boolean } = {}) {
+export async function rawEmbedsInOtherNotebooks(notebook: string, { includeOwn = false, excludeDocumentPath }: { includeOwn?: boolean; excludeDocumentPath?: string } = {}) {
   if (offlineLinkedFolderNames().length) return null;
   const embeds = new Set<string>();
   for (const other of await libraryNotebookNames()) {
     if (other === notebook && !includeOwn) continue;
     const { documents, complete } = await readMarkdownAssetDocuments(other).catch(() => ({ documents: [] as MarkdownDocument[], complete: false }));
     if (!complete) return null;
-    for (const document of documents) for (const raw of libraryAddressedPaths(document.documentPath, document.content)) embeds.add(assetPathKey(raw));
+    for (const document of documents) {
+      // The note being edited is judged by its next text, not its saved copy.
+      if (other === notebook && excludeDocumentPath !== undefined && document.documentPath === excludeDocumentPath) continue;
+      for (const raw of libraryAddressedPaths(document.documentPath, document.content)) embeds.add(assetPathKey(raw));
+    }
   }
   return embeds;
 }
@@ -1063,7 +1067,13 @@ export async function copyMarkdownImageAssets(from: string, to: string, markdown
   // A moved editor can have images in an unsaved draft. Carry its uploads too
   // and return their URL map so the draft follows the move without being saved.
   if (includeOwnedUploads) {
+    // Sanitized note names can collide (`A/doc.md`, `B/doc.md` share `_assets/doc`): when another note
+    // could own the folder, only what this note references is copied (same guard as the cleanup).
+    const siblings = await readMarkdownAssetDocuments(splitFilePath(from).notebook).catch(() => null);
     for (const prefix of ownedPrefixes(from)) {
+      const ambiguous = !siblings?.complete || siblings.documents.some((other) => other.documentPath !== from &&
+        [...ownedPrefixes(other.documentPath)].some((owned) => assetPathKey(owned) === assetPathKey(prefix)));
+      if (ambiguous) continue;
       const directory = path.dirname(markdownAssetPath(splitFilePath(from).notebook, `${prefix}/placeholder`).targetPath);
       if (!(await pathExists(directory))) continue;
       for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -1452,7 +1462,7 @@ async function removeBundleOf({ documentPath, notebook, assetPath, nextMarkdown,
   return withBundleTurn(notebook, async () => {
     const own = notebookAssetReferenceKeys(notebook, documentPath, nextMarkdown ?? "");
     const scan = await readMarkdownAssetDocuments(notebook);
-    const elsewhere = await rawEmbedsInOtherNotebooks(notebook, { includeOwn: true });
+    const elsewhere = await rawEmbedsInOtherNotebooks(notebook, { includeOwn: true, excludeDocumentPath: documentPath });
     const key = `${assetPathKey(bundle)}/`;
     const shown = (keys: Iterable<string>) => [...keys].some((reference) => reference.startsWith(key));
     if (!scan.complete || !elsewhere || shown(own) || isShownByAddress(elsewhere, `${notebook}/${assetPath}`) ||
