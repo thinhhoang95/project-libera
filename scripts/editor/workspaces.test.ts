@@ -381,6 +381,10 @@ test("active workspace tracks file operations, persists them, and owns uploads t
       if (init?.method === "PUT") { disk = parseWorkspaceLibrary(JSON.parse(String(init.body))); return Response.json({ saved: true }); }
       return Response.json(disk);
     }
+    if (url === "/api/tree/files") {
+      const { paths: requested } = JSON.parse(String(init?.body)) as { paths: string[] };
+      return Response.json({ files: requested.map((path) => ({ path, metadata: { node: file(path), linkDestinations: [] } })) });
+    }
     if (String(url).startsWith("/api/tree")) return Response.json(liveTree);
     if (String(url).startsWith("/api/files?")) {
       const requested = new URL(String(url), "http://localhost").searchParams.get("path")!;
@@ -780,7 +784,7 @@ test("the structure token stands in revisions for saved text, and changes exactl
   }
 });
 
-test("saving a file already in scope does not flush viewers or rewrite workspace files", async () => {
+test("saving an in-scope note refreshes only that file unless its links change, without flushing the workspace", async () => {
   const dom = new JSDOM("<!doctype html><div id='root'></div>", { url: "http://localhost", pretendToBeVisual: true });
   for (const key of ["window", "document", "navigator", "HTMLElement"] as const) Object.defineProperty(globalThis, key, { configurable: true, value: dom.window[key] });
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -795,6 +799,10 @@ test("saving a file already in scope does not flush viewers or rewrite workspace
   let workspacePuts = 0;
   let rememberCalls = 0;
   let captures = 0;
+  let fullTreeReads = 0;
+  let metadataReads = 0;
+  let savedContent = "before";
+  let savedFile = a;
   window.liberaWorkspaces = {
     checkpoint: () => ({ saved: true }),
     remember: async () => { rememberCalls++; return { saved: true }; },
@@ -804,14 +812,30 @@ test("saving a file already in scope does not flush viewers or rewrite workspace
       if (init?.method === "PUT") { workspacePuts++; disk = parseWorkspaceLibrary(JSON.parse(String(init.body))); return Response.json({ saved: true }); }
       return Response.json(disk);
     }
-    if (String(url).startsWith("/api/tree")) return Response.json(tree);
+    if (url === "/api/tree/files") {
+      assert.deepEqual(JSON.parse(String(init?.body)), { paths: [a.path] });
+      metadataReads++;
+      return Response.json({ files: [{ path: a.path, metadata: {
+        node: savedFile, linkDestinations: savedContent.includes("(b.pdf)") ? ["b.pdf"] : [],
+      } }] });
+    }
+    if (String(url).startsWith("/api/tree")) {
+      fullTreeReads++;
+      const current = structuredClone(tree);
+      const folder = current.notebooks[0].children[0];
+      assert.equal(folder.kind, "folder");
+      folder.children[0] = savedContent.includes("(b.pdf)") ? { ...savedFile, linkedFilePaths: [b.path] } : savedFile;
+      return Response.json(current);
+    }
     if (String(url).startsWith("/api/files?")) {
       const requested = new URL(String(url), "http://localhost").searchParams.get("path")!;
       return Response.json({ file: file(requested), content: "before" });
     }
     if (url === "/api/files" && init?.method === "PATCH") {
       const body = JSON.parse(String(init.body));
-      return Response.json({ file: file(body.path), content: body.content });
+      savedContent = body.content;
+      savedFile = { ...a, size: Buffer.byteLength(savedContent), updatedAt: "2026-09-24T00:00:00Z" };
+      return Response.json({ file: savedFile, content: savedContent });
     }
     return Response.json({});
   };
@@ -826,12 +850,24 @@ test("saving a file already in scope does not flush viewers or rewrite workspace
     await act(async () => { root.render(createElement(Harness)); });
     await act(async () => { await workspace.openFile(a); });
     await act(async () => { workspace.setActiveDraft("after"); });
-    captures = workspacePuts = rememberCalls = 0;
+    captures = workspacePuts = rememberCalls = fullTreeReads = metadataReads = 0;
+    const otherNotebook = workspace.fullTree.notebooks[1];
     await act(async () => { await workspace.saveActiveTab(); });
     assert.equal(workspace.activeTab?.saved, "after");
+    assert.equal(workspace.files.find((node) => node.path === a.path)?.size, savedFile.size);
+    assert.equal(workspace.files.find((node) => node.path === a.path)?.updatedAt, savedFile.updatedAt);
+    assert.equal(workspace.fullTree.notebooks[1], otherNotebook, "the unrelated notebook keeps its identity");
+    assert.equal(metadataReads, 1);
+    assert.equal(fullTreeReads, 0);
     assert.equal(captures, 0, "saving a file already in scope does not synchronously flush viewers");
     assert.equal(workspacePuts, 0, "saving a file already in scope does not rewrite .libera-workspaces.json");
     assert.equal(rememberCalls, 0, "saving a file already in scope does not run recovery IPC");
+
+    await act(async () => { workspace.setActiveDraft("[Link](b.pdf)"); });
+    await act(async () => { await workspace.saveActiveTab(); });
+    assert.deepEqual(workspace.files.find((node) => node.path === a.path)?.linkedFilePaths, [b.path]);
+    assert.equal(metadataReads, 2);
+    assert.equal(fullTreeReads, 1);
   } finally {
     await act(async () => { root.unmount(); });
     delete window.liberaWorkspaces;

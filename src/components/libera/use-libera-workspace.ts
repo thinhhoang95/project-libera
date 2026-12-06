@@ -3,7 +3,7 @@ import { createMarkdownBoxInsertion, MARKDOWN_BOX_SHORTCUTS } from "@/lib/markdo
 import { shiftMarkdownListItems, type ListIndentDirection } from "@/lib/markdown-list-indent";
 
 import { useStableHandlers } from "@/components/libera/use-stable-handlers";
-import { FormEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { FormEvent, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { isTextFileType } from "@/lib/types";
 import { TEXT_FILE_NAMES } from "@/lib/storage/constants";
 import { isMarkdownSlidesPath } from "@/lib/markdown-slides";
@@ -530,14 +530,11 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     () => visibleTree.notebooks.flatMap((notebook) => collectFiles(notebook.children)),
     [visibleTree],
   );
-  const recentFiles = useMemo(() => {
-    const interactionTime = (file: LiberaFileNode) =>
-      new Date(fileInteractions[file.path] ?? file.updatedAt).getTime();
-
-    return [...files]
-      .sort((left, right) => interactionTime(right) - interactionTime(left))
-      .slice(0, 12);
-  }, [fileInteractions, files]);
+  const recentFiles = useMemo(() => files
+    .map((file) => ({ file, time: new Date(fileInteractions[file.path] ?? file.updatedAt).getTime() }))
+    .sort((left, right) => right.time - left.time)
+    .slice(0, 12)
+    .map(({ file }) => file), [fileInteractions, files]);
   const canStartScreenshotSnip =
     activeTab?.file.fileType === "markdown" &&
     tabs.some((tab) => tab.file.fileType === "image" || tab.file.fileType === "pdf");
@@ -648,22 +645,26 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
   }
 
   /**
-   * Shared working-copy writes: read only those files' metadata and patch it
-   * into the shown tree. Anything that read cannot settle reads the whole tree.
+   * A content write only needs to refresh the affected files. If the read
+   * finds a changed link or a missing file, rebuild the tree and its links.
    */
   async function refreshFiles(paths: string[]) {
-    const shown = appliedTreeRef.current;
-    if (shown) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const shown = appliedTreeRef.current;
+      if (!shown) break;
       const { files } = await apiRequest<{ files: FileMetadataResult[] }>("/api/tree/files", {
         method: "POST", body: JSON.stringify({ paths }),
       });
-      // A tree applied meanwhile is newer than the one this read was matched to.
-      const current = appliedTreeRef.current;
-      const patched = current ? applyFileMetadata(current, files) : null;
-      if (patched) {
-        if (patched !== current) { appliedTreeRef.current = patched; setTree(patched); }
-        return;
+      // Re-read if another refresh changed the tree while this request was in flight.
+      if (appliedTreeRef.current !== shown) continue;
+      const patched = applyFileMetadata(shown, files);
+      if (!patched) break;
+      if (patched !== shown) {
+        appliedTreeRef.current = patched;
+        // Let editor input interrupt the sidebar and recent-files render.
+        startTransition(() => setTree(patched));
       }
+      return;
     }
     await refreshTree(undefined, { onlyIfChanged: true });
   }
@@ -3377,7 +3378,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     if (outcome === "conflict" || outcome === "failed") return;
     // The text is saved (or was); a note's ink blocks and their renderings go with it.
     await savePendingFor(activeTab);
-    if (outcome === "saved") await refreshTree(activeTab.file.notebook, { onlyIfChanged: true });
+    if (outcome === "saved") await refreshFiles([activeTab.file.path]);
   }
 
   /**
@@ -5224,7 +5225,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
           const tab = tabsRef.current.find((item) => item.id === workspaceConfirmDialog.tabId);
           if (tab) {
             await savePendingFor(tab);
-            await refreshTree(tab.file.notebook);
+            await refreshFiles([tab.file.path]);
           }
         }
       }

@@ -6,7 +6,7 @@ import { isSharedNotebookPath } from "@/lib/collab/shared-notebook";
 
 export const runtime = "nodejs";
 
-/** Metadata for a few files, so a shared edit need not read the whole library. */
+/** Metadata for a few files after a content write. */
 export async function POST(request: NextRequest) {
   const authError = requireAuth(request);
 
