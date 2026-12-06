@@ -191,14 +191,14 @@ function createCollabHost(options = {}) {
         ready = true;
         startedAt = Date.now();
         if (message.port !== port) {
-          // The old port was taken; the in-process production server reads
-          // process.env per request, so it follows. A spawned dev server
-          // keeps the old URL until Libera restarts.
+          // The old port was taken; forward the new URL to the Next server
+          // child process over IPC (and keep process.env updated as fallback).
           log.warn(`[collab-host] Control API moved from port ${port} to ${message.port}.`);
           port = message.port;
         }
         url = message.url;
         if (process.env.LIBERA_COLLAB_HOST_URL) process.env.LIBERA_COLLAB_HOST_URL = url;
+        options.onHostUrlChanged?.(url);
         log.info(`[collab-host] Ready at ${url} (store schema ${message.storeSchemaVersion}).`);
         settleReady(null);
         // A new host generation: replicas still holding ports of the previous

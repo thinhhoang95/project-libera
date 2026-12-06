@@ -51,6 +51,7 @@ function shutdownHarness() {
     nextProcess: server, ipcMain, requestStateFlush, app, process: new EventEmitter(), console,
     updaterService: { dispose() {} }, disposePowerState: null, stopProcessTree: async (child) => { stops.push(child); },
     collabHost: { stop: async () => {} },
+    tm: (key) => key,
     dialog: { showErrorBox: (title, message) => errors.push({ title, message }) },
   });
   const closeStart = source.indexOf("  let closingAfterFlush = false;");
@@ -203,4 +204,37 @@ test("prepareToQuit flushes pop-outs even after the main renderer has gone", asy
   assert.equal(h.stops.length, 0);
   image.acknowledge(); await quit;
   assert.deepEqual(h.stops, [h.server]);
+});
+
+test("quitAfterServerCrash exits cleanly without trapping windows when flush fails against a dead server", async () => {
+  const h = shutdownHarness();
+  const pdf = h.addChild();
+  let collabStopped = false;
+  h.scope.collabHost.stop = async () => { collabStopped = true; };
+  h.window.cancelClose = true;
+  h.window.destroy = () => {
+    h.window.destroyed = h.contents.destroyed = true;
+    h.contents.emit("destroyed");
+    h.window.emit("closed");
+  };
+  pdf.child.destroy = () => {
+    pdf.child.destroyed = true;
+    pdf.contents.emit("destroyed");
+    pdf.child.emit("closed");
+  };
+  h.scope.nextProcess = null;
+
+  const crashQuit = h.scope.quitAfterServerCrash();
+  assert.equal(h.requests.length, 1, "still attempts best-effort flush for local recovery checkpoints");
+  assert.equal(pdf.requests.length, 1);
+  h.acknowledge("fetch failed");
+  pdf.acknowledge("fetch failed");
+  await crashQuit;
+
+  assert.equal(collabStopped, true);
+  assert.equal(h.window.destroyed, true);
+  assert.equal(pdf.child.destroyed, true);
+  assert.equal(h.scope.shutdownComplete, true);
+  assert.deepEqual(h.errors, [], "dead-server HTTP flush failures must not raise a second error dialog");
+  assert.ok(h.exits > 0, "application still quits cleanly");
 });

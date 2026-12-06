@@ -59,7 +59,14 @@ const {
   readDirectoryModeState,
 } = require("./directory-mode.cjs");
 const { maintainWindowsBackdrop } = require("./windows-backdrop.cjs");
-const { waitForServer, stopProcessTree } = require("./server-lifecycle.cjs");
+const {
+  waitForServer,
+  stopProcessTree,
+  resolveNextServerLaunch,
+  sendServerEnvUpdate,
+  writeSafeStreamLine,
+  createServerOutputCollector,
+} = require("./server-lifecycle.cjs");
 const { createCollabHost } = require("./collab-host.cjs");
 const i18n = require("./i18n.cjs");
 
@@ -173,6 +180,7 @@ const collabHost = createCollabHost({
   isTrustedFrame: (frame) => Boolean(nextServerUrl) && isSameOrigin(frame.url, nextServerUrl) &&
     BrowserWindow.getAllWindows().some((window) => !window.isDestroyed() && window.webContents.session === getProfileSession() && window.webContents.mainFrame === frame.top),
   onUpdateRequired: () => void updaterService.check(),
+  onHostUrlChanged: (url) => { sendServerEnvUpdate(nextProcess, "LIBERA_COLLAB_HOST_URL", url); },
 });
 const hasInstanceLock = collabHost.claimSingleInstance();
 if (!hasInstanceLock) app.quit();
@@ -2513,10 +2521,28 @@ function getNodeExecutable() {
   return process.env.npm_node_execpath || process.env.NODE || "node";
 }
 
-function applyServerEnv(env) {
-  for (const [key, value] of Object.entries(env)) {
-    process.env[key] = value;
+/**
+ * Where Next.js child-process logs go. Packaged builds have no visible console,
+ * so route output to electron-log's main.log (matching collab-host.cjs).
+ */
+function createServerLogger() {
+  if (app.isPackaged) {
+    try {
+      const electronLog = require("electron-log/main");
+      return {
+        info: (text) => electronLog.info(text),
+        warn: (text) => electronLog.warn(text),
+        error: (text) => electronLog.error(text),
+      };
+    } catch {
+      // Fall back to safe stdio writes if electron-log is unavailable.
+    }
   }
+  return {
+    info: (text) => writeSafeStreamLine(process.stdout, text),
+    warn: (text) => writeSafeStreamLine(process.stderr, text),
+    error: (text) => writeSafeStreamLine(process.stderr, text),
+  };
 }
 
 /**
@@ -2624,58 +2650,75 @@ async function startNextServer(config) {
     OPENAI_API_KEY: config.openaiApiKey,
     PORT: String(port),
   };
-  const devArgs = [nextBin, "dev", "--webpack", "-H", "127.0.0.1", "-p", String(port)];
-  const commandArgs = useStandalone
-    ? [standaloneServer]
-    : mode === "dev"
-      ? devArgs
-      : [nextBin, mode, "-H", "127.0.0.1", "-p", String(port)];
-  const cwd = useStandalone ? path.dirname(standaloneServer) : appRoot;
-
-  if (useStandalone) {
-    applyServerEnv(env);
-    require(standaloneServer);
-    applyApplicationIdentity();
-    await waitForServer(url);
-    applyApplicationIdentity();
-
-    return url;
-  }
-
-  nextProcess = spawn(getNodeExecutable(), commandArgs, {
-    cwd,
+  const launch = resolveNextServerLaunch({
+    appRoot,
+    mode,
+    port,
+    useStandalone,
+    standaloneServer,
+    runnerPath: path.join(__dirname, "standalone-server-runner.cjs"),
+    nextBin,
+    nodeExecutable: getNodeExecutable(),
+    electronExecutable: process.execPath,
     env,
-    detached: process.platform !== "win32",
-    stdio: ["ignore", "pipe", "pipe"],
   });
 
+  const serverLog = createServerLogger();
+  const outputCollector = createServerOutputCollector({
+    prefix: "[next]",
+    writeStdout: (line) => serverLog.info(line),
+    writeStderr: (line) => serverLog.error(line),
+  });
+
+  nextProcess = spawn(launch.command, launch.args, launch.options);
+
   nextProcess.stdout.on("data", (chunk) => {
-    process.stdout.write(`[next] ${chunk}`);
+    outputCollector.pushStdout(chunk);
   });
 
   nextProcess.stderr.on("data", (chunk) => {
-    process.stderr.write(`[next] ${chunk}`);
+    outputCollector.pushStderr(chunk);
   });
 
   const serverProcess = nextProcess;
   let serverReady = false;
   serverProcess.on("error", (error) => {
-    console.error(`[next] ${error.message}`);
+    serverLog.error(`[next] ${error.message}`);
   });
   serverProcess.on("exit", (code, signal) => {
+    outputCollector.flush();
+    if (nextProcess === serverProcess) {
+      nextProcess = null;
+    }
     if (serverReady && !isQuitting) {
+      const exitReason = String(signal ?? code);
+      const recentStderr = outputCollector.getRecentStderr();
+      serverLog.error(
+        `[next] Server exited unexpectedly (${exitReason}).${recentStderr ? `\n${recentStderr}` : ""}`,
+      );
+      const baseDetail = tm("serverStoppedDetail", { exitCode: exitReason });
+      const detail = recentStderr ? `${baseDetail}\n\n${recentStderr}` : baseDetail;
       dialog.showErrorBox(
         tm("serverStoppedTitle", { appName: APP_DISPLAY_NAME }),
-        tm("serverStoppedDetail", { exitCode: String(signal ?? code) }),
+        detail,
       );
-      app.quit();
+      void quitAfterServerCrash();
     }
   });
 
   // `next dev` compiles on the first request; a cold webpack build of "/" takes
   // over 2 minutes on a slow disk, so allow far longer than a production start.
-  await waitForServer(url, { child: serverProcess, timeoutMs: mode === "dev" ? 600_000 : undefined });
+  await waitForServer(url, {
+    child: serverProcess,
+    timeoutMs: mode === "dev" ? 600_000 : undefined,
+    getRecentStderr: () => outputCollector.getRecentStderr(),
+  });
   serverReady = true;
+
+  const latestCollabUrl = collabHost.environment().LIBERA_COLLAB_HOST_URL;
+  if (latestCollabUrl && latestCollabUrl !== env.LIBERA_COLLAB_HOST_URL) {
+    sendServerEnvUpdate(serverProcess, "LIBERA_COLLAB_HOST_URL", latestCollabUrl);
+  }
 
   return url;
 }
@@ -2789,7 +2832,7 @@ async function createMainWindow(url) {
       }
     }).catch((error) => {
       closingWindow.emit("profile-close-failed");
-      dialog.showErrorBox(tm("couldNotSaveSession"), error.message);
+      if (!isQuitting) dialog.showErrorBox(tm("couldNotSaveSession"), error.message);
     }).finally(() => { closeFlush = null; });
   });
   const mainContents = mainWindow.webContents;
@@ -3040,6 +3083,43 @@ function prepareToQuit() {
     throw error;
   });
   return shutdownPromise;
+}
+
+/**
+ * Tears down the app after the local Next.js server exits unexpectedly.
+ * Runs a best-effort state flush (so local IPC recovery checkpoints can still
+ * write even though HTTP flushes to the dead server will fail), stops sibling
+ * services, and destroys open windows so a dead backend cannot trap closing.
+ */
+function quitAfterServerCrash() {
+  if (shutdownComplete) {
+    app.quit();
+    return Promise.resolve();
+  }
+  const cleanup = (async () => {
+    isQuitting = true;
+    await flushAppState().catch(() => undefined);
+    updaterService.dispose();
+    disposePowerState?.();
+    disposePowerState = null;
+    await collabHost.stop().catch((error) => {
+      console.error(`Could not stop the collaboration host: ${error.message}`);
+    });
+    await stopProcessTree(nextProcess).catch((error) => {
+      console.error(`Could not stop the Next.js server: ${error.message}`);
+    });
+    nextProcess = null;
+    shutdownComplete = true;
+    for (const child of [...childWindows]) {
+      if (!child.isDestroyed()) child.destroy?.();
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.destroy?.();
+    }
+    app.quit();
+  })();
+  shutdownPromise = cleanup;
+  return cleanup;
 }
 
 async function flushAppState() {
