@@ -246,6 +246,10 @@ export type LiberaTree = {
   lastNotebookName?: string;
   /** Set when this load applied the rebind of a shared notebook to a folder renamed outside Libera: the notes rewritten for the old name. */
   links?: LiberaLinkRewrites;
+  /** With `links`: the folder renames the rebind applied, so open tabs and other windows can follow them. */
+  moved?: { from: string; to: string }[];
+  /** With `links`: the steps of the rebind that did not finish (tried again at the next load). */
+  unfinished?: LiberaMoveStep[];
   root: string;
   notebookPanelExpandedPaths: string[] | null;
   notebookGroups: LiberaNotebookGroup[];

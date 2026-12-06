@@ -103,7 +103,10 @@ const absolute = (libraryPath: string) => { const { notebook, pathParts } = spli
  */
 export function moveLayout(moves: readonly PathMove[], existence: LinkExistence = fileExistence()) {
   const files = new Map(moves.filter((move) => !move.folder).map((move) => [move.from, move.to]));
-  const arrivals = new Map(moves.filter((move) => !move.folder).map((move) => [move.to, move.from]));
+  // The first move into a path is the direct one (callers list this operation's moves before the composed
+  // chains of pending ones): a composed A to C must not replace B to C, or C's links resolve from where C never was.
+  const arrivals = new Map<string, string>();
+  for (const move of moves) if (!move.folder && !arrivals.has(move.to)) arrivals.set(move.to, move.from);
   const folders = moves.filter((move) => move.folder).sort((a, b) => b.from.length - a.from.length);
   const folderArrivals = moves.filter((move) => move.folder).sort((a, b) => b.to.length - a.to.length);
   const moved = (candidate: string) => {
