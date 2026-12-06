@@ -2,7 +2,7 @@
 // containment checks, and the walk the watcher and the import share.
 
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, promises as fs, type Stats } from "node:fs";
+import { existsSync, promises as fs, realpath as realpathCallback, type Stats } from "node:fs";
 import path from "node:path";
 
 import { manifestPathError } from "../../../src/lib/collab/protocol/schema";
@@ -577,6 +577,22 @@ export interface WalkEntry {
  */
 export function isDataless(stats: { size: number; blocks?: number }): boolean {
   return process.platform !== "win32" && stats.size > 0 && stats.blocks === 0;
+}
+
+/**
+ * On a case-insensitive volume (NTFS, APFS) a folder renamed only in case or
+ * Unicode form still stats under its old spelling. The spelling the directory
+ * entry really has, when it differs from `root`'s last segment only that way:
+ * one realpath of the folder (no listing, no file reads), null otherwise.
+ */
+export async function onDiskSpellingOf(root: string): Promise<string | null> {
+  if (process.platform !== "win32" && process.platform !== "darwin") return null;
+  const real = await new Promise<string | null>((resolve) => realpathCallback.native(root, (error, resolved) => resolve(error ? null : resolved)));
+  if (!real) return null;
+  const actual = path.basename(real);
+  const asked = path.basename(root);
+  if (actual === asked || actual.normalize("NFC").toLowerCase() !== asked.normalize("NFC").toLowerCase()) return null;
+  return path.join(path.dirname(root), actual);
 }
 
 /** readWithin's answer when the read did not finish in time (a download, a stalled provider). */
