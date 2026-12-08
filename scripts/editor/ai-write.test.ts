@@ -15,6 +15,10 @@ import { POST as write } from "../../src/app/api/ai-write/route";
 import { POST as rewrite } from "../../src/app/api/ai-rewrite/route";
 import { readDocumentContext } from "../../src/lib/ai-document-context";
 import { createSessionToken, SESSION_COOKIE_NAME } from "../../src/lib/auth";
+import { GET as readPrompts, POST as addPrompt } from "../../src/app/api/preferences/ai-prompt-history/route";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/" });
 for (const key of ["window", "document", "navigator", "Event", "HTMLElement", "HTMLInputElement", "HTMLTextAreaElement", "Element", "Node", "MouseEvent", "KeyboardEvent", "DOMParser", "MutationObserver", "getComputedStyle"] as const) {
@@ -41,6 +45,14 @@ Object.assign(globalThis, { innerHeight: 768, innerWidth: 1024 });
 after(() => dom.window.close());
 
 const quickPrompts = [{ identifier: "expand", prompt: "Expand $1 with an example." }];
+
+// The prompt fields read and add to the AI prompt history; the stubs below answer it here.
+const promptHistory: string[] = [];
+function historyResponse(url: unknown, init?: RequestInit) {
+  if (!String(url).startsWith("/api/preferences/ai-prompt-history")) return null;
+  if (init?.method === "POST") promptHistory.push(JSON.parse(String(init.body)).prompt);
+  return Response.json({ prompts: [...promptHistory] });
+}
 
 function create(content: string) {
   return new Editor({ extensions: createMarkdownExtensions("Notebook/note.md"), content, contentType: "markdown" });
@@ -95,6 +107,8 @@ test("right-click without a selection offers Write with AI with slash commands a
   const originalFetch = globalThis.fetch;
   const requests: { url: string; body: { prompt: string; before: string; after: string } }[] = [];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const history = historyResponse(url, init);
+    if (history) return history;
     requests.push({ url, body: JSON.parse(String(init?.body)) });
     return Response.json({ markdown: "New **block**" });
   }) as typeof fetch;
@@ -144,7 +158,9 @@ test("AI Rewrite expands slash commands and the document-context checkbox persis
   const originalFetch = globalThis.fetch;
   const bodies: Record<string, unknown>[] = [];
   const threads: { id: string; turns: unknown[] }[] = [];
-  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const history = historyResponse(url, init);
+    if (history) return history;
     const { thread, ...body } = JSON.parse(String(init?.body));
     bodies.push(body);
     threads.push(thread);
@@ -204,6 +220,98 @@ test("AI Rewrite expands slash commands and the document-context checkbox persis
     await act(async () => root.unmount());
     editor.destroy();
     host.remove();
+  }
+});
+
+test("submitted AI prompts are kept, and Up/Down in a prompt field step through them back to the draft", async () => {
+  const editor = create("Rewrite me\n\nAfter");
+  document.body.append(editor.view.dom);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const originalFetch = globalThis.fetch;
+  promptHistory.length = 0;
+  globalThis.fetch = (async (url: string, init?: RequestInit) => historyResponse(url, init)
+    ?? Response.json({ rewrittenText: "Rewritten", markdown: "Written" })) as typeof fetch;
+  const key = async (input: HTMLTextAreaElement, name: string) => {
+    await act(async () => { input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: name })); });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
+  };
+  try {
+    await act(async () => {
+      root.render(createElement(QuickPromptsContext.Provider, { value: quickPrompts },
+        createElement(TiptapEditorActions, { editor, documentPath: "Notebook/note.md", onError: () => {} })));
+    });
+    const openMenu = async () => {
+      await act(async () => {
+        editor.commands.setTextSelection({ from: 1, to: 8 });
+        editor.view.dom.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      });
+      return document.querySelector<HTMLTextAreaElement>("#visual-ai-rewrite")!;
+    };
+    let input = await openMenu();
+    await typePrompt(input, "Make it formal");
+    await pressEnter(input);
+    editor.commands.undo();
+    input = await openMenu();
+    await typePrompt(input, "Shorter");
+    await pressEnter(input);
+    editor.commands.undo();
+    assert.deepEqual(promptHistory, ["Make it formal", "Shorter"], "each submitted prompt is saved");
+
+    // Write with AI (no selection) shares the same history.
+    editor.view.posAtCoords = () => ({ pos: 3, inside: 1 });
+    await act(async () => {
+      editor.commands.setTextSelection(3);
+      editor.view.dom.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+    });
+    input = document.querySelector<HTMLTextAreaElement>("#visual-ai-write")!;
+    assert.ok(input);
+    await typePrompt(input, "draft");
+    await key(input, "ArrowUp");
+    assert.equal(input.value, "Shorter");
+    await key(input, "ArrowUp");
+    assert.equal(input.value, "Make it formal");
+    await key(input, "ArrowUp");
+    assert.equal(input.value, "Make it formal", "the oldest stays");
+    await key(input, "ArrowDown");
+    assert.equal(input.value, "Shorter");
+    await key(input, "ArrowDown");
+    assert.equal(input.value, "draft", "past the newest, the draft comes back");
+    await key(input, "ArrowDown");
+    assert.equal(input.value, "draft");
+
+    // Up on a later line of a longer prompt moves the caret, not through the history.
+    await typePrompt(input, "one\ntwo");
+    await key(input, "ArrowUp");
+    assert.equal(input.value, "one\ntwo");
+  } finally {
+    globalThis.fetch = originalFetch;
+    await act(async () => root.unmount());
+    editor.destroy();
+    host.remove();
+  }
+});
+
+test("the AI prompt history route keeps the 100 most recent prompts, without repeats", async () => {
+  const saved = process.env.LIBERA_DATA_DIR;
+  const directory = await mkdtemp(path.join(os.tmpdir(), "libera-prompt-history-"));
+  process.env.LIBERA_DATA_DIR = directory;
+  const cookie = `${SESSION_COOKIE_NAME}=${createSessionToken()}`;
+  const add = (prompt: string) => addPrompt(new NextRequest("http://localhost/api/preferences/ai-prompt-history", { method: "POST", headers: { cookie }, body: JSON.stringify({ prompt }) }));
+  try {
+    for (let index = 0; index < 105; index++) assert.equal((await add(`prompt ${index}`)).status, 200);
+    const again = await (await add("prompt 50")).json();
+    assert.equal(again.prompts.length, 100);
+    assert.equal(again.prompts[0], "prompt 5", "the 5 oldest dropped; moving a kept prompt drops none");
+    assert.equal(again.prompts.at(-1), "prompt 50", "a repeated prompt moves to the end");
+    assert.equal(again.prompts.filter((prompt: string) => prompt === "prompt 50").length, 1);
+    assert.equal((await add("  ")).status, 400);
+    const read = await (await readPrompts(new NextRequest("http://localhost/api/preferences/ai-prompt-history", { headers: { cookie } }))).json();
+    assert.deepEqual(read.prompts, again.prompts, "kept on disk");
+  } finally {
+    if (saved === undefined) delete process.env.LIBERA_DATA_DIR; else process.env.LIBERA_DATA_DIR = saved;
+    await rm(directory, { recursive: true, force: true });
   }
 });
 

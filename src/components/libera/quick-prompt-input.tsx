@@ -1,10 +1,11 @@
 "use client";
 
-import { createContext, useContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useTranslations } from "next-intl";
 import { Sparkles } from "lucide-react";
 import { insertQuickPrompt, matchingQuickPrompts, type QuickPrompt } from "@/lib/quick-prompts";
 import { DictationButton, DictationStatus, useDictation } from "@/components/libera/audio/dictation";
+import { aiPromptHistory, loadAiPromptHistory, saveAiPrompt } from "./ai-prompt-history-client";
 
 /** The slash-command prompts configured in Preferences → AI, shared by the chat
  * composer and the editors' AI prompt fields. */
@@ -14,7 +15,9 @@ type Invocation = { start: number; end: number; query: string };
 
 /** A one-line AI prompt field that grows with its content and expands `/name`
  * into the matching quick prompt. Enter submits; Shift+Enter adds a line. Its
- * microphone types a spoken prompt, transcribed like voice memos. */
+ * microphone types a spoken prompt, transcribed like voice memos. Submitted
+ * prompts are kept (the last 100, shared by every editor): Up on the first
+ * line and Down on the last step through them, back to what was being typed. */
 export function QuickPromptInput({ id, value, placeholder, disabled, inputRef, ariaLabel, onChange, onSubmit, onEscape }: {
   id: string; value: string; placeholder?: string; disabled?: boolean; ariaLabel?: string;
   inputRef?: RefObject<HTMLTextAreaElement | null>;
@@ -31,6 +34,34 @@ export function QuickPromptInput({ id, value, placeholder, disabled, inputRef, a
   useLayoutEffect(() => {
     latest.current = { value, onChange };
   }, [value, onChange]);
+  // Where Up/Down stand in the history (null: at the prompt being typed, kept in `draft`).
+  const recall = useRef<{ position: number; draft: string; shown: string } | null>(null);
+  useEffect(() => {
+    loadAiPromptHistory();
+    // The submit button sends the prompt through the form; Enter calls onSubmit itself (below).
+    const form = (document.getElementById(id) as HTMLTextAreaElement | null)?.form;
+    if (!form) return;
+    const remember = () => { saveAiPrompt(latest.current.value); recall.current = null; };
+    form.addEventListener("submit", remember);
+    return () => form.removeEventListener("submit", remember);
+  }, [id]);
+
+  /** Show the previous (-1) or next (+1) kept prompt; false when there is none. */
+  function stepHistory(input: HTMLTextAreaElement, direction: -1 | 1) {
+    const history = aiPromptHistory();
+    // Typing (or the menu clearing the field) since the last step starts over from the field's text.
+    if (recall.current && recall.current.shown !== value) recall.current = null;
+    const current = recall.current;
+    const position = Math.min(current?.position ?? history.length, history.length);
+    const next = position + direction;
+    if (next < 0 || next > history.length || (next === history.length && !current)) return false;
+    const draft = current?.draft ?? value;
+    const text = next === history.length ? draft : history[next];
+    recall.current = next === history.length ? null : { position: next, draft, shown: text };
+    onChange(text);
+    requestAnimationFrame(() => input.setSelectionRange(text.length, text.length));
+    return true;
+  }
   // Spoken text goes in at the caret, with spaces around it as needed.
   const dictation = useDictation((spoken) => {
     const { value: current, onChange: change } = latest.current;
@@ -92,7 +123,17 @@ export function QuickPromptInput({ id, value, placeholder, disabled, inputRef, a
             if (matches[index]) { event.preventDefault(); apply(matches[index]); return; }
           }
         }
-        if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); onSubmit(); }
+        if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !invocation && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+          const input = event.currentTarget;
+          const caret = input.selectionStart;
+          const up = event.key === "ArrowUp";
+          // Only from the first line (Up) or the last (Down), so the arrows still move within a longer prompt.
+          if (caret === input.selectionEnd && !(up ? input.value.slice(0, caret) : input.value.slice(caret)).includes("\n") && stepHistory(input, up ? -1 : 1)) {
+            event.preventDefault();
+            return;
+          }
+        }
+        if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); saveAiPrompt(value); recall.current = null; onSubmit(); }
         else if (event.key === "Escape" && onEscape) { event.preventDefault(); onEscape(); }
       }} />
     </div>
