@@ -5,7 +5,7 @@ import { YSyncConfig } from "y-codemirror.next";
 import { applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import { undoDepth } from "@tiptap/pm/history";
 import { Fragment, Slice } from "@tiptap/pm/model";
-import { editorMarkdownCodec, sourceBlocks } from "../../src/lib/collab/bindings/tiptap-blocks";
+import { editorMarkdownCodec, repairEditorDocument, sourceBlocks } from "../../src/lib/collab/bindings/tiptap-blocks";
 import { reviewBlocks } from "../../src/lib/markdown-review";
 import { bindTiptapToYText, provenanceOfOrigin } from "../../src/lib/collab/bindings/tiptap-ytext";
 import { Editor } from "@tiptap/core";
@@ -467,4 +467,52 @@ test("spaces typed at a paragraph's edges are sent once, never duplicated", () =
     assert.equal(c.ytext.toString(), "First.\n\n   word  xy \n\nLast.");
     assertConverged(trio);
   } finally { trio.destroy(); }
+});
+
+test("a figure with its caption line on the next line keeps its image and the caption's formatting", () => {
+  const source = "Intro.\n\n![Figure](_assets/note/fig.png)\n*Caption with **bold**.*\n\nAfter.";
+  const trio = setupTrio(source);
+  const { a, b, c, network } = trio;
+  try {
+    for (const editor of [a.editor, b.editor]) {
+      const names: string[] = [];
+      editor.state.doc.forEach((node) => names.push(node.type.name));
+      assert.deepEqual(names, ["paragraph", "image", "paragraph", "paragraph"]);
+      assert.equal(editor.state.doc.child(1).attrs.src, "_assets/note/fig.png");
+      assert.ok(editor.state.doc.child(2).firstChild?.marks.some((mark) => mark.type.name === "italic"));
+      editor.state.doc.check();
+    }
+    // Opening the note leaves its source as written.
+    assert.equal(c.ytext.toString(), source);
+    // Editing the caption keeps the image in the source.
+    select(a.editor, posOf(a.editor, "Caption", 7));
+    type(a.editor, "!");
+    settle(network, a, b);
+    assert.match(c.ytext.toString(), /!\[Figure\]\(_assets\/note\/fig\.png\)/);
+    assert.match(c.ytext.toString(), /Caption!/);
+    assertConverged(trio);
+  } finally { trio.destroy(); }
+});
+
+test("a note that is not shared gets the same repair when it opens: a caret next to its figure accepts an inserted image", () => {
+  const editor = new Editor({ extensions: createMarkdownExtensions("Notes/plain.md"), content: "Then it hits.\n![Figure](figures/fig.png)\n*Caption.*", contentType: "markdown" });
+  try {
+    assert.throws(() => editor.state.doc.check(), "the parse puts the image in the text's paragraph");
+    repairEditorDocument(editor);
+    editor.state.doc.check();
+    const names: string[] = [];
+    editor.state.doc.forEach((node) => names.push(node.type.name));
+    assert.deepEqual(names, ["paragraph", "image", "paragraph"]);
+    assert.equal(undoDepth(editor.state), 0, "opening a note adds no undo step");
+    // Inserting at the end of the first line works.
+    const pos = posOf(editor, "hits.", 5);
+    assert.ok(editor.chain().insertContentAt(pos, { type: "image", attrs: { src: "figures/other.png", alt: "other" } }).run());
+    editor.state.doc.check();
+    assert.match(editor.getMarkdown(), /!\[Figure\]\(figures\/fig\.png\)/);
+    assert.match(editor.getMarkdown(), /!\[other\]\(figures\/other\.png\)/);
+    // A valid document is left alone.
+    const before = editor.state.doc;
+    repairEditorDocument(editor);
+    assert.equal(editor.state.doc, before);
+  } finally { editor.destroy(); }
 });

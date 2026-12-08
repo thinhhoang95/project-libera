@@ -18,7 +18,7 @@ import { createMathExtensions } from "@/lib/tiptap-math";
 import { TiptapMarkdownMacros } from "@/lib/tiptap-macros";
 import { ExpandMacrosButton } from "./expand-macros-button";
 import type { MathMarkerSettings } from "@/lib/math-markers";
-import { Braces, Bold, Italic, Underline, Strikethrough, Superscript, Subscript, Asterisk, List, ListOrdered, ListIndentDecrease, ListIndentIncrease, Code2, ChartColumn, Workflow, CodeXml, Quote, Undo2, Redo2, ImagePlus, Images, Sigma, Link2, Highlighter, RemoveFormatting, Save, Sparkles, Scissors, ScanText, PenLine } from "lucide-react";
+import { Braces, Bold, Italic, Underline, Strikethrough, Superscript, Subscript, Asterisk, List, ListOrdered, ListIndentDecrease, ListIndentIncrease, Code2, ChartColumn, Workflow, CodeXml, Quote, Undo2, Redo2, ImagePlus, Sigma, Link2, Highlighter, RemoveFormatting, Save, Sparkles, Scissors, ScanText, PenLine } from "lucide-react";
 import katex from "katex";
 import { Selection, type Transaction } from "@tiptap/pm/state";
 import { captureVisualScrollAnchor, startVisualScrollRestore, type VisualScrollAnchor, type VisualScrollRestore } from "@/lib/tiptap-scroll-anchor";
@@ -54,9 +54,12 @@ import { useHorizontalToolbarScroll } from "./use-horizontal-toolbar-scroll";
 import { TiptapEditorActions } from "@/components/libera/tiptap-editor-actions";
 import { MarkdownLinkInput } from "./markdown-link-input";
 import { GalleryPhotoPicker, galleryPhotoFile } from "./gallery-photo-picker";
-import type { LiberaFileNode, MarkdownImageAssetPayload } from "@/lib/types";
+import type { LiberaFileNode, LiberaNotebookNode, MarkdownImageAssetPayload } from "@/lib/types";
+import { ExistingImageDialog } from "./existing-image-dialog";
+import { LocalImageInsertButton } from "./local-image-insert-button";
 import { NoteLinksButton } from "./note-links-dialog";
 import { TiptapCollabHistory } from "@/lib/collab/bindings/tiptap-history";
+import { repairEditorDocument } from "@/lib/collab/bindings/tiptap-blocks";
 import type { SharedVisualHandle, SharedVisualSource } from "@/lib/collab/bindings/react-visual";
 import { TableInsertButton } from "./table-grid-picker";
 import { isMarkdownSlidesPath } from "@/lib/markdown-slides";
@@ -73,7 +76,7 @@ import { HTML_EMBED_OPEN_SOURCE_EVENT, createHtmlEmbedImageNodeView } from "./ti
 import { DroppedFolderTooLargeError, droppedFolderEntries, holdsHtmlPage, readDroppedEntries, type DroppedFile } from "./html-embed-drop";
 import { HTML_EMBED_SOURCE_NOTE_MIME, embedSourcesToBringAlong, holdsRelativeHtmlEmbed } from "./html-embed-paste";
 import { htmlEmbedErrorInfo } from "./html-embed-errors";
-import { rewriteMarkdownImageSources } from "@/lib/markdown-image-sources";
+import { draggedLibraryImage, hasLibraryFileDrag, libraryImage, rewriteMarkdownImageSources } from "@/lib/markdown-image-sources";
 import type { HtmlEmbedPayload } from "@/lib/html-embeds";
 import { createInkImageNodeView } from "./ink/tiptap-ink-block";
 import { inkBlockSource } from "@/lib/ink/block";
@@ -82,6 +85,9 @@ import type { ClipboardText, MenuPasteMode } from "./paste-menu-items";
 
 type Props = {
   files?: LiberaFileNode[];
+  /** The note's notebook, whose image files "From This Notebook…" lists. */
+  notebook?: LiberaNotebookNode;
+  isFolder?: boolean;
   documentPath: string;
   untitled?: boolean;
   mathMarkers?: MathMarkerSettings;
@@ -245,18 +251,21 @@ function cachedListHistoryState(current: Editor, shared: boolean): ToolbarListHi
   return value;
 }
 
-export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = false, untitled = false, documentPath, value, fontFamily = "system-ui, sans-serif", fontSizePx, lineHeight, markdownZoom, initialViewState, onViewStateChange, onMarkdownZoomChange, onChange, onRegisterDraft, onSave, onOpenFileLink, readSelectionLinks, canStartScreenshotSnip = false, onStartScreenshotSnip, pendingInsertion, onPendingInsertionHandled, collab, sharedStatus, onExpandMacros }: Props) {
+export function TiptapMarkdownEditor({ files = [], notebook, isFolder, mathMarkers, smartPaste = false, untitled = false, documentPath, value, fontFamily = "system-ui, sans-serif", fontSizePx, lineHeight, markdownZoom, initialViewState, onViewStateChange, onMarkdownZoomChange, onChange, onRegisterDraft, onSave, onOpenFileLink, readSelectionLinks, canStartScreenshotSnip = false, onStartScreenshotSnip, pendingInsertion, onPendingInsertionHandled, collab, sharedStatus, onExpandMacros }: Props) {
   const t = useTranslations("tiptapMarkdownEditor");
   const tPython = useTranslations("tiptapPythonFigureView");
   const tEmbed = useTranslations("htmlEmbed");
   const frontMatterTitle = useTranslations("lib.tiptapFrontMatter")("frontMatterTitle");
   const tColor = useTranslations("lib.markdownColors.color");
   const tAppMenu = useTranslations("appMenu");
+  const tLocalImage = useTranslations("localImageMenu");
   const colorName = (color: { label: string }) => tColor(color.label.toLowerCase());
   const [mathDraft, setMathDraft] = useState<MathDraft | null>(null);
   const [linkDraft, setLinkDraft] = useState<{ href: string; label?: string; from: number; to: number; markdown: string; selectionLinks?: MarkdownSelectionLinkOption[] } | null>(null);
   const [error, setError] = useState("");
   const [galleryPickerOpen, setGalleryPickerOpen] = useState(false);
+  // Where a notebook image goes: the caret when its dialog opened.
+  const [existingImageAt, setExistingImageAt] = useState<number | null>(null);
   const [uploadCount, setUploadCount] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -397,6 +406,17 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
           dropQuoteRef.current(quote, pos);
           return true;
         }
+        // An image from the notebook tree: shown where it is (named from this note's folder), never copied.
+        if (!moved && hasLibraryFileDrag(event.dataTransfer)) {
+          event.preventDefault();
+          setDragging(false);
+          const image = draggedLibraryImage(event.dataTransfer, untitled ? null : documentPath);
+          if (!image) return true;
+          let pos = view.state.selection.from;
+          try { pos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? pos; } catch { /* No layout: at the caret. */ }
+          view.dispatch(view.state.tr.replaceRangeWith(pos, pos, view.state.schema.nodes.image.create(image)).scrollIntoView());
+          return true;
+        }
         if (moved || !event.dataTransfer?.files.length) return false;
         event.preventDefault();
         setDragging(false);
@@ -484,6 +504,10 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
         }
         return true;
       },
+    },
+    // A note parsed whole: paragraphs holding images are split, as a shared note's blocks are.
+    onCreate({ editor: created }) {
+      if (!shared) repairEditorDocument(created);
     },
     onUpdate({ editor: current }) {
       scheduleVisualPosition(current);
@@ -1073,6 +1097,7 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
           label: t("menuImage"),
           submenu: [
             { id: "image-file", label: t("menuFromFile"), onSelect: () => imageInput.current?.click() },
+            { id: "image-notebook", label: tLocalImage("fromNotebook"), onSelect: () => setExistingImageAt(editor.state.selection.from) },
             { id: "image-gallery", label: t("menuFromGallery"), onSelect: () => setGalleryPickerOpen(true) },
             ...(onStartScreenshotSnip ? [
               { type: "separator" as const },
@@ -1333,7 +1358,7 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
         <button type="button" aria-label={t("insertOrEditLink")} title={t("insertOrEditLink")} className={buttonClass} onClick={() => setLinkDraft({ href: editor.getAttributes("link").href ?? "", from: editor.state.selection.from, to: editor.state.selection.to, markdown: readMarkdown(), selectionLinks: readSelectionLinks?.() })}><Link2 className="h-4 w-4" /></button>
         <NoteLinksButton className={buttonClass} documentPath={documentPath} files={files} getContent={() => editor.getMarkdown()} onOpenLink={onOpenFileLink} />
         <button type="button" aria-label={t("insertImageFromFile")} title={t("insertImageFromFileTitle")} className={buttonClass} onClick={() => imageInput.current?.click()}><ImagePlus className="h-4 w-4" /></button>
-        <button type="button" aria-label={t("insertImageFromGallery")} title={t("insertImagesFromGalleryTitle")} className={buttonClass} onClick={() => setGalleryPickerOpen(true)}><Images className="h-4 w-4" /></button>
+        <LocalImageInsertButton className={buttonClass} onFromNotebook={() => setExistingImageAt(editor.state.selection.from)} onFromGallery={() => setGalleryPickerOpen(true)} />
         {onStartScreenshotSnip ? (
           <>
             <button type="button" aria-label={t("snipFromImageOrPdfTabButton")} title={canStartScreenshotSnip ? t("snipFromImageOrPdfTabButton") : t("openImageOrPdfToSnip")} disabled={!canStartScreenshotSnip} className={`${buttonClass} disabled:opacity-40`} onMouseDown={(event) => event.preventDefault()} onClick={() => { captureVisualState(); onStartScreenshotSnip("image"); }}><Scissors className="h-4 w-4" /></button>
@@ -1363,6 +1388,14 @@ export function TiptapMarkdownEditor({ files = [], mathMarkers, smartPaste = fal
         const files = await Promise.all(photos.map(galleryPhotoFile));
         setGalleryPickerOpen(false);
         await insertImagesAt(files, pos);
+      }} />
+      <ExistingImageDialog notebook={notebook} isFolder={isFolder} open={existingImageAt !== null} onClose={() => setExistingImageAt(null)} onSelect={async (file) => {
+        // Shown where it is, named from the note's folder in its notebook: never copied, never the note's to delete.
+        const image = libraryImage(untitled ? null : documentPath, file.path);
+        const pos = Math.min(existingImageAt ?? editor.state.selection.from, editor.state.doc.content.size);
+        setExistingImageAt(null);
+        if (!image || editor.isDestroyed) return;
+        editor.chain().focus().insertContentAt(pos, { type: "image", attrs: image }).run();
       }} />
       {error ? <div role="alert" className="flex items-center justify-between bg-destructive-muted px-4 py-2 text-sm text-destructive">{error}<button type="button" onClick={() => setError("")}>{t("dismiss")}</button></div> : null}
       <MarkdownTextWidth canvasRef={scrollContainerRef} />

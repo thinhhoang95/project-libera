@@ -5190,10 +5190,6 @@
     "defaultGreyBox": "默认灰色框",
     "colorBox": "框：{color}",
     "insertImageFromFile": "从文件插入图片",
-    "insertExistingImage": "插入已有图片",
-    "insertExistingImageTitle": "插入此笔记本中已有的图片",
-    "insertImageFromGallery": "从图库插入图片",
-    "insertImageFromGalleryTitle": "从照片图库插入图片",
     "snipFromImage": "从图片或 PDF 标签页截图",
     "snipNeedsImageTab": "请打开图片或 PDF 标签页以进行截图",
     "snipAsMarkdown": "截图为 Markdown",
@@ -7705,8 +7701,6 @@
     "insertOrEditLink": "插入或编辑链接",
     "insertImageFromFile": "从文件插入图片",
     "insertImageFromFileTitle": "从文件插入图片（或拖放/粘贴照片）",
-    "insertImageFromGallery": "从图库插入图片",
-    "insertImagesFromGalleryTitle": "从照片图库插入图片",
     "snipFromImageOrPdfTabButton": "从图片或 PDF 标签页截图",
     "openImageOrPdfToSnip": "请打开图片或 PDF 标签页以进行截图",
     "snipAsMarkdown": "截图为 Markdown",
@@ -8516,5 +8510,11 @@
     "runIt": "运行（不联网）",
     "saveToShow": "请先保存笔记，以显示其中嵌入的 HTML 页面。",
     "scriptError": "脚本错误：{message}"
+  },
+  "localImageMenu": {
+    "button": "插入已有图片",
+    "title": "从此笔记本或照片图库插入图片",
+    "fromNotebook": "从此笔记本…",
+    "fromGallery": "从图库…"
   }
 }

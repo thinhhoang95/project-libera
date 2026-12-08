@@ -6,7 +6,7 @@ import { isSharedNotebookPath } from "@/lib/collab/shared-notebook";
 import { latexCandidates, latexDependencies, latexOpenable, graphicsPaths, needsExpansion, type LatexCandidateKind } from "@/lib/latex/dependencies";
 import { latexPathOccurrences, type LatexPathKind } from "@/lib/latex/path-occurrences";
 import { getRelativePath, isLikelyWorkspaceMarkdownLink } from "@/lib/markdown-file-links";
-import { rawFileSourcePath } from "@/lib/markdown-image-sources";
+import { noteRelativeImagePath, rawFileSourcePath } from "@/lib/markdown-image-sources";
 import {
   applyPathEdits,
   movedPathEdits,
@@ -163,8 +163,8 @@ async function planDestination(occurrence: PathOccurrence, notePath: string, was
     await layout.check([target]);
     return reads === target && layout.after(target) ? { next: built.written } : { skip: "shadowed" };
   }
-  // Images are read from the notebook's `_assets` (or by the address above): a move inside a notebook leaves them as they are.
-  if (occurrence.kind === "image" || occurrence.kind === "html-image" || !isLikelyWorkspaceMarkdownLink(value)) return null;
+  if (occurrence.kind === "image" || occurrence.kind === "html-image") return planNoteImage(occurrence, notePath, was, layout);
+  if (!isLikelyWorkspaceMarkdownLink(value)) return null;
   const asked = linkCandidates(value, was);
   await layout.check(asked);
   const found = resolveLinkWith(value, was, layout.before);
@@ -183,6 +183,36 @@ async function planDestination(occurrence: PathOccurrence, notePath: string, was
   const relative = getRelativePath(parentOf(notePath), target);
   const next = found === asked[0] ? await opens(relative) : (await opens(target)) ?? await opens(relative);
   return next !== null ? { next } : { skip: writeDestinationPath(written, value, relative, html) ? "shadowed" : "unwritable" };
+}
+
+/**
+ * An image file of the notebook named from the note's folder
+ * (markdown-image-sources.ts noteRelativeImagePath): named from the note's
+ * new folder, or by its library address once it is in another notebook.
+ * Images in the notebook's `_assets` are read from the notebook root, so a
+ * move inside a notebook leaves them as they are; a path that named no file
+ * stays as written.
+ */
+async function planNoteImage(occurrence: PathOccurrence, notePath: string, was: string, layout: Layout): Promise<Outcome> {
+  const { value, written } = occurrence;
+  const html = occurrence.kind === "html-image";
+  const found = noteRelativeImagePath(was, value);
+  if (!found) return null;
+  await layout.check([found]);
+  if (!layout.before(found)) return null;
+  const target = layout.forward(found);
+  if (noteRelativeImagePath(notePath, value) === target) {
+    await layout.check([target]);
+    if (layout.after(target)) return null;
+  }
+  const sameNotebook = notebookOf(target) === notebookOf(notePath);
+  const built = writeDestinationPath(written, value, sameNotebook ? getRelativePath(parentOf(notePath), target) : `/api/files/raw/${target}`, html);
+  if (!built) return { skip: "unwritable" };
+  let reads: string | null;
+  try { reads = sameNotebook ? noteRelativeImagePath(notePath, built.value) : rawFileSourcePath(built.value); } catch { reads = null; }
+  if (reads !== target) return { skip: "unwritable" };
+  await layout.check([target]);
+  return layout.after(target) ? { next: built.written } : { skip: "shadowed" };
 }
 
 /** A chart's data file, read from the note's folder and never past its notebook. */

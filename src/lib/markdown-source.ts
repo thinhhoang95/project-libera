@@ -9,6 +9,7 @@ import { markdownHeadingAnchors, markdownHeadingHref, type MarkdownHeadingAnchor
 import { citationTriggerAt, citedKeys } from "./references/citation-syntax";
 import { mayTriggerCitation } from "./references/reference-suggestions";
 import type { CitationOccurrence } from "./references/types";
+import { hasLibraryFileDrag } from "./markdown-image-sources";
 
 const MARKDOWN_IMAGE_REGEX = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 const IMAGE_FILE_EXTENSION_REGEX = /\.(png|jpe?g|gif|webp)$/i;
@@ -371,8 +372,10 @@ export function sourceClipboardContents(data: DataTransfer) {
   };
 }
 
+/** `library-file`: a file dragged from the notebook tree (an image of it is shown, markdown-image-sources.ts). */
 export function sourceDragKind(data: DataTransfer | null, pdfQuote: boolean) {
   if (pdfQuote) return "quote";
+  if (hasLibraryFileDrag(data)) return "library-file";
   return data && hasImageDragItem(data) ? "image" : null;
 }
 

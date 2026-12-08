@@ -30,6 +30,7 @@ import {
   lazyDocText, sourceFileLinkContext, sameFileLinkPopup, sourceHeadingLinkEdit, sourceCitationContext, sameCitationPopup,
   sourcePasteEdit, sourcePasteMode, sourceFormatEdit, sourceSelectionAfterChange, type FileLinkPopupContext, type CitationPopupContext, type SourceKey, type HeadingLevelChangeDirection,
 } from "@/lib/markdown-source";
+import { draggedLibraryImageMarkdown, hasLibraryFileDrag } from "@/lib/markdown-image-sources";
 import { MarkdownFileLinkPopup, MarkdownHeadingLinkPopup, buildMarkdownFileLinkSections, flattenMarkdownFileLinkSections } from "../markdown-file-link-popup";
 import { useCodeMirrorReview } from "../use-editor-review";
 import { LatexChangeBar } from "../latex/latex-change-bar";
@@ -153,11 +154,11 @@ export function MarkdownCodeMirrorEditor({
   const [extensionsCompartment] = useState(() => new Compartment());
   const [mathCompartment] = useState(() => new Compartment());
 
-  const latest = useRef({ onChange, onSelectionChange, onInsertImageFile, onViewChange, smartPaste, mathMarkers, referenceNotebook: referenceRender?.notebook ?? null });
+  const latest = useRef({ onChange, onSelectionChange, onInsertImageFile, onViewChange, smartPaste, mathMarkers, referenceNotebook: referenceRender?.notebook ?? null, activeFilePath });
   // Keymaps are built once with the view; they call the current handlers.
   const handlersRef = useRef<{ key: (event: SourceKey) => boolean }>({ key: () => false });
   useLayoutEffect(() => {
-    latest.current = { onChange, onSelectionChange, onInsertImageFile, onViewChange, smartPaste, mathMarkers, referenceNotebook: referenceRender?.notebook ?? null };
+    latest.current = { onChange, onSelectionChange, onInsertImageFile, onViewChange, smartPaste, mathMarkers, referenceNotebook: referenceRender?.notebook ?? null, activeFilePath };
   });
   // Structural heading numbering, read by the view's dispatch handler.
   // Switching it on (or changing its title or level setting) renumbers now; opening a
@@ -384,7 +385,7 @@ export function MarkdownCodeMirrorEditor({
           },
           dragover: (event) => {
             const kind = sourceDragKind(event.dataTransfer, hasPdfQuoteDrag(event.dataTransfer));
-            if (kind === "quote") {
+            if (kind === "quote" || kind === "library-file") {
               event.preventDefault();
               event.dataTransfer!.dropEffect = "copy";
               return true;
@@ -412,6 +413,17 @@ export function MarkdownCodeMirrorEditor({
                 applyEdit({ selectionStart: insertion.from, selectionEnd: insertion.from, replacement: insertion.text, nextSelectionStart: insertion.caret, nextSelectionEnd: insertion.caret });
                 readDraft();
               });
+              return true;
+            }
+            // An image from the notebook tree: shown where it is (named from this note's folder), never copied.
+            if (hasLibraryFileDrag(event.dataTransfer)) {
+              event.preventDefault();
+              const markdown = draggedLibraryImageMarkdown(event.dataTransfer, latest.current.activeFilePath);
+              if (!markdown) return true;
+              const offset = positionAt(target, event) ?? target.state.selection.main.head;
+              const insertion = quoteBlockInsertion(target.state.doc.toString(), offset, markdown);
+              applyEdit({ selectionStart: insertion.from, selectionEnd: insertion.from, replacement: insertion.text, nextSelectionStart: insertion.caret, nextSelectionEnd: insertion.caret });
+              readDraft();
               return true;
             }
             const images = event.dataTransfer ? getDroppedImageFiles(event.dataTransfer) : [];

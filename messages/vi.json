@@ -5190,10 +5190,6 @@
     "defaultGreyBox": "Khung xám mặc định",
     "colorBox": "Khung: {color}",
     "insertImageFromFile": "Chèn hình ảnh từ tệp",
-    "insertExistingImage": "Chèn hình ảnh có sẵn",
-    "insertExistingImageTitle": "Chèn một hình ảnh đã có trong sổ tay này",
-    "insertImageFromGallery": "Chèn hình ảnh từ thư viện ảnh",
-    "insertImageFromGalleryTitle": "Chèn hình ảnh từ thư viện ảnh",
     "snipFromImage": "Chụp vùng từ thẻ hình ảnh hoặc PDF",
     "snipNeedsImageTab": "Mở thẻ hình ảnh hoặc PDF để chụp vùng",
     "snipAsMarkdown": "Chụp vùng thành Markdown",
@@ -7705,8 +7701,6 @@
     "insertOrEditLink": "Chèn hoặc chỉnh sửa liên kết",
     "insertImageFromFile": "Chèn hình ảnh từ tệp",
     "insertImageFromFileTitle": "Chèn hình ảnh từ tệp (hoặc thả/dán một ảnh)",
-    "insertImageFromGallery": "Chèn hình ảnh từ thư viện ảnh",
-    "insertImagesFromGalleryTitle": "Chèn hình ảnh từ thư viện ảnh",
     "snipFromImageOrPdfTabButton": "Chụp vùng từ thẻ hình ảnh hoặc PDF",
     "openImageOrPdfToSnip": "Mở thẻ hình ảnh hoặc PDF để chụp vùng",
     "snipAsMarkdown": "Chụp vùng thành Markdown",
@@ -8516,5 +8510,11 @@
     "runIt": "Chạy (không cần truy cập mạng)",
     "saveToShow": "Lưu ghi chú để hiển thị trang HTML được nhúng.",
     "scriptError": "Lỗi tập lệnh: {message}"
+  },
+  "localImageMenu": {
+    "button": "Chèn hình ảnh có sẵn",
+    "title": "Chèn hình ảnh từ sổ tay này hoặc thư viện ảnh",
+    "fromNotebook": "Từ sổ tay này…",
+    "fromGallery": "Từ thư viện ảnh…"
   }
 }

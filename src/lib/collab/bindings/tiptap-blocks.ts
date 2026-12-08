@@ -61,7 +61,7 @@ export function editorMarkdownCodec(editor: Editor): MarkdownCodec {
     schema,
     parse(text) {
       const json = markdown.parse(text);
-      return (json.content ?? []).map((node) => repairNode(schema, schema.nodeFromJSON(node)));
+      return (json.content ?? []).flatMap((node) => repairBlock(schema, schema.nodeFromJSON(node)));
     },
     serializeNode(node) {
       // Tables serialize with a surrounding newline. Blank lines between blocks
@@ -69,6 +69,44 @@ export function editorMarkdownCodec(editor: Editor): MarkdownCodec {
       return markdown.serialize({ type: "doc", content: [node.toJSON()] }).replace(/^\n+|\n+$/g, "");
     },
   };
+}
+
+/**
+ * A block, repaired, as one or more blocks. An image is a block node, but
+ * Markdown puts `![Figure](a.png)` and the caption line under it in one
+ * paragraph: that paragraph is split around its images (the line breaks and
+ * spaces next to them dropped) instead of being flattened to its text, which would lose
+ * the images and the caption's formatting.
+ */
+export function repairBlock(schema: Schema, node: ProseMirrorNode): ProseMirrorNode[] {
+  if (!node.isTextblock) return [repairNode(schema, node)];
+  let blockLeaves = false;
+  node.forEach((child) => { blockLeaves ||= child.isBlock; });
+  if (!blockLeaves) return [repairNode(schema, node)];
+  const blocks: ProseMirrorNode[] = [];
+  let run: ProseMirrorNode[] = [];
+  const isBreak = (child: ProseMirrorNode) => child.type.name === "hardBreak" || (child.isText && !child.text!.trim());
+  const flush = () => {
+    while (run.length && isBreak(run[0])) run.shift();
+    while (run.length && isBreak(run[run.length - 1])) run.pop();
+    if (run.length) {
+      const first = run[0];
+      const last = run[run.length - 1];
+      if (first.isText) run[0] = schema.text(first.text!.replace(/^\s+/, ""), first.marks);
+      if (last.isText && run.length > 1) run[run.length - 1] = schema.text(last.text!.replace(/\s+$/, ""), last.marks);
+      else if (last.isText) run[0] = schema.text(run[0].text!.replace(/\s+$/, ""), run[0].marks);
+      blocks.push(repairNode(schema, node.copy(Fragment.fromArray(run))));
+    }
+    run = [];
+  };
+  node.forEach((child) => {
+    if (child.isBlock) {
+      flush();
+      blocks.push(repairNode(schema, child));
+    } else run.push(child);
+  });
+  flush();
+  return blocks;
 }
 
 /**
@@ -83,9 +121,9 @@ export function repairNode(schema: Schema, node: ProseMirrorNode): ProseMirrorNo
   const kids: ProseMirrorNode[] = [];
   let changed = false;
   node.forEach((child) => {
-    const repaired = repairNode(schema, child);
-    changed ||= repaired !== child;
-    kids.push(repaired);
+    const repaired = repairBlock(schema, child);
+    changed ||= repaired.length !== 1 || repaired[0] !== child;
+    kids.push(...repaired);
   });
   const content = changed ? Fragment.fromArray(kids) : node.content;
   if (node.type.validContent(content)) return changed ? node.copy(content) : node;
@@ -93,6 +131,22 @@ export function repairNode(schema: Schema, node: ProseMirrorNode): ProseMirrorNo
   if (filled) return filled;
   const text = node.textContent;
   return schema.nodes.paragraph.create(null, text ? schema.text(text) : null);
+}
+
+/**
+ * A note's document parsed whole (a tab that is not shared) gets the repairs
+ * the bridge gives each shared block: a line of text followed by an image
+ * line is one Markdown paragraph, which ProseMirror cannot hold, and every
+ * insertion inside it would throw. Not an edit: no undo step, no draft
+ * update, so opening a note does not change it.
+ */
+export function repairEditorDocument(editor: Editor) {
+  if (editor.isDestroyed) return;
+  const doc = editor.state.doc;
+  try { doc.check(); return; } catch { /* repaired below */ }
+  const repaired = repairNode(doc.type.schema, doc);
+  if (repaired === doc) return;
+  editor.view.dispatch(editor.state.tr.replaceWith(0, doc.content.size, repaired.content).setMeta("addToHistory", false).setMeta("preventUpdate", true));
 }
 
 function parseBlocks(text: string, offset: number): SourceBlock[] {

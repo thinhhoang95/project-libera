@@ -619,11 +619,26 @@ export function WorkspacePanel(props: WorkspacePanelProps) {
 }
 
 function WorkspacePanelScope(props: WorkspacePanelProps) {
-  const paneTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const { textareaRef: activeTextareaRef } = props;
   const { tabs, ...contentProps } = props;
   const scope = useRef(props);
   useLayoutEffect(() => { scope.current = { ...contentProps, tabs }; });
+  // An editor can mount after the pane: the shared Source editor renders
+  // nothing until its binding exists, after the effect below has copied a
+  // null ref. Without the editor in the workspace's ref, an image inserted
+  // from the toolbar finds no caret and lands at the end of the note. So a
+  // late mount of the focused pane's editor reaches the workspace's ref too.
+  const paneTextareaRef = useMemo<RefObject<HTMLTextAreaElement | null>>(() => {
+    let element: HTMLTextAreaElement | null = null;
+    return {
+      get current() { return element; },
+      set current(next: HTMLTextAreaElement | null) {
+        const previous = element;
+        element = next;
+        if (scope.current.focused !== false && activeTextareaRef.current === previous) activeTextareaRef.current = next;
+      },
+    };
+  }, [scope, activeTextareaRef]);
   const callbacks = useMemo(() => Object.fromEntries(PANEL_CALLBACKS.map((key) => [
     key,
     (...args: never[]) => {
@@ -641,7 +656,7 @@ function WorkspacePanelScope(props: WorkspacePanelProps) {
     return () => {
       if (activeTextareaRef.current === textarea) activeTextareaRef.current = null;
     };
-  }, [props.focused, activeTextareaRef, props.markdownEditorMode, props.activePreviewTabId]);
+  }, [props.focused, activeTextareaRef, paneTextareaRef, props.markdownEditorMode, props.activePreviewTabId]);
 
   // Only data for this document crosses the memo boundary. Link suggestions
   // read the latest open-tab positions when invoked, without subscribing the
@@ -2060,6 +2075,8 @@ function WorkspacePanelContent({
               collab={sharedVisual ?? undefined}
               sharedStatus={sharedStatus}
               files={files}
+              notebook={selectedNotebook}
+              isFolder={isFolder}
               mathMarkers={markdownPreferences}
               smartPaste={markdownPreferences.smartPaste}
                 untitled={activeTab.untitled} key={editorKey} documentPath={activeTab.file.path}

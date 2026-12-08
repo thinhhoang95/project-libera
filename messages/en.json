@@ -5190,10 +5190,6 @@
     "defaultGreyBox": "Default grey box",
     "colorBox": "Box: {color}",
     "insertImageFromFile": "Insert image from file",
-    "insertExistingImage": "Insert existing image",
-    "insertExistingImageTitle": "Insert an image already in this notebook",
-    "insertImageFromGallery": "Insert image from gallery",
-    "insertImageFromGalleryTitle": "Insert images from the photo gallery",
     "snipFromImage": "Snip from image or PDF tab",
     "snipNeedsImageTab": "Open an image or PDF tab to snip",
     "snipAsMarkdown": "Snip as Markdown",
@@ -7705,8 +7701,6 @@
     "insertOrEditLink": "Insert or edit link",
     "insertImageFromFile": "Insert image from file",
     "insertImageFromFileTitle": "Insert image from file (or drop/paste a photo)",
-    "insertImageFromGallery": "Insert image from gallery",
-    "insertImagesFromGalleryTitle": "Insert images from the photo gallery",
     "snipFromImageOrPdfTabButton": "Snip from image or PDF tab",
     "openImageOrPdfToSnip": "Open an image or PDF tab to snip",
     "snipAsMarkdown": "Snip as Markdown",
@@ -8516,5 +8510,11 @@
     "runIt": "Run it (without network access)",
     "saveToShow": "Save the note to show its embedded HTML page.",
     "scriptError": "Script error: {message}"
+  },
+  "localImageMenu": {
+    "button": "Insert existing image",
+    "title": "Insert an image from this notebook or the photo gallery",
+    "fromNotebook": "From This Notebook…",
+    "fromGallery": "From Gallery…"
   }
 }

@@ -1,6 +1,7 @@
 import { unified } from "unified";
 import remarkParse from "remark-parse";
 import { decodeNamedCharacterReference } from "decode-named-character-reference";
+import { IMAGE_EXTENSIONS, MARKDOWN_ASSETS_DIR } from "@/lib/storage/constants";
 
 type Node = {
   type: string;
@@ -127,6 +128,87 @@ export function rawFileSourcePath(source: string) {
     .split("/")
     .map(decodeURIComponent)
     .join("/");
+}
+
+/**
+ * The notebook file a relative image source names, read as a link is: from
+ * its note's folder, never past the note's notebook (`Notebook/figures/a.png`
+ * for `figures/a.png` in `Notebook/post.md`). Null for a source that is not
+ * such a path: an address, a data URI, an `_assets/…` path (the notebook's
+ * own images, read from the notebook root: markdown-assets.ts), a path into
+ * `_assets` or past the notebook, or a file that is not an image. The
+ * source's percent-encoding is decoded here, once; `?query` and `#fragment`
+ * are not part of the path.
+ */
+export function noteRelativeImagePath(documentPath: string, source: string): string | null {
+  const value = source.trim();
+  if (!value || /^(?:[a-z][a-z0-9+.-]*:|\/|\\|#)/i.test(value)) return null;
+  const segments = value.split(/[?#]/, 1)[0].split("/").map((segment) => {
+    try { return decodeURIComponent(segment); } catch { return segment; }
+  });
+  if (segments.some((segment) => /[\\/\0]/.test(segment))) return null;
+  const meaningful = segments.filter((segment) => segment && segment !== ".");
+  if (!meaningful.length || meaningful[0] === MARKDOWN_ASSETS_DIR) return null;
+  const parts = documentPath.replace(/^\/+/, "").split("/").slice(0, -1);
+  if (!parts.length || !parts[0]) return null;
+  for (const segment of meaningful) {
+    if (segment !== "..") parts.push(segment);
+    else if (parts.length > 1) parts.pop();
+    else return null;
+  }
+  const name = parts.at(-1)!;
+  const extension = name.includes(".") ? name.slice(name.lastIndexOf(".")).toLowerCase() : "";
+  if (parts.length < 2 || parts[1] === MARKDOWN_ASSETS_DIR || !IMAGE_EXTENSIONS.has(extension)) return null;
+  return parts.join("/");
+}
+
+/** The source that names `libraryPath` from `documentPath`'s folder (each segment percent-encoded as Markdown needs), or null when it is in another notebook. */
+export function noteRelativeImageSource(documentPath: string, libraryPath: string): string | null {
+  const from = documentPath.replace(/^\/+/, "").split("/").slice(0, -1);
+  const to = libraryPath.replace(/^\/+/, "").split("/");
+  if (!from.length || from[0] !== to[0] || to[1] === MARKDOWN_ASSETS_DIR) return null;
+  let shared = 0;
+  while (shared < from.length && shared < to.length - 1 && from[shared] === to[shared]) shared++;
+  const relative = [...from.slice(shared).map(() => ".."), ...to.slice(shared)];
+  const source = relative.map((segment) => segment === ".." ? segment : encodeURIComponent(segment).replace(/[()]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`)).join("/");
+  return noteRelativeImagePath(documentPath, source) === to.join("/") ? source : null;
+}
+
+/** A library file dragged from the notebook tree (notebook-panel.tsx) carries its library path as this type. */
+export const LIBRARY_FILE_DRAG_MIME = "application/x-libera-file-path";
+
+export function hasLibraryFileDrag(data: DataTransfer | null | undefined) {
+  return Boolean(data && Array.from(data.types ?? []).includes(LIBRARY_FILE_DRAG_MIME));
+}
+
+/**
+ * How a note names a library image it shows: from the note's folder when both
+ * are in one notebook (the file itself, nothing copied), otherwise by the
+ * image's library address.
+ */
+export function libraryImageSource(documentPath: string | null | undefined, libraryPath: string) {
+  return (documentPath ? noteRelativeImageSource(documentPath, libraryPath) : null)
+    ?? `/api/files/raw/${libraryPath.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+/** An image dragged from the notebook tree onto a note, as the note names it, or null when what is dragged is not one. */
+export function draggedLibraryImage(data: DataTransfer | null | undefined, documentPath: string | null | undefined): { src: string; alt: string } | null {
+  const libraryPath = data?.getData(LIBRARY_FILE_DRAG_MIME)?.trim();
+  return libraryPath ? libraryImage(documentPath, libraryPath) : null;
+}
+
+/** The image node for a library image file shown in a note (named from its folder when they share a notebook), or null when it is not an image. */
+export function libraryImage(documentPath: string | null | undefined, libraryPath: string): { src: string; alt: string } | null {
+  const name = libraryPath.split("/").at(-1) ?? "";
+  const extension = name.includes(".") ? name.slice(name.lastIndexOf(".")).toLowerCase() : "";
+  if (!IMAGE_EXTENSIONS.has(extension)) return null;
+  return { src: libraryImageSource(documentPath, libraryPath), alt: name.replace(/\.[^.]+$/, "") || "image" };
+}
+
+/** `![name](source)` for an image dragged from the notebook tree onto a note, or null when what is dragged is not one. */
+export function draggedLibraryImageMarkdown(data: DataTransfer | null | undefined, documentPath: string | null | undefined): string | null {
+  const image = draggedLibraryImage(data, documentPath);
+  return image ? `![${image.alt.replace(/[[\]\\]/g, "\\$&")}](${image.src})` : null;
 }
 
 /** Includes reference images and HTML images, and excludes code examples. */

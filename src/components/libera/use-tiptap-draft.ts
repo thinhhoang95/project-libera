@@ -2,6 +2,7 @@
 
 import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
 import type { Editor } from "@tiptap/core";
+import { repairEditorDocument } from "@/lib/collab/bindings/tiptap-blocks";
 
 export const TIPTAP_DRAFT_DELAY_MS = 250;
 export type RegisterEditorDraft = (tabId: string, read: () => string) => () => void;
@@ -68,7 +69,9 @@ export function useTiptapDraft(
     deferred.current = null;
     cancel();
     lastValueRef.current = markdown;
-    live?.commands.setContent(markdown, { contentType: "markdown", emitUpdate: false });
+    if (!live || live.isDestroyed) return;
+    live.commands.setContent(markdown, { contentType: "markdown", emitUpdate: false });
+    repairEditorDocument(live);
   }, [cancel, lastValueRef]);
 
   // The replacement held back by a composition goes in when it ends (a one-shot, no polling).

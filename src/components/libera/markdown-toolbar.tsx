@@ -8,7 +8,6 @@ import {
   Heading2,
   Highlighter,
   ImagePlus,
-  Images,
   Italic,
   Link,
   List,
@@ -21,7 +20,6 @@ import {
   Quote,
   ScanText,
   Scissors,
-  GalleryHorizontalEnd,
   Sigma,
   Sparkles,
   Strikethrough,
@@ -49,6 +47,7 @@ import { ModalDialog } from "./modal-dialog";
 import { MarkdownLinkInput } from "./markdown-link-input";
 import { NoteLinksButton } from "./note-links-dialog";
 import { TableInsertButton } from "./table-grid-picker";
+import { LocalImageInsertButton } from "./local-image-insert-button";
 import type { MarkdownSelectionLinkOption } from "./types";
 import type { LiberaFileNode } from "@/lib/types";
 import { FACT_CHECK_REQUEST_EVENT, type FactCheckRequestDetail } from "@/lib/references/types";
@@ -510,26 +509,7 @@ export function MarkdownToolbar({
         >
           <ImagePlus aria-hidden className="h-4 w-4" />
         </button>
-        <button
-          aria-label={t("insertExistingImage")}
-          className="toolbar-button"
-          title={t("insertExistingImageTitle")}
-          type="button"
-          onClick={onInsertExistingImage}
-        >
-          <Images aria-hidden className="h-4 w-4" />
-        </button>
-        {onInsertFromGallery ? (
-          <button
-            aria-label={t("insertImageFromGallery")}
-            className="toolbar-button"
-            title={t("insertImageFromGalleryTitle")}
-            type="button"
-            onClick={onInsertFromGallery}
-          >
-            <GalleryHorizontalEnd aria-hidden className="h-4 w-4" />
-          </button>
-        ) : null}
+        <LocalImageInsertButton className="toolbar-button" onFromNotebook={onInsertExistingImage} onFromGallery={onInsertFromGallery} />
         <button
           aria-label={t("snipFromImage")}
           className="toolbar-button disabled:cursor-not-allowed disabled:opacity-40"

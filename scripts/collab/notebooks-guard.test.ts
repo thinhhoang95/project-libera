@@ -158,7 +158,6 @@ const WRITERS: Writer[] = [
   { name: "writeMarkdownImageAsset", run: () => writeMarkdownImageAsset("Shared/a.md", upload("paste.png")) },
   { name: "pruneUnusedMarkdownImageAssets", run: () => pruneUnusedMarkdownImageAssets("Shared/a.md", "no images") },
   { name: "deleteMarkdownImageSource (asset)", run: () => deleteMarkdownImageSource({ documentPath: "Shared/a.md", imageSource: "_assets/a/pic.png" }) },
-  { name: "deleteMarkdownImageSource (raw file)", run: () => deleteMarkdownImageSource({ documentPath: "Shared/a.md", imageSource: "/api/files/raw/Shared/pic.png" }) },
   // src/lib/storage/notebooks.ts
   { name: "renameNotebook", run: () => renameNotebook("Shared", "Renamed") },
   { name: "deleteNotebook", run: () => deleteNotebook("Shared") },
@@ -217,6 +216,10 @@ test("every writer refuses a shared notebook and leaves it untouched", async () 
       const expected = writer.name.startsWith("agent") ? "tool-error" : "shared-document";
       assert.equal(outcomes[writer.name], expected, writer.name);
     }
+    // A notebook file a note showed is never deleted with the image (only `_assets` images are), so this writes nothing anywhere.
+    assert.deepEqual(await deleteMarkdownImageSource({ documentPath: "Shared/a.md", imageSource: "/api/files/raw/Shared/pic.png" }), { deleted: false });
+    assert.deepEqual(await deleteMarkdownImageSource({ documentPath: "Shared/a.md", imageSource: "pic.png" }), { deleted: false });
+    assert.equal(fingerprint(sharedRoot), before, "deleting a notebook file's image changed the shared notebook");
 
     // Direct-write routes retain the guard; creation routes require the host.
     const patch = await FILES_PATCH(authed("/api/files", { method: "PATCH", json: { path: "Shared/a.md", content: "x" } }));

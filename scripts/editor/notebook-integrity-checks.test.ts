@@ -175,3 +175,12 @@ test("a chapter two main files share is checked from each, and the finding names
   await rm(filePathFromParts("Nb", ["a", "plot.pdf"]));
   assert.deepEqual(messages(await verifyNotebook("Nb"), "latex"), ['error: shows "plot", which is not found when building Nb/a/main.tex.']);
 }));
+
+test("an image named from its note's folder is a notebook file: shown when it is there, missing when not, never an unreadable address", () => withLibrary(async () => {
+  await writeLibraryFile("Nb/figures/plot.png", "png");
+  await writeLibraryFile("Nb/posts/post.md", "![Plot](../figures/plot.png)\n*Caption*\n\n![Gone](../figures/gone.png)\n");
+  const report = await verifyNotebook("Nb");
+  assert.deepEqual(messages(report, "images"), ["error: Shows Nb/figures/gone.png, which is missing."]);
+  // A notebook file a note shows is not one of its images to report as unused.
+  assert.deepEqual(messages(report, "assets"), []);
+}));

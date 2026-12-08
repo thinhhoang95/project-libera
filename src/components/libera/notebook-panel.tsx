@@ -2102,7 +2102,8 @@ function TreeNodeRow({
         handleFileDropOnDirectory(event, dropDisabled ? null : draggingFile, parentPath, onDropFile)
       }
       onDragStart={(event) => {
-        event.dataTransfer.effectAllowed = "move";
+        // Moved within the tree; copied as a reference when dropped on a note (an image is shown there).
+        event.dataTransfer.effectAllowed = "copyMove";
         event.dataTransfer.setData("application/x-libera-file-path", node.path);
         onSetDraggingFile(node);
       }}

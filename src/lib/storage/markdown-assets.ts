@@ -30,7 +30,7 @@ import { MARKDOWN_ASSETS_DIR, MARKDOWN_EXTENSIONS, RETIRED_HTML_EMBEDS_DIR } fro
 import type { MarkdownImageAssetPayload } from "@/lib/types";
 import { assertNotSharedItem, isSharedNotebookPath } from "@/lib/collab/shared-notebook";
 import { readSharedAuthorityBytes } from "@/lib/storage/shared-source";
-import { markdownImageSources, rawFileSourcePath, rewriteMarkdownImageSources } from "@/lib/markdown-image-sources";
+import { markdownImageSources, noteRelativeImagePath, noteRelativeImageSource, rawFileSourcePath, rewriteMarkdownImageSources } from "@/lib/markdown-image-sources";
 import { isInkBlockRenderingName } from "@/lib/ink/block";
 import { legacyPythonSidecarPath, ownsPythonFigureSource, parsePythonFigureSource, previousPythonFigureSources, pythonFigureFolder, pythonFigureSourcePrefix, pythonSidecarPath, withPreviousPythonFigureSources } from "@/lib/python/sidecar";
 import { assertNotMigrating } from "@/lib/storage/migration-fence";
@@ -129,6 +129,12 @@ export function markdownImageTargets(documentPath: string, markdown: string) {
       raw = rawFileSourcePath(source);
       if (raw) {
         targets.push({ source, libraryPath: raw, absolutePath: rawFileDiskPath(raw) });
+        continue;
+      }
+      // An image file of the notebook, named from the note's folder.
+      const file = noteRelativeImagePath(documentPath, source);
+      if (file) {
+        targets.push({ source, libraryPath: file, absolutePath: rawFileDiskPath(file) });
         continue;
       }
       const target = markdownAssetSourceTarget(documentPath, source);
@@ -519,14 +525,18 @@ function ownedPrefixes(documentPath: string) {
 }
 
 /**
- * The library paths a note embeds by address rather than by its own relative
- * path: `/api/files/raw/...`, and `/api/markdown-assets/raw?document=` naming
+ * The library paths a note embeds other than as its own `_assets` image:
+ * `/api/files/raw/...`, an image file of the notebook named from the note's
+ * folder (`figures/a.png`), and `/api/markdown-assets/raw?document=` naming
  * a note of another notebook (the way a note keeps showing an image that
  * stayed behind when it moved there).
  */
 function libraryAddressedPaths(documentPath: string, markdown: string) {
   const paths = new Set(referencedRawFilePaths(markdown));
+  // One pass over the note's images: this runs for every note when a scan looks for embeds.
   for (const source of markdownImageSources(markdown)) {
+    const file = noteRelativeImagePath(documentPath, source);
+    if (file) { paths.add(file); continue; }
     if (!source.startsWith("/api/markdown-assets/raw")) continue;
     try {
       const target = markdownAssetSourceTarget(documentPath, source);
@@ -1119,6 +1129,16 @@ export async function copyMarkdownImageAssets(from: string, to: string, markdown
       // A notebook image moving in the same batch: follow it rather than copy it.
       const movedImage = batch ? batch.moved.get(rawPath ?? "") : undefined;
       if (movedImage) { imageSources[source] = rawFileUrl(movedImage) + suffix; continue; }
+      // An image file of the notebook named from the note's folder: named from the note's new folder
+      // while both are in one notebook (following the image when it moves in the same batch);
+      // otherwise copied into the destination's `_assets` below, as a library address is.
+      const file = noteRelativeImagePath(from, source);
+      if (file) {
+        const followed = batch?.moved.get(file) ?? file;
+        const relative = noteRelativeImageSource(to, followed);
+        if (relative !== null) { if (relative + suffix !== source) imageSources[source] = relative + suffix; continue; }
+        if (followed !== file) { imageSources[source] = rawFileUrl(followed) + suffix; continue; }
+      }
       // An embedded page brings its whole bundle (its scripts, styles and data).
       if (isHtmlEmbedSource(source)) {
         let address: string;
@@ -1153,6 +1173,8 @@ export async function copyMarkdownImageAssets(from: string, to: string, markdown
         if (error instanceof URIError) continue;
         // An already missing image must not prevent moving the note itself.
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          // A missing notebook file stays named where it was, by its library address.
+          if (file) { imageSources[source] = rawFileUrl(file) + suffix; continue; }
           const target = markdownAssetSourceTarget(from, source);
           // Keep its original namespace so an unrelated destination image at
           // the same relative path cannot silently replace the missing image.
@@ -1163,8 +1185,8 @@ export async function copyMarkdownImageAssets(from: string, to: string, markdown
         if (error instanceof StorageError && error.status < 409) continue;
         throw error;
       }
-      const target = markdownAssetSourceTarget(from, source);
-      const key = source.startsWith("/api/files/raw/") ? `raw:${asset.assetPath}`
+      const target = file ? null : markdownAssetSourceTarget(from, source);
+      const key = source.startsWith("/api/files/raw/") || file ? `raw:${asset.assetPath}`
         : `asset:${splitFilePath(target?.documentPath ?? from).notebook}/${asset.assetPath}`;
       const ownFigure = ownsPythonFigureSource(from, source, previousSources);
       // A note's own Python figures are pruned with the note, so they are never shared with another note.
@@ -1300,7 +1322,27 @@ export async function getMarkdownImageAssetBySource(
     throw new StorageError("Only local Markdown images can be converted.");
   }
 
+  const file = noteRelativeImagePath(documentPath, source);
+  if (file) return getNotebookImageFile(file, read);
+
   return getMarkdownImageAsset(documentPath, markdownAssetSourceTarget(documentPath, source)?.assetPath ?? source, read);
+}
+
+/**
+ * An image file of the notebook a note names from its folder
+ * (markdown-image-sources.ts noteRelativeImagePath), as the asset route
+ * serves it. `assetPath` is its library path.
+ */
+export async function getNotebookImageFile(libraryPath: string, read: MarkdownAssetRead = {}) {
+  await ensureAdminRoot();
+  const { notebook, name, pathParts } = splitFilePath(libraryPath);
+  assertImageFileName(name);
+  return {
+    body: await readAssetBytes(libraryPath, filePathFromParts(notebook, pathParts), read),
+    contentType: getContentType(name, "image"),
+    assetPath: libraryPath,
+    fileName: name,
+  };
 }
 
 export async function pruneUnusedMarkdownImageAssets(
@@ -1347,22 +1389,24 @@ export async function deleteMarkdownImageSource({
       assertNotSharedItem(rawNotebook, normalized.split("/"));
       return removeBundleOf({ documentPath, notebook: rawNotebook, assetPath: normalized, nextMarkdown, keepRecentBundles, now });
     }
-    if (nextMarkdown && referencedRawFilePaths(nextMarkdown).has(rawPath)) {
+    // Only a note's own image (in a notebook's `_assets`) goes with the image: a
+    // notebook file the note showed by its address is the user's file, and stays.
+    if (rawRest[0] !== MARKDOWN_ASSETS_DIR) return { deleted: false };
+    const normalized = markdownAssetPath(rawNotebook, rawRest.join("/")).normalized;
+    if (nextMarkdown && notebookAssetReferenceKeys(rawNotebook, documentPath, nextMarkdown).has(assetPathKey(normalized))) {
       return { deleted: false };
     }
-
-    const { notebook, name, pathParts } = splitFilePath(rawPath);
-    assertImageFileName(name);
-    assertNotSharedItem(notebook, pathParts);
-    const scan = await readMarkdownAssetDocuments(notebook);
-    if (!scan.complete || scan.documents.some((document) => document.documentPath !== documentPath &&
-      referencedRawFilePaths(document.content).has(rawPath))) return { deleted: false };
-    // Use the file lifecycle so annotations, references, tags and search follow
-    // this deletion too. Loaded lazily because file saves also prune assets.
-    const { deleteFile } = await import("@/lib/storage/files");
-    if (await pathExists(filePathFromParts(notebook, pathParts))) await deleteFile(rawPath);
+    assertNotSharedItem(rawNotebook, normalized.split("/"));
+    // Any note of any notebook may show it, by any address: kept unless none does (and every note could be read).
+    if (await libraryPathInUseByNotes(`${rawNotebook}/${normalized}`, [documentPath]) !== false) return { deleted: false };
+    const asset = markdownAssetPath(rawNotebook, normalized);
+    await rm(asset.targetPath, { force: true });
+    await removeEmptyAssetParents(rawNotebook, path.dirname(asset.targetPath));
     return { deleted: true };
   }
+
+  // An image file of the notebook named from the note's folder is the user's file, never the image's to delete.
+  if (noteRelativeImagePath(documentPath, source)) return { deleted: false };
 
   const target = markdownAssetSourceTarget(documentPath, source);
 
@@ -1387,6 +1431,9 @@ export async function deleteMarkdownImageSource({
     [...referencedMarkdownAssetPaths(document.documentPath, document.content)].some((reference) => reference.toLowerCase() === asset.normalized.toLowerCase()))) {
     return { deleted: false };
   }
+  // A note of another notebook may show it by its address (a moved note's image does), as the save-time cleanup checks too.
+  const elsewhere = await rawEmbedsInOtherNotebooks(notebook);
+  if (!elsewhere || isShownByAddress(elsewhere, `${notebook}/${asset.normalized}`)) return { deleted: false };
 
   await rm(asset.targetPath, { force: true });
   await removeEmptyAssetParents(notebook, path.dirname(asset.targetPath));

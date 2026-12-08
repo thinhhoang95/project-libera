@@ -85,7 +85,7 @@ test("legacy flat image notes migrate only to an unambiguous owner", () => withL
   assert.ok((await readdir(path.dirname(ambiguous))).some((name) => name.startsWith("duplicate.png.json.ambiguous-")), "old user notes remain recoverable");
 }));
 
-test("removing a raw image from Markdown updates metadata and search", () => withLibrary(async () => {
+test("removing a notebook image from Markdown keeps the file, its metadata and its annotations", () => withLibrary(async () => {
   await file("Notes/note.md"); await file("Notes/photo.png");
   await writeImageAnnotations("Notes/photo.png", note("remove"));
   await setStarredFilePath("Notes/photo.png", true);
@@ -96,12 +96,14 @@ test("removing a raw image from Markdown updates metadata and search", () => wit
   const changed: string[] = [];
   store[key] = { notifyChanges: (paths: string[] = []) => changed.push(...paths) };
   try {
-    await deleteMarkdownImageSource({ documentPath: "Notes/note.md", imageSource: "/api/files/raw/Notes/photo.png" });
+    // Only a note's own images (in `_assets`) go with the image; a notebook file it showed is the user's.
+    assert.deepEqual(await deleteMarkdownImageSource({ documentPath: "Notes/note.md", imageSource: "/api/files/raw/Notes/photo.png" }), { deleted: false });
     const metadata = await readWorkspaceMetadata();
-    assert.ok(!metadata.starredFilePaths.includes("Notes/photo.png"));
-    assert.equal(metadata.fileTags["Notes/photo.png"], undefined);
-    assert.ok(changed.includes("Notes/photo.png"));
-    assert.ok(!existsSync(imageAnnotationsPath("Notes", ["photo.png"])));
+    assert.ok(metadata.starredFilePaths.includes("Notes/photo.png"));
+    assert.deepEqual(metadata.fileTags["Notes/photo.png"], ["remove"]);
+    assert.ok(!changed.includes("Notes/photo.png"));
+    assert.ok(existsSync(imageAnnotationsPath("Notes", ["photo.png"])));
+    assert.ok(existsSync(filePathFromParts("Notes", ["photo.png"])));
   } finally { store[key] = previous; }
 }));
 

@@ -5190,10 +5190,6 @@
     "defaultGreyBox": "Cadre gris par défaut",
     "colorBox": "Cadre : {color}",
     "insertImageFromFile": "Insérer une image depuis un fichier",
-    "insertExistingImage": "Insérer une image existante",
-    "insertExistingImageTitle": "Insérer une image déjà présente dans ce carnet",
-    "insertImageFromGallery": "Insérer une image depuis la galerie",
-    "insertImageFromGalleryTitle": "Insérer des images depuis la galerie de photos",
     "snipFromImage": "Capture depuis une image ou un onglet PDF",
     "snipNeedsImageTab": "Ouvrez une image ou un onglet PDF pour faire une capture",
     "snipAsMarkdown": "Capture en Markdown",
@@ -7705,8 +7701,6 @@
     "insertOrEditLink": "Insérer ou modifier un lien",
     "insertImageFromFile": "Insérer une image depuis un fichier",
     "insertImageFromFileTitle": "Insérer une image depuis un fichier (ou déposer/coller une photo)",
-    "insertImageFromGallery": "Insérer une image depuis la galerie",
-    "insertImagesFromGalleryTitle": "Insérer des images depuis la galerie de photos",
     "snipFromImageOrPdfTabButton": "Capture depuis une image ou un onglet PDF",
     "openImageOrPdfToSnip": "Ouvrez un onglet d’image ou de PDF pour faire une capture",
     "snipAsMarkdown": "Capture en Markdown",
@@ -8516,5 +8510,11 @@
     "runIt": "Exécuter (sans accès au réseau)",
     "saveToShow": "Enregistrez la note pour afficher sa page HTML intégrée.",
     "scriptError": "Erreur de script : {message}"
+  },
+  "localImageMenu": {
+    "button": "Insérer une image existante",
+    "title": "Insérer une image de ce carnet ou de la galerie de photos",
+    "fromNotebook": "Depuis ce carnet…",
+    "fromGallery": "Depuis la galerie…"
   }
 }

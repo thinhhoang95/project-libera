@@ -7,6 +7,7 @@ import {
   sourceFileLinkContext, sameFileLinkPopup, sourceHeadingLinkEdit, sourceCitationContext, sameCitationPopup, sourceCitationHit, sourceSelectionAfterChange,
   type FileLinkPopupContext, type CitationPopupContext, type HeadingLevelChangeDirection, type MarkdownFormat,
 } from "@/lib/markdown-source";
+import { draggedLibraryImageMarkdown, hasLibraryFileDrag } from "@/lib/markdown-image-sources";
 export { changeSelectedHeadingLevels, findMarkdownImageInText, getChangedTextRange, getClipboardImageFiles, getDroppedImageFiles, hasImageDragItem, MARKDOWN_SHORTCUT_FORMATS, SOURCE_DRAFT_DELAY_MS } from "@/lib/markdown-source";
 export type { HeadingLevelChangeDirection, MarkdownFormat } from "@/lib/markdown-source";
 
@@ -833,7 +834,7 @@ export function MarkdownEditor({
 
   function handleDragOver(event: DragEvent<HTMLTextAreaElement>) {
     const kind = sourceDragKind(event.dataTransfer, hasPdfQuoteDrag(event.dataTransfer));
-    if (kind === "quote") {
+    if (kind === "quote" || kind === "library-file") {
       event.preventDefault();
       event.dataTransfer.dropEffect = "copy";
       return;
@@ -854,7 +855,11 @@ export function MarkdownEditor({
 
   /** A quote dragged from a PDF: quote and cite it as a block at the drop point. */
   async function insertDroppedQuote(source: PdfQuoteSource, offset: number) {
-    const markdown = await droppedQuoteMarkdown(source, referenceRender?.notebook ?? null);
+    insertDroppedBlock(await droppedQuoteMarkdown(source, referenceRender?.notebook ?? null), offset);
+  }
+
+  /** A block (a quote, a library image) at the drop point, as its own paragraph. */
+  function insertDroppedBlock(markdown: string | null, offset: number) {
     const textarea = textareaRef.current;
     if (!markdown || !textarea) return;
     const currentValue = editorValueRef.current;
@@ -879,6 +884,14 @@ export function MarkdownEditor({
       event.preventDefault();
       setDraggingImage(false);
       void insertDroppedQuote(quote, getTextareaOffsetAtPoint(event.currentTarget, event.clientX, event.clientY));
+      return;
+    }
+
+    // An image from the notebook tree: shown where it is (named from this note's folder), never copied.
+    if (hasLibraryFileDrag(event.dataTransfer)) {
+      event.preventDefault();
+      setDraggingImage(false);
+      insertDroppedBlock(draggedLibraryImageMarkdown(event.dataTransfer, activeFilePath), getTextareaOffsetAtPoint(event.currentTarget, event.clientX, event.clientY));
       return;
     }
 

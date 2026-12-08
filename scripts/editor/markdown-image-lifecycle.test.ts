@@ -154,8 +154,9 @@ test("raw image URLs ignore cache queries and preserve images used by another no
   await assertPhoto("Notes/note.md", "raw-photo");
   assert.deepEqual(await deleteMarkdownImageSource({ documentPath: "Notes/note.md", imageSource: "/api/files/raw/Notes/photo.png?v=1#view", nextMarkdown: "removed" }), { deleted: false });
   await deleteFile("Notes/also.md");
-  assert.deepEqual(await deleteMarkdownImageSource({ documentPath: "Notes/note.md", imageSource: "/api/files/raw/Notes/photo.png?v=1#view", nextMarkdown: "removed" }), { deleted: true });
-  assert.ok(!existsSync(filePathFromParts("Notes", ["photo.png"])));
+  // A notebook file the note showed is the user's file: it never goes with the image, used or not.
+  assert.deepEqual(await deleteMarkdownImageSource({ documentPath: "Notes/note.md", imageSource: "/api/files/raw/Notes/photo.png?v=1#view", nextMarkdown: "removed" }), { deleted: false });
+  assert.ok(existsSync(filePathFromParts("Notes", ["photo.png"])));
 }));
 
 test("cross-notebook moves also carry uploaded images in unsaved drafts", () => withLibrary(async () => {
@@ -229,3 +230,52 @@ test("HTML images parse quoted attributes and entities without confusing data-sr
   assert.deepEqual(markdownImageSources(html), [source]);
   assert.equal(rewriteMarkdownImageSources(html, { [source]: "_assets/copy/photo.png" }), '<img data-src="decoy.png" alt="src=\'example\' >" src="_assets/copy/photo.png">');
 });
+
+test("a note shows a notebook image named from its folder, and removing it never deletes the file", () => withLibrary(async () => {
+  await document("Notes/figures/plot.png", "plot-bytes");
+  await document("Notes/posts/post.md", "![Plot](../figures/plot.png)\n*Caption*");
+  await assertPhoto("Notes/posts/post.md", "plot-bytes");
+  assert.deepEqual(await deleteMarkdownImageSource({ documentPath: "Notes/posts/post.md", imageSource: "../figures/plot.png", nextMarkdown: "removed" }), { deleted: false });
+  // The save-time cleanup leaves it too.
+  await updateMarkdownFile("Notes/posts/post.md", "removed");
+  assert.equal(await readFile(filePathFromParts("Notes", ["figures", "plot.png"]), "utf8"), "plot-bytes");
+}));
+
+test("an upload addressed by its library path is deleted only when no note of any notebook shows it", () => withLibrary(async () => {
+  await document("Notes/note.md");
+  const asset = await photo("Notes/note.md");
+  const raw = `/api/files/raw/Notes/${asset.assetPath}`;
+  await createNotebook("Other");
+  await document("Other/elsewhere.md", `![photo](${raw})`);
+  assert.deepEqual(await deleteMarkdownImageSource({ documentPath: "Notes/note.md", imageSource: asset.assetPath, nextMarkdown: "removed" }), { deleted: false }, "another notebook's note shows it by its address");
+  assert.deepEqual(await deleteMarkdownImageSource({ documentPath: "Notes/note.md", imageSource: raw, nextMarkdown: "removed" }), { deleted: false });
+  await deleteFile("Other/elsewhere.md");
+  assert.deepEqual(await deleteMarkdownImageSource({ documentPath: "Notes/note.md", imageSource: raw, nextMarkdown: "removed" }), { deleted: true });
+  assert.ok(!existsSync(path.join(notebookPath("Notes"), ...asset.assetPath.split("/"))));
+}));
+
+test("notebook images named from a note's folder follow moves of the note and of the image", () => withLibrary(async () => {
+  await document("Notes/figures/plot.png", "plot-bytes");
+  await document("Notes/post.md", "![Plot](figures/plot.png)");
+  await moveFile("Notes/post.md", "Notes", "drafts/post.md").catch(async () => {
+    await mkdir(path.join(notebookPath("Notes"), "drafts"), { recursive: true });
+    await moveFileToDirectory("Notes/post.md", "Notes/drafts");
+  });
+  const moved = await readFile(filePathFromParts("Notes", ["drafts", "post.md"]), "utf8");
+  assert.equal(moved, "![Plot](../figures/plot.png)");
+  await assertPhoto("Notes/drafts/post.md", "plot-bytes");
+  await renameFolder("Notes/figures", "plots");
+  assert.equal(await readFile(filePathFromParts("Notes", ["drafts", "post.md"]), "utf8"), "![Plot](../plots/plot.png)");
+  await assertPhoto("Notes/drafts/post.md", "plot-bytes");
+}));
+
+test("a note moved to another notebook takes a copy of a notebook image it shows into its assets", () => withLibrary(async () => {
+  await createNotebook("Other");
+  await document("Notes/figures/plot.png", "plot-bytes");
+  await document("Notes/post.md", "![Plot](figures/plot.png)");
+  await moveFile("Notes/post.md", "Other", "post.md");
+  const content = await readFile(filePathFromParts("Other", ["post.md"]), "utf8");
+  assert.match(content, /^!\[Plot\]\(_assets\/post\/plot\.png\)$/);
+  await assertPhoto("Other/post.md", "plot-bytes");
+  assert.equal(await readFile(filePathFromParts("Notes", ["figures", "plot.png"]), "utf8"), "plot-bytes", "the original stays where it was");
+}));

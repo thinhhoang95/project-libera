@@ -1,6 +1,7 @@
 "use client";
 import { createMarkdownBoxInsertion, MARKDOWN_BOX_SHORTCUTS } from "@/lib/markdown-boxes";
 import { shiftMarkdownListItems, type ListIndentDirection } from "@/lib/markdown-list-indent";
+import { libraryImageSource } from "@/lib/markdown-image-sources";
 
 import { useStableHandlers } from "@/components/libera/use-stable-handlers";
 import { FormEvent, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -2588,8 +2589,9 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
       return;
     }
 
-    const rawUrl = `/api/files/raw/${encodeFilePath(file.path)}`;
-    insertMarkdownImageMarkup(`![${imageAltText(file.name)}](${rawUrl})`);
+    // Named from the note's folder when both are in one notebook: the file itself is shown, and it is never the note's to delete.
+    const source = libraryImageSource(activeTab.untitled ? null : activeTab.file.path, file.path);
+    insertMarkdownImageMarkup(`![${imageAltText(file.name)}](${source})`);
   }
 
   function findNearestScreenshotSourceTab(markdownTabId: string) {

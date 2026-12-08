@@ -23,6 +23,7 @@ export {
 export {
   deleteMarkdownImageSource,
   getMarkdownImageAsset,
+  getNotebookImageFile,
   getMarkdownImageAssetBySource,
   pruneUnusedMarkdownImageAssets,
   writeMarkdownImageAsset,
