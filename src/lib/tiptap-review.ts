@@ -4,6 +4,7 @@ import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { reviewBlocks, type ReviewEdit, type ReviewRange } from "./markdown-review";
 import { diffNodes, type ChangeHunk, type TrackedChange } from "./tiptap-changes";
+import { repairBlock } from "./collab/bindings/tiptap-blocks";
 
 export const tiptapReviewKey = new PluginKey<DecorationSet>("liberaReview");
 export const TiptapReview = Extension.create({
@@ -31,6 +32,15 @@ export function tiptapReviewBlocks(editor: Editor, source: string) {
   return blocks;
 }
 
+// Markdown parsed into the blocks the editor holds for it: a figure and the
+// caption line under it are one Markdown paragraph, which the editor splits
+// into an image and a paragraph (repairBlock), so the source is split alike.
+function parseEditorBlocks(editor: Editor, text: string): Fragment {
+  const blocks: ProseMirrorNode[] = [];
+  editor.schema.nodeFromJSON(editor.markdown!.parse(text)).forEach((node) => { blocks.push(...repairBlock(editor.schema, node)); });
+  return Fragment.fromArray(blocks);
+}
+
 // Align parsed source blocks to the live ProseMirror document in order. Parsing
 // through the editor's own schema handles math, marks, images and nested lists.
 // Refuse mismatches rather than mapping a repeated paragraph to its first match.
@@ -43,9 +53,9 @@ function mapReviewBlocks(editor: Editor, source: string): ReviewBlockMapping[] |
   for (const block of blocks) {
     if (block.type === "definition") continue;
     let parsed;
-    try { parsed = editor.schema.nodeFromJSON(editor.markdown.parse(block.text + (definitions ? `\n\n${definitions}` : ""))); }
+    try { parsed = parseEditorBlocks(editor, block.text + (definitions ? `\n\n${definitions}` : "")); }
     catch { return null; }
-    if (!parsed.content.size) continue;
+    if (!parsed.size) continue;
     let size = 0;
     const matches = () => {
       // Source and live nodes need not have identical sizes or marks. For
@@ -60,14 +70,14 @@ function mapReviewBlocks(editor: Editor, source: string): ReviewBlockMapping[] |
         size += node.nodeSize;
       }
       const content = Fragment.fromArray(nodes);
-      if (content.eq(parsed.content)) return true;
+      if (content.eq(parsed)) return true;
       // Compare canonical Markdown for these exact, ordered blocks. Never
       // search by text or reparse/setContent on the live editor: repeated
       // passages, selection, IME composition and undo history must stay intact.
       // Trailing spaces typed at a line end are not compared: Markdown drops
       // them (a heading of spaces parses as an empty heading).
       const serialize = (fragment: Fragment) => editor.markdown!.serialize({ type: "doc", content: fragment.toJSON() ?? [] }).replace(/[ \t]+$/gm, "").trim();
-      return serialize(content) === serialize(parsed.content);
+      return serialize(content) === serialize(parsed);
     };
     // Tiptap preserves extra blank lines as empty paragraphs; remark's source
     // blocks omit that whitespace. Mid-edit, a block can also be blank in
@@ -278,7 +288,7 @@ export function tiptapReviewChanges(editor: Editor, source: string, suggestions:
   const markdown = editor.markdown;
   const blocks = markdown ? tiptapReviewBlocks(editor, source) : [];
   if (!markdown) return [];
-  const parse = (text: string) => editor.schema.nodeFromJSON(markdown.parse(text)).content;
+  const parse = (text: string) => parseEditorBlocks(editor, text);
   if (!blocks.length) return source.trim() ? [] : blankDocumentChanges(editor, source, suggestions, parse);
   const nodes = (fragment: Fragment) => { const list: ProseMirrorNode[] = []; fragment.forEach((node) => list.push(node)); return list; };
   const changes: TrackedChange[] = [];

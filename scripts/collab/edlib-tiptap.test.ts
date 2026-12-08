@@ -10,6 +10,7 @@ import { TiptapChanges, decideTiptapChanges, tiptapChangeUnits, tiptapChangesKey
 import { createSuggestion, listSuggestions, resolveSuggestions } from "../../src/lib/collab/suggestions/model";
 import { overlaySuggestionsToTrackedChanges, suggestionEdit, tiptapSuggestionPreview } from "../../src/lib/collab/suggestions/tiptap";
 import type { Actor, SuggestionRecord } from "../../src/lib/collab/protocol";
+import { repairEditorDocument } from "../../src/lib/collab/bindings/tiptap-blocks";
 
 after(() => dom.window.close());
 
@@ -88,6 +89,33 @@ test("a suggestion that fills an empty document (a file added with its content s
     assert.deepEqual(decided, [[["fill"], "accept"]]);
     // Whitespace-only text counts as blank too; real text keeps the block-based path.
     assert.equal(overlaySuggestionsToTrackedChanges(editor, "", resolveSuggestions(ytext, listSuggestions(annotations)), { author }).length, 1);
+  } finally { editor.destroy(); }
+});
+
+test("a note with a figure and its caption line still previews its suggestions (the editor splits that paragraph)", () => {
+  const source = "Intro text.\n\n![Figure](_assets/note/fig.png)\n*Caption with **bold**.*\n\nAfter the figure.";
+  const doc = new Y.Doc();
+  const ytext = doc.getText("source");
+  ytext.insert(0, source);
+  const annotations = new Y.Doc();
+  const after = source.indexOf("After");
+  createSuggestion(annotations, { ytext, start: after, end: after + 5, replacement: "Below", actor: alice, id: "p", now: 1 });
+  const caption = source.indexOf("Caption");
+  createSuggestion(annotations, { ytext, start: caption, end: caption + 7, replacement: "Legend", actor: bob, id: "c", now: 2 });
+  const editor = mount(source);
+  try {
+    repairEditorDocument(editor);
+    const names: string[] = [];
+    editor.state.doc.forEach((node) => names.push(node.type.name));
+    assert.deepEqual(names, ["paragraph", "image", "paragraph", "paragraph"]);
+    const changes = tiptapSuggestionPreview(editor, ytext, annotations, { author });
+    assert.deepEqual([...new Set(changes.map((change) => change.group))].sort(), ["c", "p"]);
+    editor.view.dispatch(editor.state.tr.setMeta(tiptapChangesKey, { type: "preview", changes, decide: () => {} }));
+    const inserted = [...editor.view.dom.querySelectorAll(".libera-change-inserted")].map((element) => element.textContent).join("|");
+    assert.match(inserted, /Below/);
+    assert.match(inserted, /Legend/);
+    // The caption edit is shown inside the caption, not as a whole replaced figure.
+    assert.ok(changes.filter((change) => change.group === "c").every((change) => !change.block));
   } finally { editor.destroy(); }
 });
 
