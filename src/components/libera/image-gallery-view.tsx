@@ -21,6 +21,7 @@ import {
   LayoutGrid,
   ListFilter,
   Lock,
+  MessageSquarePlus,
   PanelBottom,
   PanelRight,
   Pencil,
@@ -43,7 +44,7 @@ import { usePaletteCommands, type PaletteCommand } from "@/components/libera/com
 import { ArchiveUnlock, moveToArchive, useProtectedArchive } from "@/components/libera/gallery-archive";
 import { galleryText, useRegisterGalleryTranslator } from "@/components/libera/gallery-i18n";
 import {
-  applyGallery, refreshGallery, reusePrompt, sendToReferences, settleSharedAlbumRequest, subscribeSharedAlbumRequests, useGallery,
+  addPhotosToChat, applyGallery, refreshGallery, reusePrompt, sendToReferences, settleSharedAlbumRequest, subscribeSharedAlbumRequests, useGallery,
 } from "@/components/libera/gallery-store";
 import { useCollabShell } from "@/components/libera/collab/collab-provider";
 import { SharedPhotoDetails, ShareGalleryDialog, useAlbumMembers } from "@/components/libera/gallery-sharing";
@@ -173,13 +174,15 @@ function rememberPhotoView(id: string, state: PhotoViewerViewState) {
   if (session.photoViews.size > 64) session.photoViews.delete(session.photoViews.keys().next().value!);
 }
 
-export function ImageGalleryView({ onOpenInCanvas, chat, onViewingPhotoChange }: {
+export function ImageGalleryView({ onOpenInCanvas, chat, onViewingPhotoChange, onAlbumChange }: {
   /** Opens a photo as an editor tab, or beside the focused panel, like a notebook image. */
   onOpenInCanvas?: (photo: GalleryPhoto, placement: GalleryTabPlacement) => void;
   /** The app's AI chat panel, which the photo viewer can open beside the photo. */
   chat?: PhotoViewerChat;
   /** Reports the photo open in the viewer so the AI chat can take it as context. */
   onViewingPhotoChange?: (photo: GalleryPhoto | null) => void;
+  /** Reports the album in view that new photos can go into (null: none), so the AI agent generates into it. */
+  onAlbumChange?: (album: { id: string; name: string } | null) => void;
 } = {}) {
   const t = useTranslations("imageGalleryView");
   const tTimeline = useTranslations("galleryTimeline");
@@ -237,6 +240,11 @@ export function ImageGalleryView({ onOpenInCanvas, chat, onViewingPhotoChange }:
   const viewKey = view.kind === "album" ? `album:${view.id}` : view.kind;
   const inArchive = view.kind === "archive";
   const archive = useProtectedArchive(inArchive);
+  // Albums whose photos the user may not change take no generated photos.
+  const targetAlbumId = currentAlbum && !albumLocked ? currentAlbum.id : null;
+  const targetAlbumName = currentAlbum && !albumLocked ? currentAlbum.name : null;
+  useEffect(() => { onAlbumChange?.(targetAlbumId && targetAlbumName !== null ? { id: targetAlbumId, name: targetAlbumName } : null); }, [targetAlbumId, targetAlbumName, onAlbumChange]);
+  useEffect(() => () => onAlbumChange?.(null), [onAlbumChange]);
 
   const viewPhotos = useMemo(() => {
     const all = viewKey === "archive" ? archive.photos : contents?.photos ?? [];
@@ -565,6 +573,7 @@ export function ImageGalleryView({ onOpenInCanvas, chat, onViewingPhotoChange }:
       ...(onOpenInCanvas && count === 1 ? [...openChoices(photo), { type: "separator" as const }] : []),
       ...(count === 1 && photo.prompt ? [{ id: "reuse-prompt", label: t("reusePromptMenu"), onSelect: () => reusePrompt(photo.prompt ?? "") }] : []),
       { id: "use-as-reference", label: t("useAsReferenceMenu"), onSelect: () => sendToReferences(chosen.map((entry) => ({ name: entry.name, url: galleryRawUrl(entry) }))) },
+      { id: "add-to-prompt", label: t("addToPromptMenu"), onSelect: () => addPhotosToChat(chosen) },
       { type: "separator" },
       ...(canShareOne ? [{ id: "share", label: t("sharePhotoMenu"), onSelect: () => setDialog({ kind: "share", photo }) }] : []),
       shared ? { id: "save-to-gallery", label: t("saveToGalleryPhotos", { count }), onSelect: () => void saveToGallery(photoIds) }
@@ -841,6 +850,7 @@ export function ImageGalleryView({ onOpenInCanvas, chat, onViewingPhotoChange }:
       ...(canShare ? [{ id: "share", label: t("shareMenu"), enabled: ready && canShareSelection, onSelect: () => setDialog({ kind: "share", photo: selectedPhotos[0] }) }] : []),
       ...(onOpenInCanvas ? [{ id: "open", label: t("openInMenu"), enabled: ready && canOpenSelection, submenu: selectedPhotos[0] ? openChoices(selectedPhotos[0]) : [{ id: "open:none", label: t("openInTab") }] }] : []),
       { id: "use-as-reference", label: t("useAsReferenceMenu"), enabled: ready, onSelect: sendSelectionToReferences },
+      { id: "add-to-prompt", label: t("addToPromptMenu"), enabled: ready, onSelect: () => { addPhotosToChat(selectedPhotos); setSelected(new Set()); } },
       { id: "archive", label: t("archiveMenu"), enabled: ready && !selectionShared, onSelect: () => void sendToArchive(ids) },
       { type: "separator" },
       remove,
@@ -988,6 +998,7 @@ export function ImageGalleryView({ onOpenInCanvas, chat, onViewingPhotoChange }:
       shared={photoMenu.photoIds.some((id) => photoById.get(id)?.shared)}
       onShare={canShare && photoMenu.photoIds.length === 1 && !photoMenu.photo.shared && !photoMenu.photo.name.toLowerCase().endsWith(".svg") ? () => { setDialog({ kind: "share", photo: photoMenu.photo }); setPhotoMenu(null); } : undefined}
       onSaveToGallery={() => void saveToGallery(photoMenu.photoIds)}
+      onAddToPrompt={() => { addPhotosToChat(photoMenu.photoIds.flatMap((id) => { const entry = photoById.get(id); return entry ? [entry] : []; })); setPhotoMenu(null); }}
       onOpenInCanvas={onOpenInCanvas && ((placement) => openInCanvas(photoMenu.photo, placement))}
       onArchive={() => void sendToArchive(photoMenu.photoIds)}
       onRestore={() => void restoreFromArchive(photoMenu.photoIds)}
@@ -1157,13 +1168,15 @@ function OpenInCanvasMenu({ state, onPick, onClose }: { state: OpenMenuState; on
   </PopupMenu>;
 }
 
-function PhotoMenu({ state, archived, shared, onShare, onSaveToGallery, onOpenInCanvas, onArchive, onRestore, onDelete, onClose }: {
+function PhotoMenu({ state, archived, shared, onShare, onSaveToGallery, onAddToPrompt, onOpenInCanvas, onArchive, onRestore, onDelete, onClose }: {
   state: PhotoMenuState;
   archived: boolean;
   /** Some of the photos are in a shared album: they can be saved, not archived. */
   shared: boolean;
   onShare?: () => void;
   onSaveToGallery: () => void;
+  /** Attaches the photos to the AI chat's prompt. */
+  onAddToPrompt: () => void;
   onOpenInCanvas?: (placement: GalleryTabPlacement) => void;
   onArchive: () => void;
   onRestore: () => void;
@@ -1183,6 +1196,7 @@ function PhotoMenu({ state, archived, shared, onShare, onSaveToGallery, onOpenIn
         <button role="menuitem" className={menuItem} onClick={() => onOpenInCanvas("bottom")}><PanelBottom className="h-4 w-4" />{t("openBelowPopup")}</button>
         <div className="my-1 border-t border-border" />
       </>}
+      <button role="menuitem" className={menuItem} onClick={onAddToPrompt}><MessageSquarePlus className="h-4 w-4" />{t("addToPromptMenu")}</button>
       {onShare && <button role="menuitem" className={menuItem} onClick={onShare}><UserPlus className="h-4 w-4" />{t("sharePhotoMenu")}</button>}
       {shared ? <button role="menuitem" className={menuItem} onClick={onSaveToGallery}><FolderDown className="h-4 w-4" />{t("saveToGalleryPhotos", { count })}</button>
         : <button role="menuitem" className={menuItem} onClick={onArchive}><Lock className="h-4 w-4" />{t("moveToArchivePhotos", { count })}</button>}

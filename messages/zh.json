@@ -1332,6 +1332,7 @@
     "agentRunFailed": "智能体运行失败。",
     "agentWelcomeEdit": "智能体会搜索您的资料库、阅读所需内容，并为您编辑文件。",
     "agentWelcomeReadOnly": "智能体会搜索您的资料库并阅读所需内容，但不会更改任何内容。",
+    "agentWelcomeGallery": "智能体处理你的照片：撰写提示，用“图像生成”面板的模型和设置生成图像，并将其添加到图库。",
     "agentWelcomeTitle": "<line>把繁琐的工作交给它。</line><line>最终决定权在您手中。</line>",
     "allPages": "全部 {count, plural, one {# 页} other {# 页}}",
     "assistantMode": "助手模式",
@@ -1360,6 +1361,13 @@
     "contextHintOpenFiles": "它可以修改编辑器中打开的{count, plural, one {文件} other {# 个文件}}。更改会立即显示，并可以撤销。",
     "contextHintOpenFilesNone": "请打开您希望其修改的文件。它仍可以搜索和阅读其他文件。",
     "contextHintReadOnly": "只读：智能体不会更改任何文件。",
+    "contextHintGallery": "正在图库中工作：新图像会添加到图库顶部。一张参考照片让整组图像保持同一风格：你附加或正在查看的照片，否则为生成的第一张图像。移除其标签即可重新开始。",
+    "contextHintGalleryAlbum": "正在图库中工作：新图像会添加到相册“{album}”。一张参考照片让整组图像保持同一风格：你附加或正在查看的照片，否则为生成的第一张图像。移除其标签即可重新开始。",
+    "referenceBadge": "参考",
+    "referenceTooltipAttached": "{name}：智能体生成图像所用的参考照片",
+    "referenceTooltipViewed": "{name}（正在查看）：智能体生成图像所用的参考照片",
+    "referenceTooltipKept": "{name}：沿用之前的参考照片。新图像会以它为基础，直到你将其移除。",
+    "removeReferenceAria": "不再将 {name} 用作参考照片",
     "contextHintShared": "“{notebook}”已共享：智能体会对{scope, select, openFiles {编辑器中打开的文件} other {其文件}}提出更改建议，协作者可以查看，编辑者可以接受或拒绝。撤销即可撤回这些建议。",
     "contextKindLabel": "{kind, select, document {文档} comments {审阅评论} other {所选内容}}：{label}",
     "contextPartLabel": "{name}（部分，{pages, plural, one {# 页} other {# 页}}）",
@@ -1491,6 +1499,9 @@
       "findEverything": "查找关于某个主题的全部内容",
       "openQuestions": "收集未解决的问题和待办事项",
       "indexNote": "创建索引笔记",
+      "generateSet": "生成一组图像",
+      "variations": "生成照片的变体",
+      "matchStyle": "按照片风格生成",
       "describePhoto": "描述这张照片",
       "suggestTitle": "建议标题和说明文字",
       "writePrompt": "编写一个用于重新生成它的提示词",
@@ -1517,6 +1528,8 @@
       "open-files": "在已打开的文件中提出建议",
       "notebook": "在笔记本中提出建议"
     },
+    "agentStatusGallery": "正在处理照片 · 新图像会添加到图库",
+    "agentStatusGalleryAlbum": "正在处理照片 · 新图像会添加到“{album}”",
     "agentStatusLine": "{viewing, select, yes {正在查看 {name} · } other {}}{state, select, readOnly {只读} sharedOpenFiles {可在 {count, plural, one {# 个已打开文件} other {# 个已打开文件}}中提出建议} sharedNotebook {可在 {notebook}中提出建议} openFiles {可修改 {count, plural, one {# 个已打开文件} other {# 个已打开文件}}} notebook {可修改 {notebook}中的文件} other {未选择笔记本}}{manual, select, yes { · 手动审阅已开启} other {}}{web, select, yes { · 网页搜索已开启} other {}}"
   },
   "documentChatSettingsDialog": {
@@ -3073,6 +3086,7 @@
     "uploadPhotosMenu": "上传照片…",
     "useAsReferenceButton": "用作参考",
     "useAsReferenceMenu": "用作参考",
+    "addToPromptMenu": "添加到提示",
     "reusePromptMenu": "复用提示词",
     "useAsReferenceTitle": "作为参考照片发送到面板",
     "subtitle": "{filtering, select, yes {{shown} / {total, plural, one {# 张照片} other {# 张照片}}} other {{total, plural, one {# 张照片} other {# 张照片}}}}{kind, select, shared {{unavailable, select, yes { · 共享 · {role} · 当前无法同步} other { · 共享 · {role}}}} album { · 图库/{folder}} archive { · 已从图库中隐藏} other {}}",
@@ -8289,6 +8303,10 @@
           "unknownError": "未知错误"
         }
       }
+    },
+    "generateImage": {
+      "describe": "正在生成“{prompt}”",
+      "saved": "{count, plural, other {已将 # 张照片添加到图库}}"
     },
     "webSearch": {
       "describe": "正在网络上搜索“{query}”",

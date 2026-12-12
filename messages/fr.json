@@ -1332,6 +1332,7 @@
     "agentRunFailed": "L’exécution de l’agent a échoué.",
     "agentWelcomeEdit": "L’agent recherche dans votre bibliothèque, lit ce dont il a besoin et modifie les fichiers pour vous.",
     "agentWelcomeReadOnly": "L’agent recherche dans votre bibliothèque et lit ce dont il a besoin, sans rien modifier.",
+    "agentWelcomeGallery": "L’agent travaille avec vos photos : il rédige les prompts, génère les images avec le modèle et les réglages du panneau Génération d’images, et les ajoute à la galerie.",
     "agentWelcomeTitle": "<line>Confiez-lui le gros du travail.</line><line>Gardez le dernier mot.</line>",
     "allPages": "Toutes les {count, plural, one {# page} other {# pages}}",
     "assistantMode": "Mode assistant",
@@ -1360,6 +1361,13 @@
     "contextHintOpenFiles": "Il peut modifier {count, plural, one {le fichier ouvert} other {# fichiers ouverts}} dans l’éditeur. Les modifications apparaissent immédiatement et peuvent être annulées.",
     "contextHintOpenFilesNone": "Ouvrez les fichiers que vous voulez qu’il modifie. Il peut toujours rechercher et lire les autres.",
     "contextHintReadOnly": "Lecture seule : l’agent ne modifiera aucun fichier.",
+    "contextHintGallery": "Dans la galerie : les nouvelles images vont en haut de la galerie. Une photo de référence garde une série dans un même style : la photo que vous joignez ou affichez, sinon la première image générée. Retirez sa puce pour repartir de zéro.",
+    "contextHintGalleryAlbum": "Dans la galerie : les nouvelles images vont dans l’album « {album} ». Une photo de référence garde une série dans un même style : la photo que vous joignez ou affichez, sinon la première image générée. Retirez sa puce pour repartir de zéro.",
+    "referenceBadge": "Référence",
+    "referenceTooltipAttached": "{name} : la photo de référence des images que l’agent génère",
+    "referenceTooltipViewed": "{name} (affichée) : la photo de référence des images que l’agent génère",
+    "referenceTooltipKept": "{name} : la photo de référence conservée. Les nouvelles images s’en inspirent jusqu’à ce que vous la retiriez.",
+    "removeReferenceAria": "Ne plus utiliser {name} comme photo de référence",
     "contextHintShared": "« {notebook} » est partagé : l’agent suggère des modifications{scope, select, openFiles { aux fichiers ouverts dans l’éditeur} other { à ses fichiers}}, que les collaborateurs voient et qu’un éditeur accepte ou refuse. Annuler les retire.",
     "contextKindLabel": "{kind, select, document {Document} comments {Commentaires de relecture} other {Sélection}} : {label}",
     "contextPartLabel": "{name} (partie, {pages, plural, one {# page} other {# pages}})",
@@ -1491,6 +1499,9 @@
       "findEverything": "Trouver tout sur un sujet",
       "openQuestions": "Rassembler les questions ouvertes et les TODO",
       "indexNote": "Créer une note d’index",
+      "generateSet": "Générer une série d’images",
+      "variations": "Créer des variantes d’une photo",
+      "matchStyle": "Générer dans le style d’une photo",
       "describePhoto": "Décrire cette photo",
       "suggestTitle": "Proposer un titre et une légende",
       "writePrompt": "Écrire une requête pour le recréer",
@@ -1517,6 +1528,8 @@
       "open-files": "Suggérer dans les fichiers ouverts",
       "notebook": "Suggérer dans le carnet"
     },
+    "agentStatusGallery": "Travail sur les photos · les nouvelles images vont dans la galerie",
+    "agentStatusGalleryAlbum": "Travail sur les photos · les nouvelles images vont dans « {album} »",
     "agentStatusLine": "{viewing, select, yes {Affichage de {name} · } other {}}{state, select, readOnly {Lecture seule} sharedOpenFiles {Peut suggérer dans {count, plural, one {# fichier ouvert} other {# fichiers ouverts}}} sharedNotebook {Peut suggérer dans {notebook}} openFiles {Peut modifier {count, plural, one {# fichier ouvert} other {# fichiers ouverts}}} notebook {Peut modifier les fichiers de {notebook}} other {Aucun carnet sélectionné}}{manual, select, yes { · Relecture manuelle activée} other {}}{web, select, yes { · Recherche web activée} other {}}"
   },
   "documentChatSettingsDialog": {
@@ -3073,6 +3086,7 @@
     "uploadPhotosMenu": "Importer des photos…",
     "useAsReferenceButton": "Utiliser comme référence",
     "useAsReferenceMenu": "Utiliser comme référence",
+    "addToPromptMenu": "Ajouter au prompt",
     "reusePromptMenu": "Réutiliser la requête",
     "useAsReferenceTitle": "Envoyer au panneau comme photos de référence",
     "subtitle": "{filtering, select, yes {{shown} sur {total, plural, one {# photo} other {# photos}}} other {{total, plural, one {# photo} other {# photos}}}}{kind, select, shared {{unavailable, select, yes { · Partagé · {role} · synchronisation interrompue} other { · Partagé · {role}}}} album { · gallery/{folder}} archive { · Masquées de la galerie} other {}}",
@@ -8289,6 +8303,10 @@
           "unknownError": "erreur inconnue"
         }
       }
+    },
+    "generateImage": {
+      "describe": "Génération de « {prompt} »",
+      "saved": "{count, plural, one {# photo ajoutée à la galerie} other {# photos ajoutées à la galerie}}"
     },
     "webSearch": {
       "describe": "Recherche web : « {query} »",

@@ -3,13 +3,14 @@ import { readFile } from "node:fs/promises";
 import { NextRequest } from "next/server";
 import { jsonError, requireAuth } from "@/lib/api";
 import { getAiChatModels, getAiCustomInstruction, getAiFunctionOptions, getDefinitionsOptions } from "@/lib/ai-preferences";
-import { isChatReasoningEffort, validateChatMessages } from "@/lib/document-chat";
+import { galleryPhotoIdFromSource, isChatReasoningEffort, validateChatMessages, type ChatMessage } from "@/lib/document-chat";
 import { getConfiguredMarkdownPreferences } from "@/lib/markdown-preferences-config";
 import { isCollabEnabled, listProjects } from "@/lib/collab/host-client";
 import { isSharedNotebookPath } from "@/lib/collab/shared-notebook";
 import { readSharedText } from "@/lib/collab/shared-writes";
 import { mathMarkerSystemInstruction } from "@/lib/math-markers";
 import { agentConversation } from "@/lib/agent/conversation";
+import { galleryImageModel, galleryReference, generateImageTool, type GalleryReference, type GalleryRunState } from "@/lib/agent/generate-image";
 import { listNotebookNames, resolveLibraryPath, statLibraryPath } from "@/lib/agent/library";
 import { getModelProfile } from "@/lib/agent/model";
 import { buildAgentEnvironment, buildAgentSystemPrompt } from "@/lib/agent/prompt";
@@ -44,7 +45,48 @@ type AgentRequestBody = {
   review?: unknown;
   /** A skill to load before the run starts, e.g. "fact-check-citations" from a Fact-check button. */
   skill?: unknown;
+  /** Set while the photo gallery is on screen: `album` is the album in view, if any. */
+  gallery?: unknown;
 };
+
+/** The run's reference photo, as the panel chose it: a photo of the conversation (`photoId`) or a gallery photo. */
+type GalleryReferenceRequest = { photoId: string } | { galleryId: string };
+
+function parseGallery(value: unknown): { album: { id: string; name: string } | null; reference?: GalleryReferenceRequest } | null | undefined {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { album, reference } = value as { album?: unknown; reference?: unknown };
+  let extra: { reference?: GalleryReferenceRequest } = {};
+  if (reference !== undefined && reference !== null) {
+    const { photoId, galleryId } = reference as { photoId?: unknown; galleryId?: unknown };
+    const valid = (entry: unknown): entry is string => typeof entry === "string" && /^[\w-]{1,128}$/.test(entry);
+    if (valid(photoId) && galleryId === undefined) extra = { reference: { photoId } };
+    else if (valid(galleryId) && photoId === undefined) extra = { reference: { galleryId } };
+    else return undefined;
+  }
+  if (album === undefined || album === null) return { album: null, ...extra };
+  const { id, name } = album as { id?: unknown; name?: unknown };
+  if (typeof id !== "string" || !id || id.length > 255 || typeof name !== "string" || name.length > 255) return undefined;
+  return { album: { id, name }, ...extra };
+}
+
+/**
+ * The reference photo's image. A photo of the conversation counts as attached
+ * when the newest message carries it; one from the gallery is read from disk.
+ */
+async function resolveReference(request: GalleryReferenceRequest, messages: ChatMessage[]): Promise<GalleryReference | null> {
+  if ("galleryId" in request) {
+    const found = await galleryReference(request.galleryId);
+    if (!found) return null;
+    const attached = messages.at(-1)?.photos?.some((photo) => galleryPhotoIdFromSource(photo.source) === request.galleryId);
+    return attached ? { ...found, origin: "attached" } : found;
+  }
+  for (const [index, message] of messages.entries()) {
+    const photo = message.role === "user" ? message.photos?.find((entry) => entry.id === request.photoId) : undefined;
+    if (photo) return { name: photo.name, dataUrl: photo.dataUrl, origin: index === messages.length - 1 ? "attached" : "earlier", ...(galleryPhotoIdFromSource(photo.source) ? { galleryId: galleryPhotoIdFromSource(photo.source) } : {}) };
+  }
+  return null;
+}
 
 function isPathList(value: unknown): value is string[] {
   return Array.isArray(value) && value.length <= 500 && value.every((item) => typeof item === "string" && item.length > 0 && item.length <= 4_096);
@@ -123,6 +165,8 @@ export async function POST(request: NextRequest) {
   const manualReview = body.review === true && body.permission !== "read-only";
   if (body.skill !== undefined && (typeof body.skill !== "string" || !AGENT_SKILLS.some((skill) => skill.name === body.skill))) return jsonError("Invalid skill.", 400);
   const preloadedSkill = AGENT_SKILLS.find((skill) => skill.name === body.skill);
+  const gallery = parseGallery(body.gallery);
+  if (gallery === undefined) return jsonError("Invalid gallery.", 400);
 
   const options = getAiFunctionOptions("chat");
   // Preferences → AI → Generate Definitions, when set, wins over the AI panel's choice.
@@ -132,11 +176,13 @@ export async function POST(request: NextRequest) {
 
   const permission = body.permission;
   const notebooks = await listNotebookNames();
-  const openFiles = await libraryFiles((body.openFiles ?? []) as string[], notebooks);
-  const [activeFile] = body.activeFile ? await libraryFiles([body.activeFile as string], notebooks) : [];
+  // The gallery covers the editors: the files open behind it are not the run's context.
+  const openFiles = gallery ? [] : await libraryFiles((body.openFiles ?? []) as string[], notebooks);
+  const [activeFile] = !gallery && body.activeFile ? await libraryFiles([body.activeFile as string], notebooks) : [];
   const requestedNotebook = typeof body.notebook === "string" && notebooks.includes(body.notebook) ? body.notebook : null;
   const notebook = activeFile ? activeFile.split("/")[0] : requestedNotebook;
-  if (permission === "notebook" && !notebook) return jsonError(t("route.selectNotebook"), 400);
+  // In the gallery the agent works with photos, so it needs no notebook.
+  if (permission === "notebook" && !notebook && !gallery) return jsonError(t("route.selectNotebook"), 400);
   // In a shared notebook "notebook" is "Suggest in notebook": every change
   // there is a suggestion others review (plan M3.4), so it needs no refusal.
 
@@ -163,6 +209,8 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  const imageModel = gallery ? await galleryImageModel(request.signal) : null;
+  const reference = gallery?.reference ? await resolveReference(gallery.reference, body.messages) : null;
   const environment = buildAgentEnvironment({
     date: new Date().toISOString().slice(0, 10),
     permission,
@@ -175,6 +223,7 @@ export async function POST(request: NextRequest) {
     sharedNotebooks: await sharedNotebooks(notebooks),
     webSearch: allowWebSearch,
     manualReview,
+    ...(gallery && imageModel ? { gallery: { album: gallery.album?.name ?? null, model: imageModel.name === imageModel.id ? imageModel.id : `${imageModel.name} (${imageModel.id})`, references: imageModel.references, reference: reference ? { name: reference.name, origin: reference.origin } : gallery.reference ? "missing" : null } } : {}),
   });
   const system = buildAgentSystemPrompt({
     permission,
@@ -228,7 +277,13 @@ ${skillInstruction}` : ""}
           return;
         }
         send({ type: "run_started", runId, model });
-        const tools = toolsForPermission(permission);
+        // Image generation is offered only while the gallery is on screen.
+        const tools = gallery ? [...toolsForPermission(permission), generateImageTool] : toolsForPermission(permission);
+        const galleryState: GalleryRunState | undefined = gallery ? {
+          album: gallery.album,
+          reference,
+          takesReferences: imageModel?.references ? imageModel.references.max > 0 : null,
+        } : undefined;
         const context: ToolContext = {
           permission,
           skills: AGENT_SKILLS,
@@ -250,6 +305,7 @@ ${skillInstruction}` : ""}
           model,
           allowWebSearch,
           manualReview,
+          ...(galleryState ? { gallery: galleryState } : {}),
           runConfig: { model, profile, reasoningEffort, promptCaching: options.promptCaching },
           // One budget for the run and every child run it starts.
           budget: { maxInputTokens: DEFAULT_RUN_LIMITS.maxInputTokens, inputTokens: 0 },

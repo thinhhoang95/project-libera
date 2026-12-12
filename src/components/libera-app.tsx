@@ -311,6 +311,11 @@ export function LiberaApp({
   const viewedPhotoName = galleryViewingPhoto?.name;
   const viewedPhotoUrl = galleryViewingPhoto ? galleryRawUrl(galleryViewingPhoto) : null;
   const chatViewedPhoto = useMemo<ChatViewedPhoto | null>(() => viewedPhotoSource && viewedPhotoName && viewedPhotoUrl ? { source: viewedPhotoSource, name: viewedPhotoName, url: viewedPhotoUrl } : null, [viewedPhotoSource, viewedPhotoName, viewedPhotoUrl]);
+  // While the gallery is on screen the AI agent works with photos, generating into the album in view.
+  const [galleryAlbum, setGalleryAlbum] = useState<{ id: string; name: string } | null>(null);
+  const galleryAlbumId = galleryAlbum?.id;
+  const galleryAlbumName = galleryAlbum?.name;
+  const chatGallery = useMemo(() => activeLeftPanel === "gallery" ? { album: galleryAlbumId && galleryAlbumName !== undefined ? { id: galleryAlbumId, name: galleryAlbumName } : null } : null, [activeLeftPanel, galleryAlbumId, galleryAlbumName]);
   const galleryChat = useMemo(() => ({ open: !chatCollapsed, onToggle: () => changeChatCollapsed(!chatCollapsed) }), [chatCollapsed, changeChatCollapsed]);
   // The workspace functions below keep their identity across renders, so what
   // is built from them changes only with the data it reads.
@@ -933,7 +938,7 @@ export function LiberaApp({
               the editors' sticky toolbars (up to z-40) and below menus (z-50). */}
           {activeLeftPanel === "gallery" ? (
             <div className="absolute inset-0 z-[45] flex min-h-0 flex-col" data-command-scope="2">
-              <ImageGalleryView onOpenInCanvas={openGalleryPhoto} chat={galleryChat} onViewingPhotoChange={setGalleryViewingPhoto} />
+              <ImageGalleryView onOpenInCanvas={openGalleryPhoto} chat={galleryChat} onViewingPhotoChange={setGalleryViewingPhoto} onAlbumChange={setGalleryAlbum} />
             </div>
           ) : activeLeftPanel === "search" ? (
             <div className="absolute inset-0 z-[45] flex min-h-0 flex-col" data-command-scope="2">
@@ -1005,7 +1010,7 @@ export function LiberaApp({
           </div>
         </section>
 
-        <DocumentChatPanel agentWorkspace={agentWorkspace} viewedPhoto={chatViewedPhoto} files={workspace.files} tabs={chromeTabs} readOpenTabs={tabReaders.readOpenTabs} attachmentRequest={chatAttachmentRequest} onAttachmentHandled={handleAttachment} quickPrompts={quickPrompts} onCreateDraft={createChatDraft} onSaveToNotebook={workspace.saveChatToNotebook} activeTab={activeChromeTab} collapsed={chatCollapsed} mathMarkers={markdownPreferences} onCollapsedChange={changeChatCollapsed} detachedContainer={detachedChat.container} onDetachedChange={changeChatDetached} />
+        <DocumentChatPanel agentWorkspace={agentWorkspace} viewedPhoto={chatViewedPhoto} gallery={chatGallery} files={workspace.files} tabs={chromeTabs} readOpenTabs={tabReaders.readOpenTabs} attachmentRequest={chatAttachmentRequest} onAttachmentHandled={handleAttachment} quickPrompts={quickPrompts} onCreateDraft={createChatDraft} onSaveToNotebook={workspace.saveChatToNotebook} activeTab={activeChromeTab} collapsed={chatCollapsed} mathMarkers={markdownPreferences} onCollapsedChange={changeChatCollapsed} detachedContainer={detachedChat.container} onDetachedChange={changeChatDetached} />
         {chatDocked && <div
           role="separator" aria-label={t("resizeDocumentChat")} aria-orientation="vertical"
           aria-valuemin={280} aria-valuemax={560} aria-valuenow={chatWidth} tabIndex={0}

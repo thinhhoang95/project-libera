@@ -66,6 +66,7 @@ export function useGalleryPhotoDetails(summary: GalleryPhoto, archived = false) 
 const listeners = new Set<() => void>();
 const promptListeners = new Set<(prompt: string) => void>();
 const referenceListeners = new Set<(photos: Array<{ name: string; url: string }>) => void>();
+const chatPhotoListeners = new Set<(photos: GalleryPhoto[]) => void>();
 const deletedPhotos = new Set<string>();
 const deletionListeners = new Set<() => void>();
 
@@ -178,6 +179,16 @@ export function sendToReferences(photos: Array<{ name: string; url: string }>) {
 export function subscribeReferenceRequests(listener: (photos: Array<{ name: string; url: string }>) => void) {
   referenceListeners.add(listener);
   return () => { referenceListeners.delete(listener); };
+}
+
+/** Lets the gallery attach photos to the AI chat's prompt (Add to Prompt). */
+export function addPhotosToChat(photos: GalleryPhoto[]) {
+  chatPhotoListeners.forEach((listener) => listener(photos));
+}
+
+export function subscribeChatPhotoRequests(listener: (photos: GalleryPhoto[]) => void) {
+  chatPhotoListeners.add(listener);
+  return () => { chatPhotoListeners.delete(listener); };
 }
 
 /** A shared album to show: joined just now, or named by a notification (at a comment thread or photo). */

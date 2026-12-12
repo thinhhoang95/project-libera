@@ -26,7 +26,21 @@ export type ChatMode = "chat" | "agent";
 export function isChatMode(value: unknown): value is ChatMode {
   return value === "chat" || value === "agent";
 }
-export type DocumentChat = { id: string; title: string; titleEdited?: boolean; reasoningEffort?: ChatReasoningEffort; mode?: ChatMode; agentPermission?: AgentPermission; messages: ChatMessage[]; prompt: string; selections: ChatContext[]; photos?: ChatPhoto[]; excludedDocumentPaths?: string[]; excludedCommentPaths?: string[]; excludedPhotoSources?: string[]; usageRequests?: ChatUsageRequest[]; documentPages?: Record<string, number> };
+/**
+ * The one photo the gallery agent grounds generated images in: a photo of the conversation (`photoId`, a
+ * ChatPhoto id) or a gallery photo (`galleryId`). Kept for later turns until the user removes it.
+ */
+export type ChatGalleryReference = { name: string } & ({ photoId: string; galleryId?: undefined } | { galleryId: string; photoId?: undefined });
+
+function isGalleryReference(value: unknown): value is ChatGalleryReference {
+  if (!value || typeof value !== "object") return false;
+  const reference = value as { name?: unknown; photoId?: unknown; galleryId?: unknown };
+  const id = (entry: unknown) => typeof entry === "string" && entry.length > 0 && entry.length <= 128;
+  return typeof reference.name === "string" && reference.name.length <= 1_000 && (id(reference.photoId) !== id(reference.galleryId)) &&
+    (reference.photoId === undefined || id(reference.photoId)) && (reference.galleryId === undefined || id(reference.galleryId));
+}
+
+export type DocumentChat = { id: string; title: string; titleEdited?: boolean; reasoningEffort?: ChatReasoningEffort; mode?: ChatMode; agentPermission?: AgentPermission; messages: ChatMessage[]; prompt: string; selections: ChatContext[]; photos?: ChatPhoto[]; excludedDocumentPaths?: string[]; excludedCommentPaths?: string[]; excludedPhotoSources?: string[]; galleryReference?: ChatGalleryReference; usageRequests?: ChatUsageRequest[]; documentPages?: Record<string, number> };
 export type ChatStore = { chats: DocumentChat[]; activeId: string };
 
 /** Versions share a gallery id; uploaded chat attachments have no gallery source. */
@@ -50,9 +64,11 @@ export function filterGalleryChatPhotos(store: ChatStore, keep: (id: string) => 
       const kept = filterPhotos(message.photos);
       return kept === message.photos ? message : { ...message, photos: kept };
     });
-    if (photos === chat.photos && excluded?.length === chat.excludedPhotoSources?.length && messages.every((message, i) => message === chat.messages[i])) return chat;
+    // A deleted gallery photo is no longer the gallery agent's reference.
+    const referenceGone = !!chat.galleryReference?.galleryId && !keep(chat.galleryReference.galleryId);
+    if (!referenceGone && photos === chat.photos && excluded?.length === chat.excludedPhotoSources?.length && messages.every((message, i) => message === chat.messages[i])) return chat;
     return { ...chat, ...(photos !== chat.photos ? { photos } : {}),
-      ...(excluded?.length !== chat.excludedPhotoSources?.length ? { excludedPhotoSources: excluded } : {}), messages };
+      ...(excluded?.length !== chat.excludedPhotoSources?.length ? { excludedPhotoSources: excluded } : {}), ...(referenceGone ? { galleryReference: undefined } : {}), messages };
   });
   return chats.every((chat, i) => chat === store.chats[i]) ? store : { ...store, chats };
 }
@@ -124,6 +140,7 @@ export function validateChatStore(value: unknown): value is ChatStore {
   return Array.isArray(store.chats) && store.chats.length > 0 && store.chats.some((item) => item.id === store.activeId) && store.chats.every((item) =>
     item && (item.reasoningEffort === undefined || isChatReasoningEffort(item.reasoningEffort)) && (item.mode === undefined || isChatMode(item.mode)) && (item.agentPermission === undefined || isAgentPermission(item.agentPermission)) && (item.photos === undefined || validateChatPhotos(item.photos)) && (item.excludedDocumentPaths === undefined || (Array.isArray(item.excludedDocumentPaths) && item.excludedDocumentPaths.every((path) => typeof path === "string"))) && (item.excludedCommentPaths === undefined || (Array.isArray(item.excludedCommentPaths) && item.excludedCommentPaths.every((path) => typeof path === "string"))) && (item.excludedPhotoSources === undefined || (Array.isArray(item.excludedPhotoSources) && item.excludedPhotoSources.every((source) => typeof source === "string"))) && typeof item.id === "string" && typeof item.title === "string" && typeof item.prompt === "string" && Array.isArray(item.selections) && Array.isArray(item.messages) &&
     (item.usageRequests === undefined || validateUsageRequests(item.usageRequests)) &&
+    (item.galleryReference === undefined || isGalleryReference(item.galleryReference)) &&
     (item.documentPages === undefined || (!!item.documentPages && typeof item.documentPages === "object" && Object.values(item.documentPages).every((pages) => Number.isInteger(pages) && pages > 0))) &&
     (!item.messages.length || validateChatMessages(item.messages, false)) && validateChatMessages([{ id: "draft", role: "user", text: "", contexts: item.selections }], false));
 }

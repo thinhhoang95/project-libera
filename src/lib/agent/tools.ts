@@ -36,6 +36,7 @@ import type { TokenUsage } from "@/lib/chat-token-usage";
 import { webSearchTool, WEB_SEARCH_TOOL } from "./web-search";
 import { referencesTool } from "./references-tool";
 import { readCommentsTool } from "./read-comments";
+import type { GalleryRunState } from "./generate-image";
 
 export type FileState = { hash: string; partial: boolean };
 
@@ -91,6 +92,8 @@ export type ToolContext = {
   allowWebSearch?: boolean;
   /** The user turned on "Manual review": every file the run changes keeps a baseline for review (review-store.ts). */
   manualReview?: boolean;
+  /** Set while the user has the photo gallery open: the run works with photos, and GenerateImage is offered. */
+  gallery?: GalleryRunState;
   /** The run's model settings, for child runs and web searches. */
   runConfig?: AgentRunConfig;
   /** Shared by the run and its child runs. */

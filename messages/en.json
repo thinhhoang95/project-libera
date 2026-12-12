@@ -1332,6 +1332,7 @@
     "agentRunFailed": "The agent run failed.",
     "agentWelcomeEdit": "The agent searches your library, reads what it needs, and edits files for you.",
     "agentWelcomeReadOnly": "The agent searches your library and reads what it needs, without changing anything.",
+    "agentWelcomeGallery": "The agent works with your photos: it writes prompts, generates images with the Image Generation panel’s model and settings, and adds them to the gallery.",
     "agentWelcomeTitle": "<line>Hand over the legwork.</line><line>Keep the last word.</line>",
     "allPages": "All {count, plural, one {# page} other {# pages}}",
     "assistantMode": "Assistant mode",
@@ -1360,6 +1361,13 @@
     "contextHintOpenFiles": "It can modify the {count, plural, one {file} other {# files}} open in the editor. Changes show up right away and can be undone.",
     "contextHintOpenFilesNone": "Open the files you want it to change. It can still search and read the rest.",
     "contextHintReadOnly": "Read Only: the agent will not change any file.",
+    "contextHintGallery": "Working in the gallery: new images go to the top of the gallery. One reference photo keeps a set in one style: the photo you attach or view, else the first image generated. Remove its chip to start fresh.",
+    "contextHintGalleryAlbum": "Working in the gallery: new images go to the album “{album}”. One reference photo keeps a set in one style: the photo you attach or view, else the first image generated. Remove its chip to start fresh.",
+    "referenceBadge": "Reference",
+    "referenceTooltipAttached": "{name}: the reference photo for the images the agent generates",
+    "referenceTooltipViewed": "{name} (in view): the reference photo for the images the agent generates",
+    "referenceTooltipKept": "{name}: the reference photo kept from earlier. New images are grounded in it until you remove it.",
+    "removeReferenceAria": "Stop using {name} as the reference photo",
     "contextHintShared": "“{notebook}” is shared: the agent suggests changes{scope, select, openFiles {to the files open in the editor} other {to its files}}, which collaborators see and an editor accepts or rejects. Undo withdraws them.",
     "contextKindLabel": "{kind, select, document {Document} comments {Review comments} other {Selection}}: {label}",
     "contextPartLabel": "{name} (part, {pages, plural, one {# page} other {# pages}})",
@@ -1491,6 +1499,9 @@
       "findEverything": "Find everything about a topic",
       "openQuestions": "Collect open questions and TODOs",
       "indexNote": "Create an index note",
+      "generateSet": "Generate a set of images",
+      "variations": "Make variations of a photo",
+      "matchStyle": "Generate in a photo’s style",
       "describePhoto": "Describe this photo",
       "suggestTitle": "Suggest a title and caption",
       "writePrompt": "Write a prompt to recreate it",
@@ -1517,6 +1528,8 @@
       "open-files": "Suggest in opened files",
       "notebook": "Suggest in notebook"
     },
+    "agentStatusGallery": "Working with photos · new images go to the gallery",
+    "agentStatusGalleryAlbum": "Working with photos · new images go to “{album}”",
     "agentStatusLine": "{viewing, select, yes {Viewing {name} · } other {}}{state, select, readOnly {Read only} sharedOpenFiles {Can suggest in {count, plural, one {# open file} other {# open files}}} sharedNotebook {Can suggest in {notebook}} openFiles {Can modify {count, plural, one {# open file} other {# open files}}} notebook {Can modify files in {notebook}} other {No notebook selected}}{manual, select, yes { · Manual review on} other {}}{web, select, yes { · Web search on} other {}}"
   },
   "documentChatSettingsDialog": {
@@ -3073,6 +3086,7 @@
     "uploadPhotosMenu": "Upload Photos…",
     "useAsReferenceButton": "Use as reference",
     "useAsReferenceMenu": "Use as Reference",
+    "addToPromptMenu": "Add to Prompt",
     "reusePromptMenu": "Reuse Prompt",
     "useAsReferenceTitle": "Send to the panel as reference photos",
     "subtitle": "{filtering, select, yes {{shown} of {total, plural, one {# photo} other {# photos}}} other {{total, plural, one {# photo} other {# photos}}}}{kind, select, shared {{unavailable, select, yes { · Shared · {role} · not syncing right now} other { · Shared · {role}}}} album { · gallery/{folder}} archive { · Hidden from the gallery} other {}}",
@@ -8289,6 +8303,10 @@
           "unknownError": "unknown error"
         }
       }
+    },
+    "generateImage": {
+      "describe": "Generating “{prompt}”",
+      "saved": "{count, plural, one {Added # photo to the gallery} other {Added # photos to the gallery}}"
     },
     "webSearch": {
       "describe": "Searching the web for “{query}”",

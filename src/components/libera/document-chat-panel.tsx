@@ -6,7 +6,7 @@ import { readRegisteredEditorSelection } from "./editor-selection-registry";
 
 import { useFormatter, useTranslations } from "next-intl";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ComponentProps, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type SetStateAction } from "react";
-import { Plus, MoreHorizontal, ArrowUp, Paperclip, Sparkles, BookOpen, Lightbulb, ListChecks, FileText, TextSelect, Square, X, CheckCheck, AudioLines, ImagePlus, RotateCcw, GitBranch, Pencil, Copy, Check, Eye, Tag, Bot, MessagesSquare, MessageSquareText, Search, SpellCheck, FilePlus2, Globe, Volume2, FileDiff } from "lucide-react";
+import { Plus, MoreHorizontal, ArrowUp, Paperclip, Sparkles, BookOpen, Lightbulb, ListChecks, FileText, TextSelect, Square, X, CheckCheck, AudioLines, ImagePlus, RotateCcw, GitBranch, Pencil, Copy, Check, Eye, Tag, Bot, MessagesSquare, MessageSquareText, Search, SpellCheck, FilePlus2, Globe, Volume2, FileDiff, Images, Palette } from "lucide-react";
 import { speakMarkdown, toggleSpeech } from "@/lib/tts/player";
 import { useSpeech } from "./read-aloud";
 import { DocumentChatExportDialog, type ChatExport, type ChatNotebookExport } from "./document-chat-export-dialog";
@@ -36,11 +36,11 @@ import { chatUsageRequests } from "@/lib/chat-token-usage";
 import { apiRequest } from "./api-client";
 import { movedNotePaths, remapChatStorePaths } from "./document-chat-moves";
 import { subscribeFollowedMoves } from "./file-move-channel";
-import { keepGalleryChatPhoto, subscribeGalleryPhotoDeletions } from "./gallery-store";
+import { keepGalleryChatPhoto, refreshGallery, subscribeChatPhotoRequests, subscribeGalleryPhotoDeletions, useGalleryContents } from "./gallery-store";
 import { GalleryPhotoPicker, galleryPhotoFile } from "./gallery-photo-picker";
-import type { GalleryPhoto } from "@/lib/image-generation";
+import { galleryRawUrl, type GalleryPhoto } from "@/lib/image-generation";
 import { popupReferenceMenu, type ReferenceMenuItem } from "./references/native-reference-menu";
-import { filterGalleryChatPhotos, galleryPhotoIdFromSource } from "@/lib/document-chat";
+import { filterGalleryChatPhotos, galleryPhotoIdFromSource, type ChatGalleryReference } from "@/lib/document-chat";
 import { agentWriteOverlap, agentWriteScope, type AgentWriteScope } from "./agent-write-scope";
 import { createDeferredSave, registerStateFlusher, stateRequestKeepalive } from "./deferred-save";
 import { CHAT_QUOTE_EVENT, chatHasPhotoSource, type ChatQuoteDetail, isChatMode, isChatReasoningEffort, chatExportFileName, exportChatMarkdown, MAX_CHAT_PHOTOS, MAX_CHAT_PHOTO_BYTES, messagesWithoutExcludedDocuments, newChatContexts, normalizeChatResponseMarkdown, sentDocumentExcerpts, type ChatMessage, type ChatMode, type ChatPhoto, validateChatStore, type ChatContext, type ChatStore, type DocumentChat } from "@/lib/document-chat";
@@ -223,6 +223,9 @@ function LiveDocumentChip({ readOpenTabs, tabId, liveText = false, context, ...r
 /** A photo on screen outside the chat, such as in the gallery viewer. `source` names its version. */
 export type ChatViewedPhoto = { source: string; name: string; url: string };
 
+/** The photo gallery is on screen: the chat works with photos, and the agent generates into `album` (null: the top of the gallery). */
+export type ChatGalleryContext = { album: { id: string; name: string } | null };
+
 function readDataUrl(blob: Blob, name: string, t: T) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
@@ -374,7 +377,7 @@ export type AgentWorkspaceBridge = {
   openFile: (path: string) => void;
 };
 
-export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto = null, files = [], tabs = [], readOpenTabs, attachmentRequest, onAttachmentHandled, quickPrompts = [], activeTab, collapsed, mathMarkers, onCollapsedChange, onExportSaved, onSaveToNotebook, onCreateDraft, agentWorkspace, detachedContainer = null, onDetachedChange }: { files?: LiberaFileNode[]; tabs?: readonly ChromeTab[]; /** The open tabs with their text and view state as of now, for what the user does: attach, send, comment. Never called while rendering. */ readOpenTabs: () => readonly OpenTab[]; attachmentRequest?: { id: string; tab: ChromeTab } | null; onAttachmentHandled?: (id: string) => void; quickPrompts?: QuickPrompt[]; onCreateDraft: (snapshot: ChatExport) => void; onExportSaved?: (notebook: string) => Promise<void>; onSaveToNotebook?: (input: ChatNotebookExport) => Promise<void>; activeTab: ChromeTab | null | undefined; collapsed: boolean; mathMarkers: MathMarkerSettings; onCollapsedChange: (value: boolean) => void; viewedPhoto?: ChatViewedPhoto | null; agentWorkspace?: AgentWorkspaceBridge; /** Set while the panel is shown in its own window: the panel renders into it. */ detachedContainer?: HTMLElement | null; /** Moves the panel to its own window (true) or back into the main window (false). */ onDetachedChange?: (detached: boolean) => void }) {
+export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto = null, gallery = null, files = [], tabs = [], readOpenTabs, attachmentRequest, onAttachmentHandled, quickPrompts = [], activeTab, collapsed, mathMarkers, onCollapsedChange, onExportSaved, onSaveToNotebook, onCreateDraft, agentWorkspace, detachedContainer = null, onDetachedChange }: { files?: LiberaFileNode[]; tabs?: readonly ChromeTab[]; /** The open tabs with their text and view state as of now, for what the user does: attach, send, comment. Never called while rendering. */ readOpenTabs: () => readonly OpenTab[]; attachmentRequest?: { id: string; tab: ChromeTab } | null; onAttachmentHandled?: (id: string) => void; quickPrompts?: QuickPrompt[]; onCreateDraft: (snapshot: ChatExport) => void; onExportSaved?: (notebook: string) => Promise<void>; onSaveToNotebook?: (input: ChatNotebookExport) => Promise<void>; activeTab: ChromeTab | null | undefined; collapsed: boolean; mathMarkers: MathMarkerSettings; onCollapsedChange: (value: boolean) => void; viewedPhoto?: ChatViewedPhoto | null; /** Set while the photo gallery is on screen: the tabs behind it are not the chat's context. */ gallery?: ChatGalleryContext | null; agentWorkspace?: AgentWorkspaceBridge; /** Set while the panel is shown in its own window: the panel renders into it. */ detachedContainer?: HTMLElement | null; /** Moves the panel to its own window (true) or back into the main window (false). */ onDetachedChange?: (detached: boolean) => void }) {
   const t = useTranslations("documentChatPanel");
   const tc = useTranslations("common");
   const tStream = useTranslations("chatStreamClient");
@@ -491,7 +494,8 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
   const permission: AgentPermission = chat?.agentPermission ?? defaultPermission;
   const lastMessageText = chat?.messages.at(-1)?.text;
   const lastMessageSteps = chat?.messages.at(-1)?.agent?.steps.length;
-  const viewedFile = activeTab && !activeTab.untitled && !activeTab.gallery && !activeTab.page ? activeTab.file : null;
+  // The gallery covers the editors, so the file behind it is not in view.
+  const viewedFile = !gallery && activeTab && !activeTab.untitled && !activeTab.gallery && !activeTab.page ? activeTab.file : null;
   // "Modify all files in Notebook/Folder" applies to the notebook of the file in view, else the selected one.
   const agentNotebook = viewedFile?.notebook ?? agentWorkspace?.notebook;
   // In a shared notebook the agent's changes are suggestions (plan M3.4).
@@ -501,7 +505,8 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
   // PDFs and recordings go as their text and transcript, read when the message is sent.
   // The text and the PDF page count are not in it: they follow drafts, which would rebuild this for every publication.
   // The chip reads them live (LiveDocumentChip) and sending and quoting call liveDocument.
-  const document = useMemo<ChatContext | null>(() => !viewedPhoto && !activeTab?.recording && (isTextFileType(activeTab?.file.fileType) || activeTab?.file.fileType === "pdf" || activeTab?.file.fileType === "audio") ? { kind: "document", path: activeTab.untitled ? activeTab.id : activeTab.file.path, name: activeTab.file.name, text: "" } : null, [activeTab, viewedPhoto]);
+  const inGallery = !!gallery;
+  const document = useMemo<ChatContext | null>(() => !inGallery && !viewedPhoto && !activeTab?.recording && (isTextFileType(activeTab?.file.fileType) || activeTab?.file.fileType === "pdf" || activeTab?.file.fileType === "audio") ? { kind: "document", path: activeTab.untitled ? activeTab.id : activeTab.file.path, name: activeTab.file.name, text: "" } : null, [activeTab, viewedPhoto, inGallery]);
   const activeTabId = activeTab?.id;
   /** `context` (the document in view) with the text and PDF page count of the tab now. */
   const liveDocument = useCallback((context: ChatContext): ChatContext => {
@@ -537,7 +542,7 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
 
   const includedDocument = document && !chat?.excludedDocumentPaths?.includes(document.path) ? document : null;
   // The review comments on the document in view, live from the Comments panel's state.
-  const viewedPdfPath = !viewedPhoto && activeTab?.file.fileType === "pdf" && !activeTab.untitled ? activeTab.file.path : null;
+  const viewedPdfPath = !inGallery && !viewedPhoto && activeTab?.file.fileType === "pdf" && !activeTab.untitled ? activeTab.file.path : null;
   const pdfComments = usePdfComments(viewedPdfPath);
   const reviewDoc = review?.doc;
   const viewedComments = useMemo<ChatContext | null>(() => {
@@ -552,8 +557,24 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
   const includedPhoto = viewedPhoto && (!viewedGalleryId || keepGalleryChatPhoto(viewedGalleryId)) && !chat?.excludedPhotoSources?.includes(viewedPhoto.source) ? viewedPhoto : null;
   // Sent once per conversation; a copy waiting in the composer (a restored unsent message) counts too.
   const photoAlreadyIncluded = !!includedPhoto && !!chat && (chatHasPhotoSource(chat.messages, includedPhoto.source) || !!chat.photos?.some((photo) => photo.source === includedPhoto.source));
-  const hasContextTray = !!chat && ((!agentMode && !!includedDocument) || !!includedComments || !!viewedPhoto || !!chat.selections.length || !!chat.photos?.length);
   const pendingPhoto = photoAlreadyIncluded ? null : includedPhoto;
+  // The gallery agent grounds its images in one reference photo: the first photo attached
+  // to the next message, else the photo in the viewer, else the one kept from earlier turns.
+  const galleryAgent = !!gallery && agentMode;
+  const attachedReference = galleryAgent ? chat?.photos?.[0] : undefined;
+  const viewedReference = galleryAgent && !attachedReference && includedPhoto && viewedGalleryId ? includedPhoto : null;
+  const galleryCatalog = useGalleryContents(galleryAgent && !!chat?.galleryReference?.galleryId);
+  const keptReference = useMemo(() => {
+    const reference = galleryAgent && !attachedReference && !viewedReference ? chat?.galleryReference : undefined;
+    if (!reference) return null;
+    if (reference.galleryId) {
+      const photo = galleryCatalog?.photos.find((item) => item.id === reference.galleryId);
+      return photo ? { reference, thumbnail: galleryRawUrl(photo, true) } : null;
+    }
+    const photo = chat?.messages.flatMap((message) => message.photos ?? []).find((item) => item.id === reference.photoId);
+    return photo ? { reference, thumbnail: photo.dataUrl } : null;
+  }, [galleryAgent, attachedReference, viewedReference, chat?.galleryReference, chat?.messages, galleryCatalog]);
+  const hasContextTray = !!chat && ((!agentMode && !!includedDocument) || !!includedComments || !!viewedPhoto || !!keptReference || !!chat.selections.length || !!chat.photos?.length);
 
   // The clock for timestamp labels, which differ only by day (today shows the time alone): it moves at
   // local midnight, and when the window is shown or focused again after one passed. Idle while collapsed.
@@ -846,6 +867,16 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
     } finally { setLoadingPhotos(false); }
   }
 
+  // Add to Prompt in the gallery attaches its photos here and shows the panel.
+  const attachGalleryPhotosRef = useRef(attachGalleryPhotos);
+  useLayoutEffect(() => { attachGalleryPhotosRef.current = attachGalleryPhotos; });
+  useEffect(() => subscribeChatPhotoRequests((photos) => {
+    if (!photos.length) return;
+    onCollapsedChange(false);
+    setError("");
+    attachGalleryPhotosRef.current(photos).catch((cause: unknown) => setError(cause instanceof Error ? cause.message : t("couldNotAttachPhotos")));
+  }), [onCollapsedChange, t]);
+
   async function openAttachMenu(button: HTMLButtonElement) {
     const bounds = button.getBoundingClientRect();
     const items: ReferenceMenuItem[] = [
@@ -1090,7 +1121,8 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
       return refuse(t("undoBeforeRegenerate"));
     }
     const agent = chat.mode === "agent";
-    if (agent && permission === "notebook" && !agentNotebook) return refuse(t("openFileOrNotebook"));
+    // In the gallery the agent works with photos, so it needs no notebook.
+    if (agent && permission === "notebook" && !agentNotebook && !gallery) return refuse(t("openFileOrNotebook"));
     const id = chat.id;
     // The skills started from buttons (fact-check, definitions, PDF outline) never edit files.
     // The server's own pick: the notebook of the active file, else the selected one.
@@ -1207,7 +1239,8 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
         const bridge = agentWorkspaceRef.current;
         // The agent sees what the user sees: unsaved drafts of open files go with
         // the request, and each tab follows the agent's edits unless the user types.
-        const openTabs = readOpenTabs().filter((tab) => !tab.untitled && !tab.gallery && isTextFileType(tab.file.fileType));
+        // In the gallery the editors are covered: the agent works with photos, not with the files behind it.
+        const openTabs = gallery ? [] : readOpenTabs().filter((tab) => !tab.untitled && !tab.gallery && isTextFileType(tab.file.fileType));
         const baselines = new Map<string, string>();
         const drafts: Record<string, string> = {};
         for (const tab of openTabs) {
@@ -1219,14 +1252,25 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
         const keptDrafts: string[] = [];
         let failure = "";
         let doneMessage = "";
+        // The run's one reference photo: the first photo this message attaches, else the photo in
+        // the viewer, else the one kept from earlier turns. The chat keeps it for the next turn.
+        const firstPhoto = replay ? undefined : message.photos[0];
+        const firstGalleryId = galleryPhotoIdFromSource(firstPhoto?.source);
+        const runReference: ChatGalleryReference | undefined = !gallery ? undefined
+          : firstPhoto ? (firstGalleryId ? { galleryId: firstGalleryId, name: firstPhoto.name } : { photoId: firstPhoto.id, name: firstPhoto.name })
+          : viewedReference && viewedGalleryId ? { galleryId: viewedGalleryId, name: viewedReference.name }
+          : chat.galleryReference;
+        if (runReference && runReference !== chat.galleryReference) updateChat(id, (current) => ({ ...current, galleryReference: runReference }));
         const response = await fetch("/api/agent", {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             sessionId: id, model, reasoningEffort: chat.reasoningEffort, permission: run.permission,
             messages: requestMessages(messagesWithoutExcludedDocuments(messages, [], chat.excludedCommentPaths), true),
-            activeFile: activeTab && !activeTab.untitled && !activeTab.gallery ? activeTab.file.path : undefined,
+            activeFile: !gallery && activeTab && !activeTab.untitled && !activeTab.gallery ? activeTab.file.path : undefined,
             openFiles: openTabs.map((tab) => tab.file.path), drafts, notebook: bridge?.notebook, webSearch: allowWebSearch, review: manualReview,
             ...(options.skill ? { skill: options.skill } : {}),
+            // The photo open in the viewer, so the agent knows which attached photo "this photo" is.
+            ...(gallery ? { gallery: { album: gallery.album, ...(runReference ? { reference: runReference.galleryId ? { galleryId: runReference.galleryId } : { photoId: runReference.photoId } } : {}) } } : {}),
           }),
           signal: controller.signal,
         });
@@ -1268,6 +1312,14 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
               if (/\.pdf$/i.test(event.path)) refreshPdfComments(event.path);
               schedule();
             }
+          } else if (event.type === "gallery_reference") {
+            // The run had no reference, so its first image became it: shown in the message box for the next turn.
+            updateChat(id, (current) => ({ ...current, galleryReference: { galleryId: event.id, name: event.name } }));
+          } else if (event.type === "photo_generated") {
+            run.photos = [...(run.photos ?? []), { id: event.id, name: event.name, prompt: event.prompt }];
+            schedule();
+            // The new photo shows in the gallery as soon as it is saved.
+            void refreshGallery();
           } else if (event.type === "definitions_saved") {
             window.dispatchEvent(new CustomEvent<DefinitionsUpdatedDetail>(DEFINITIONS_UPDATED_EVENT, { detail: { path: event.path } }));
           } else if (event.type === "pdf_outline_saved") {
@@ -1674,9 +1726,13 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
           {!chat?.messages.length && agentMode && <div className="libera-chat-welcome">
             <span className="libera-ai-orb" aria-hidden><Bot size={30} strokeWidth={1.5} /></span>
             <h2>{t.rich("agentWelcomeTitle", { line: lines })}</h2>
-            <p>{permission === "read-only" ? t("agentWelcomeReadOnly") : t("agentWelcomeEdit")}</p>
+            <p>{gallery ? t("agentWelcomeGallery") : permission === "read-only" ? t("agentWelcomeReadOnly") : t("agentWelcomeEdit")}</p>
             <div className="libera-chat-starters">
-              {(viewedFile?.fileType === "pdf" ? [
+              {(gallery ? [
+                { id: "generateSet", icon: Images, prompt: "Generate 4 images, each a different scene, in one consistent style: " },
+                { id: "variations", icon: Sparkles, prompt: "Generate 3 variations of the attached photo, keeping its subject and style." },
+                { id: "matchStyle", icon: Palette, prompt: "Generate an image in the style of the attached photo: " },
+              ] : viewedFile?.fileType === "pdf" ? [
                 { id: "summarizePdf", icon: BookOpen, prompt: "Summarize the PDF I'm viewing, citing page numbers." },
                 { id: "findNotesOnTopics", icon: Search, prompt: "Find notes in this notebook that discuss the topics of the PDF I'm viewing, and explain how they relate." },
               ] : viewedFile && isTextFileType(viewedFile.fileType) ? [
@@ -1691,7 +1747,8 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
                 ...(permission === "notebook" ? [{ id: "indexNote", icon: FilePlus2, prompt: "Create a note named Index.md in this notebook that links to every note, grouped by folder, with a one-line description of each." }] : []),
               ]).map(({ id, icon: Icon, prompt }) => <button key={id} type="button" disabled={!chat} onClick={() => { if (chat) updateChat(chat.id, (current) => ({ ...current, prompt }), false); composerRef.current?.focus(); }}><Icon aria-hidden size={16} /><span>{t(`starter.${id}`)}</span><ArrowUp aria-hidden size={13} /></button>)}
             </div>
-            <p className="libera-chat-context-hint">{permission === "read-only" ? t("contextHintReadOnly")
+            <p className="libera-chat-context-hint">{gallery ? (gallery.album ? t("contextHintGalleryAlbum", { album: gallery.album.name }) : t("contextHintGallery"))
+              : permission === "read-only" ? t("contextHintReadOnly")
               : sharedAgent ? t("contextHintShared", { notebook: agentNotebook ?? "", scope: permission === "open-files" ? "openFiles" : "all" })
               : permission === "open-files" ? (openTextFileCount ? t("contextHintOpenFiles", { count: openTextFileCount }) : t("contextHintOpenFilesNone"))
               : agentNotebook ? t("contextHintNotebook", { notebook: agentNotebook }) : t("contextHintNoNotebook")}</p>
@@ -1757,7 +1814,7 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
           {agentWorkspace && <AgentReviewStrip readTabDraft={agentWorkspace.readTabDraft} onOpenFile={agentWorkspace.openFile}
             onReverted={applyReviewReverts} onError={(message) => setError(message)} />}
           {agentMode && <div className="libera-chat-context flex items-center gap-1"><Bot aria-hidden size={13} className="shrink-0" />
-            <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={viewedFile?.path}>{t("agentStatusLine", {
+            <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={viewedFile?.path}>{gallery ? (gallery.album ? t("agentStatusGalleryAlbum", { album: gallery.album.name }) : t("agentStatusGallery")) : t("agentStatusLine", {
               viewing: viewedFile ? "yes" : "no", name: viewedFile?.name ?? "",
               state: permission === "read-only" ? "readOnly" : sharedAgent ? (permission === "open-files" ? "sharedOpenFiles" : "sharedNotebook") : permission === "open-files" ? "openFiles" : agentNotebook ? "notebook" : "none",
               count: openTextFileCount, notebook: agentNotebook ?? "",
@@ -1778,8 +1835,12 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
             {includedComments && !chat?.selections.some((item) => item.kind === "comments" && item.path === includedComments.path) && <ContextChip kind="comments" icon={MessageSquareText}
               title={includedComments.name} badge={commentsContextCount(includedComments)} sent={commentsAlreadySent} tooltip={t("reviewCommentsOnPath", { path: includedComments.path, summary: commentsSummary(includedComments) })}
               removeLabel={t("removeReviewComments")} onRemove={() => chat && updateChat(chat.id, (current) => ({ ...current, excludedCommentPaths: [...(current.excludedCommentPaths ?? []), includedComments.path] }))} />}
-            {includedPhoto && <ContextChip kind="photo" thumbnail={includedPhoto.url} title={includedPhoto.name} sent={photoAlreadyIncluded} tooltip={t("photoInView", { name: includedPhoto.name })}
+            {includedPhoto && <ContextChip kind="photo" thumbnail={includedPhoto.url} title={includedPhoto.name} sent={photoAlreadyIncluded} tooltip={viewedReference ? t("referenceTooltipViewed", { name: includedPhoto.name }) : t("photoInView", { name: includedPhoto.name })}
+              badge={viewedReference ? t("referenceBadge") : undefined}
               removeLabel={t("removePhotoContext")} onRemove={() => chat && updateChat(chat.id, (current) => ({ ...current, excludedPhotoSources: [...(current.excludedPhotoSources ?? []), includedPhoto.source] }))} />}
+            {keptReference && chat && <ContextChip kind="photo" thumbnail={keptReference.thumbnail} title={keptReference.reference.name} badge={t("referenceBadge")}
+              tooltip={t("referenceTooltipKept", { name: keptReference.reference.name })} removeLabel={t("removeReferenceAria", { name: keptReference.reference.name })}
+              onRemove={() => updateChat(chat.id, (current) => ({ ...current, galleryReference: undefined }))} />}
             {viewedPhoto && !includedPhoto && <button type="button" className="libera-window-no-drag libera-context-chip libera-context-chip-add" aria-label={t("includePhotoAria", { name: viewedPhoto.name })} title={t("includePhotoTitle", { name: viewedPhoto.name })}
               onClick={() => chat && updateChat(chat.id, (current) => ({ ...current, excludedPhotoSources: current.excludedPhotoSources?.filter((source) => source !== viewedPhoto.source) }))}>
               <span aria-hidden className="libera-context-chip-icon"><ImagePlus size={12} /></span><span aria-hidden className="libera-context-chip-title">{t("include")}</span>
@@ -1795,7 +1856,8 @@ export const DocumentChatPanel = memo(function DocumentChatPanel({ viewedPhoto =
               tooltip={context.kind === "comments" ? t("reviewCommentsOnPath", { path: context.path, summary: commentsSummary(context) }) : `${context.name}: ${context.text}`}
               removeLabel={context.kind === "comments" ? t("removeCommentsAria", { name: context.name }) : t("removeSelectionAria", { number: index + 1 })}
               onRemove={() => updateChat(chat.id, (current) => ({ ...current, selections: current.selections.filter((_, i) => i !== index) }))} />)}
-            {chat?.photos?.map((photo) => <ContextChip key={photo.id} kind="photo" thumbnail={photo.dataUrl} title={photo.name} tooltip={t("photoTooltip", { name: photo.name })}
+            {chat?.photos?.map((photo) => <ContextChip key={photo.id} kind="photo" thumbnail={photo.dataUrl} title={photo.name} tooltip={photo === attachedReference ? t("referenceTooltipAttached", { name: photo.name }) : t("photoTooltip", { name: photo.name })}
+              badge={photo === attachedReference ? t("referenceBadge") : undefined}
               removeLabel={t("removePhotoAria", { name: photo.name })} onRemove={() => updateChat(chat.id, (current) => ({ ...current, photos: current.photos?.filter((item) => item.id !== photo.id) }))} />)}
           </div>}
           <ChatFileComposer key={chat?.id ?? "loading"} chatId={chat?.id ?? "loading"} composerRef={composerRef} value={chat?.prompt ?? ""} disabled={!chat} files={files} quickPrompts={quickPrompts}

@@ -49,6 +49,8 @@ function assistantContent(message: ChatMessage) {
   const comments = message.agent?.comments?.filter((entry) => entry.count > 0) ?? [];
   if (comments.length) notes.push(`[Review comments added in this turn: ${comments.map((entry) => `${entry.path} (${entry.count})`).join(", ")}]`);
   const suggestions = message.agent?.suggestions?.filter((entry) => entry.count > 0) ?? [];
+  const photos = message.agent?.photos ?? [];
+  if (photos.length) notes.push(`[Photos generated in this turn and added to the gallery:\n${photos.map((photo) => `- ${photo.name} (prompt: ${photo.prompt.replace(/\s+/g, " ").slice(0, 200)})`).join("\n")}]`);
   if (suggestions.length) notes.push(`[Suggested edits added in this turn, for the user to accept or reject: ${suggestions.map((entry) => `${entry.path} (${entry.count})`).join(", ")}]`);
   if (message.agent?.outcome && message.agent.outcome !== "completed") notes.push(`[This turn ended early: ${message.agent.outcome}.]`);
   return [message.text.trim() || "(No answer.)", ...notes].join("\n\n");

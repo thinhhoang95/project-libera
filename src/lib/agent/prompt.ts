@@ -82,7 +82,35 @@ export type AgentEnvironment = {
   webSearch?: boolean;
   /** The user reviews each change the agent makes (Manual review). */
   manualReview?: boolean;
+  /**
+   * The photo gallery is on screen: the run works with photos. `references`
+   * is how many reference photos the image model takes (null: unknown).
+   */
+  gallery?: {
+    album: string | null;
+    model: string;
+    references: { min: number; max: number } | null;
+    /** The run's one reference photo; "missing" when the chosen one could not be read (deleted, or not an image a model takes). */
+    reference: { name: string; origin: "attached" | "earlier" | "generated" } | "missing" | null;
+  };
 };
+
+function galleryLines(gallery: NonNullable<AgentEnvironment["gallery"]>) {
+  const noReferences = gallery.references?.max === 0;
+  const reference = gallery.reference;
+  const referenceLine = noReferences
+    ? "Reference photo: none. This model takes no reference photos, so keep a set consistent by describing the same style in every prompt."
+    : reference && reference !== "missing"
+      ? `Reference photo: "${reference.name}" (${reference.origin === "attached" ? "attached by the user with this message; \"this photo\" means it" : "kept from earlier in this conversation"}). Every GenerateImage call is grounded in it automatically; say in each prompt what to keep from it. The user sees it as a chip in the message box and can remove it.`
+      : `Reference photo: none yet${reference === "missing" ? " (the one chosen is no longer in the gallery)" : ""}. The first image you generate becomes the reference, and every later call in this run is grounded in it, so make the first image the one that best sets the look.`;
+  return [
+    `Where the user is: the photo gallery${gallery.album ? `, in the album "${gallery.album}"` : ""}. No document is in view, so work with photos, not with the files open in editor tabs (ignore those unless the user asks about them).`,
+    `Image generation: GenerateImage creates images with the model and settings chosen in the Image Generation panel (model: ${gallery.model}) and adds them to ${gallery.album ? `the album "${gallery.album}"` : "the gallery"} at once.`,
+    referenceLine,
+    "Generating several images: make one GenerateImage call per image, one after another (never in parallel), each with its own complete prompt. Vary the prompts as the user asked, and keep the set in one visual style.",
+    "When you are done, say briefly what you generated; the photos are already in the gallery.",
+  ];
+}
 
 const MAX_LISTED_NOTEBOOKS = 60;
 const MAX_LISTED_OPEN_FILES = 40;
@@ -102,6 +130,7 @@ export function buildAgentEnvironment(environment: AgentEnvironment) {
     `You may modify: ${writable}`,
   ];
   if (environment.manualReview && environment.permission !== "read-only") lines.push("Manual review: on. Your edits are applied at once, and the user then accepts or rejects each changed passage. Keep edits focused on what was asked, and do not reformat or reorder text you were not asked to change, so each change is easy to review.");
+  if (environment.gallery) lines.push(...galleryLines(environment.gallery));
   if (environment.webSearch) lines.push("Web search: allowed. WebSearch looks things up on the web; cite the URLs you use and label them as web sources.");
   const shared = environment.sharedNotebooks ?? [];
   if (shared.length) {

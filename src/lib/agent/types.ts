@@ -65,6 +65,9 @@ export type AgentFileChange = { path: string; created: boolean; reverted?: boole
 /** Review comments (or suggested edits) a run added to one file. */
 export type AgentCommentsAdded = { path: string; count: number };
 
+/** A photo a run generated and added to the gallery; `prompt` is clipped to 500 characters. */
+export type AgentGeneratedPhoto = { id: string; name: string; prompt: string };
+
 /** Persisted with an assistant message produced in Agent mode. */
 export type AgentRunRecord = {
   runId: string;
@@ -75,6 +78,8 @@ export type AgentRunRecord = {
   comments?: AgentCommentsAdded[];
   /** Suggested edits a run added, by file; the user accepts or rejects them in the Comments panel. */
   suggestions?: AgentCommentsAdded[];
+  /** Photos generated in the gallery (GenerateImage). */
+  photos?: AgentGeneratedPhoto[];
   outcome?: AgentOutcome;
 };
 
@@ -126,6 +131,10 @@ export type AgentEvent =
    * `review`: manual review is on, so the change waits for the user's review.
    */
   | { type: "file_changed"; path: string; created: boolean; shared?: boolean; suggested?: boolean; review?: boolean }
+  /** GenerateImage added a photo to the gallery; `prompt` is clipped. */
+  | { type: "photo_generated"; id: string; name: string; prompt: string }
+  /** The run had no reference photo, so this generated photo became it (the panel shows it as a chip). */
+  | { type: "gallery_reference"; id: string; name: string }
   | { type: "comments_added"; path: string; count: number }
   | { type: "suggestions_added"; path: string; count: number }
   /** Definitions and notation cards saved to a document's side-car; `count` is its total. */
@@ -186,7 +195,9 @@ export function validateAgentRunRecord(value: unknown): value is AgentRunRecord 
     Array.isArray(run.changes) && run.changes.length <= 500 && run.changes.every((change) => change && isShortString(change.path, 4_096) &&
       typeof change.created === "boolean" && (change.reverted === undefined || typeof change.reverted === "boolean") &&
       (change.suggested === undefined || typeof change.suggested === "boolean")) &&
-    isFileCounts(run.comments) && isFileCounts(run.suggestions);
+    isFileCounts(run.comments) && isFileCounts(run.suggestions) &&
+    (run.photos === undefined || (Array.isArray(run.photos) && run.photos.length <= 200 && run.photos.every((photo) => photo &&
+      isShortString(photo.id, 128) && isShortString(photo.name, 1_000) && isShortString(photo.prompt, 500))));
 }
 
 /** Keeps a stored run within the history limits, dropping the oldest tool steps first. */

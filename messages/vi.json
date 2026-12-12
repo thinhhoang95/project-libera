@@ -1332,6 +1332,7 @@
     "agentRunFailed": "Lần chạy tác nhân không thành công.",
     "agentWelcomeEdit": "Tác nhân tìm kiếm trong thư viện, đọc những gì cần thiết và chỉnh sửa tệp cho bạn.",
     "agentWelcomeReadOnly": "Tác nhân tìm kiếm trong thư viện và đọc những gì cần thiết, mà không thay đổi gì.",
+    "agentWelcomeGallery": "Tác nhân làm việc với ảnh của bạn: viết lời nhắc, tạo ảnh bằng mô hình và thiết lập của bảng Tạo ảnh, rồi thêm chúng vào thư viện ảnh.",
     "agentWelcomeTitle": "<line>Giao phần việc tốn công cho tác nhân.</line><line>Quyết định cuối cùng vẫn thuộc về bạn.</line>",
     "allPages": "Tất cả {count, plural, one {# trang} other {# trang}}",
     "assistantMode": "Chế độ trợ lý",
@@ -1360,6 +1361,13 @@
     "contextHintOpenFiles": "Tác nhân có thể sửa {count, plural, one {tệp} other {# tệp}} đang mở trong trình chỉnh sửa. Thay đổi hiện ngay và có thể hoàn tác.",
     "contextHintOpenFilesNone": "Hãy mở các tệp bạn muốn tác nhân thay đổi. Tác nhân vẫn có thể tìm kiếm và đọc các tệp còn lại.",
     "contextHintReadOnly": "Chỉ đọc: tác nhân sẽ không thay đổi tệp nào.",
+    "contextHintGallery": "Đang ở thư viện ảnh: ảnh mới được thêm vào đầu thư viện. Một ảnh tham chiếu giữ cho cả bộ cùng một phong cách: ảnh bạn đính kèm hoặc đang xem, nếu không thì ảnh đầu tiên được tạo. Gỡ thẻ của nó để bắt đầu lại.",
+    "contextHintGalleryAlbum": "Đang ở thư viện ảnh: ảnh mới được thêm vào album “{album}”. Một ảnh tham chiếu giữ cho cả bộ cùng một phong cách: ảnh bạn đính kèm hoặc đang xem, nếu không thì ảnh đầu tiên được tạo. Gỡ thẻ của nó để bắt đầu lại.",
+    "referenceBadge": "Tham chiếu",
+    "referenceTooltipAttached": "{name}: ảnh tham chiếu cho các ảnh tác nhân tạo",
+    "referenceTooltipViewed": "{name} (đang xem): ảnh tham chiếu cho các ảnh tác nhân tạo",
+    "referenceTooltipKept": "{name}: ảnh tham chiếu được giữ từ trước. Ảnh mới dựa theo nó cho đến khi bạn gỡ bỏ.",
+    "removeReferenceAria": "Ngừng dùng {name} làm ảnh tham chiếu",
     "contextHintShared": "“{notebook}” được chia sẻ: tác nhân đề xuất thay đổi{scope, select, openFiles { cho các tệp đang mở trong trình chỉnh sửa} other { cho các tệp của sổ tay}}; cộng tác viên sẽ thấy và trình chỉnh sửa sẽ chấp nhận hoặc từ chối. Hoàn tác sẽ rút các đề xuất này.",
     "contextKindLabel": "{kind, select, document {Tài liệu} comments {Nhận xét rà soát} other {Vùng chọn}}: {label}",
     "contextPartLabel": "{name} (phần, {pages, plural, one {# trang} other {# trang}})",
@@ -1491,6 +1499,9 @@
       "findEverything": "Tìm mọi thông tin về một chủ đề",
       "openQuestions": "Thu thập các câu hỏi còn mở và việc cần làm",
       "indexNote": "Tạo ghi chú mục lục",
+      "generateSet": "Tạo một bộ ảnh",
+      "variations": "Tạo các biến thể của một ảnh",
+      "matchStyle": "Tạo ảnh theo phong cách của một ảnh",
       "describePhoto": "Mô tả ảnh này",
       "suggestTitle": "Gợi ý tiêu đề và chú thích",
       "writePrompt": "Viết lời nhắc để tạo lại nó",
@@ -1517,6 +1528,8 @@
       "open-files": "Đề xuất trong các tệp đang mở",
       "notebook": "Đề xuất trong sổ tay"
     },
+    "agentStatusGallery": "Đang làm việc với ảnh · ảnh mới được thêm vào thư viện ảnh",
+    "agentStatusGalleryAlbum": "Đang làm việc với ảnh · ảnh mới được thêm vào “{album}”",
     "agentStatusLine": "{viewing, select, yes {Đang xem {name} · } other {}}{state, select, readOnly {Chỉ đọc} sharedOpenFiles {Có thể đề xuất trong {count, plural, one {# tệp đang mở} other {# tệp đang mở}}} sharedNotebook {Có thể đề xuất trong {notebook}} openFiles {Có thể sửa {count, plural, one {# tệp đang mở} other {# tệp đang mở}}} notebook {Có thể sửa tệp trong {notebook}} other {Chưa chọn sổ tay}}{manual, select, yes { · Bật rà soát thủ công} other {}}{web, select, yes { · Bật tìm kiếm web} other {}}"
   },
   "documentChatSettingsDialog": {
@@ -3073,6 +3086,7 @@
     "uploadPhotosMenu": "Tải lên ảnh…",
     "useAsReferenceButton": "Dùng làm tham chiếu",
     "useAsReferenceMenu": "Dùng làm tham chiếu",
+    "addToPromptMenu": "Thêm vào lời nhắc",
     "reusePromptMenu": "Dùng lại lời nhắc",
     "useAsReferenceTitle": "Gửi đến bảng làm ảnh tham chiếu",
     "subtitle": "{filtering, select, yes {{shown} trên tổng {total, plural, one {# ảnh} other {# ảnh}}} other {{total, plural, one {# ảnh} other {# ảnh}}}}{kind, select, shared {{unavailable, select, yes { · Đã chia sẻ · {role} · hiện không đồng bộ} other { · Đã chia sẻ · {role}}}} album { · thư viện/{folder}} archive { · Ẩn khỏi thư viện} other {}}",
@@ -8289,6 +8303,10 @@
           "unknownError": "lỗi không xác định"
         }
       }
+    },
+    "generateImage": {
+      "describe": "Đang tạo “{prompt}”",
+      "saved": "{count, plural, other {Đã thêm # ảnh vào thư viện ảnh}}"
     },
     "webSearch": {
       "describe": "Đang tìm kiếm trên web: “{query}”",
