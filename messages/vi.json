@@ -8188,6 +8188,14 @@
         "created": "Đã tạo, {count, plural, other {# dòng}}",
         "overwrote": "Đã ghi đè, {count, plural, other {# dòng}}"
       },
+      "pythonEdit": {
+        "describe": "Đang sửa {path} bằng Python",
+        "describeUnknown": "Đang sửa một tệp bằng Python",
+        "suggested": "Đã đề xuất, đang chờ duyệt",
+        "unchanged": "Không thay đổi",
+        "changed": "{count, plural, other {Đã đổi # đoạn}}",
+        "failed": "Python lỗi: {type}"
+      },
       "taskCreate": {
         "describe": "Đang thêm tác vụ {subject}",
         "result": "Tác vụ #{id}"

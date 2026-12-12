@@ -205,7 +205,7 @@ async function run({ documentPath, source, cell, timeoutMs = DEFAULT_PYTHON_TIME
 }
 
 /** Only what Python needs; never Libera's own environment, which holds API keys. */
-function runnerEnvironment(temporary: string, cache: string): NodeJS.ProcessEnv {
+export function runnerEnvironment(temporary: string, cache: string): NodeJS.ProcessEnv {
   const keep = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
   const env: Record<string, string> = {};
   for (const key of keep) if (process.env[key] !== undefined) env[key] = process.env[key]!;
@@ -227,7 +227,7 @@ function runnerEnvironment(temporary: string, cache: string): NodeJS.ProcessEnv 
 }
 
 /** Folders an interpreter outside Libera's runtime (LIBERA_PYTHON) loads its libraries from. */
-async function interpreterRoots(interpreter: string) {
+export async function interpreterRoots(interpreter: string) {
   const resolved = await realpath(interpreter).catch(() => interpreter);
   return [path.dirname(path.dirname(interpreter)), path.dirname(path.dirname(resolved))];
 }
@@ -249,7 +249,7 @@ export function pythonSandboxProfile({ home, writable, readable }: { home: strin
   ].join("\n");
 }
 
-async function sandboxed(interpreter: string, args: string[], access: { writable: string[]; readable: string[] }) {
+export async function sandboxed(interpreter: string, args: string[], access: { writable: string[]; readable: string[] }) {
   if (process.platform !== "darwin" || process.env.LIBERA_PYTHON_SANDBOX === "0" || !(await pathExists("/usr/bin/sandbox-exec"))) {
     return { command: interpreter, args };
   }
@@ -259,7 +259,7 @@ async function sandboxed(interpreter: string, args: string[], access: { writable
   return { command: "/usr/bin/sandbox-exec", args: ["-p", profile, interpreter, ...args] };
 }
 
-function spawnRunner(command: string, args: string[], { cwd, env, timeoutMs, signal }: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal }) {
+export function spawnRunner(command: string, args: string[], { cwd, env, timeoutMs, signal }: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number; signal?: AbortSignal }) {
   return new Promise<{ timedOut: boolean; stderr: string; exitCode: number | null; exitSignal: NodeJS.Signals | null }>((resolve, reject) => {
     if (signal?.aborted) {
       reject(new PythonRunError("Stopped."));

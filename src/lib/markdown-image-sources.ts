@@ -212,6 +212,11 @@ export function draggedLibraryImageMarkdown(data: DataTransfer | null | undefine
 }
 
 /** Includes reference images and HTML images, and excludes code examples. */
+/** Every image's source, once per occurrence, in document order. */
+export function markdownImageSourceOccurrences(markdown: string) {
+  return imageOccurrences(markdown).map((image) => image.source);
+}
+
 export function markdownImageSources(markdown: string) {
   return [...new Set(imageOccurrences(markdown).map((image) => image.source))];
 }

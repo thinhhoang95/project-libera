@@ -11,7 +11,7 @@ import { NextRequest } from "next/server";
 import { AGENT_SKILLS } from "../../src/lib/agent/skills";
 import { PYTHON_SKILL } from "../../src/lib/agent/skills/python-results";
 import { RunSnapshots } from "../../src/lib/agent/snapshots";
-import { activeTools, ALL_TOOLS, type ToolContext } from "../../src/lib/agent/tools";
+import { activeTools, ALL_TOOLS, toolsForPermission, type ToolContext } from "../../src/lib/agent/tools";
 import { cellsToRun, pythonSandboxProfile, runPythonSidecar } from "../../src/lib/python/execute";
 import { isPythonPackageSpec, pythonInterpreter } from "../../src/lib/python/runtime";
 import {
@@ -562,4 +562,49 @@ test("Visual editor: Python figures get Re-run and Code; other images stay plain
     editor.destroy();
     element.remove();
   }
+});
+
+// PythonEdit needs only the standard library, so any python3 runs it.
+const stdlibProbe = PYTHON ? null : spawnSync(process.env.LIBERA_TEST_PYTHON ?? "python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" });
+const EDIT_PYTHON = PYTHON ?? (stdlibProbe?.status === 0 ? stdlibProbe.stdout.trim() : null);
+const needsEditPython = EDIT_PYTHON ? {} : { skip: "no python3" };
+
+test("PythonEdit is a core tool for every permission that can write, and needs a Read first", async () => {
+  await withLibrary(async (context) => {
+    assert.ok(toolsForPermission("notebook").some((candidate) => candidate.name === "PythonEdit"));
+    assert.ok(toolsForPermission("open-files").some((candidate) => candidate.name === "PythonEdit"));
+    assert.ok(!toolsForPermission("read-only").some((candidate) => candidate.name === "PythonEdit"));
+    await assert.rejects(tool(context, "PythonEdit").run({ file_path: "Lab/growth.md", code: "text = text.upper()" }, context), /Read Lab\/growth\.md before changing it/);
+  });
+});
+
+test("PythonEdit rewrites the text, keeps CRLF, reports changed lines, and writes nothing on errors or image changes", needsEditPython, async () => {
+  await withLibrary(async (context, notebook) => {
+    process.env.LIBERA_PYTHON = EDIT_PYTHON!;
+    const file = path.join(notebook, "messy.md");
+    const messy = "# Messy  \r\n\r\n*  one\t\r\n*   two\r\n\r\n![Plot](_assets/messy.md/py-plot.1.abcdef0123.png)\r\n";
+    await writeFile(file, messy);
+    await tool(context, "Read").run({ file_path: "Lab/messy.md" }, context);
+    const edit = tool(context, "PythonEdit");
+
+    const cleaned = await edit.run({ file_path: "Lab/messy.md", code: "import re\nassert '\\r' not in text\ntext = re.sub(r'[ \\t]+$', '', text, flags=re.M)\ntext = re.sub(r'^\\*\\s+', '- ', text, flags=re.M)\nprint('lines', text.count('\\n'))" }, context);
+    assert.equal(cleaned.isError, false, cleaned.text);
+    assert.equal(await readFile(file, "utf8"), "# Messy\r\n\r\n- one\r\n- two\r\n\r\n![Plot](_assets/messy.md/py-plot.1.abcdef0123.png)\r\n");
+    assert.match(cleaned.text, /@@ line 1 @@/);
+    assert.match(cleaned.text, /\+ - one/);
+    assert.match(cleaned.text, /print output:\nlines 6/);
+    assert.ok(context.changed.has("Lab/messy.md"), "the change is part of the run (undo, review)");
+
+    const after = await readFile(file, "utf8");
+    const failed = await edit.run({ file_path: "Lab/messy.md", code: "text = text.lower()\nraise ValueError('nope')" }, context);
+    assert.equal(failed.isError, true);
+    assert.match(failed.text, /line 2[\s\S]*ValueError: nope/);
+    const notString = await edit.run({ file_path: "Lab/messy.md", code: "text = 5" }, context);
+    assert.equal(notString.isError, true);
+    assert.match(notString.text, /text must be a str/);
+    await assert.rejects(edit.run({ file_path: "Lab/messy.md", code: "text = text.replace('abcdef0123', 'xyz')" }, context), /would change the note's images/);
+    assert.equal(await readFile(file, "utf8"), after, "nothing was written");
+    const same = await edit.run({ file_path: "Lab/messy.md", code: "pass" }, context);
+    assert.match(same.text, /nothing changed/);
+  });
 });

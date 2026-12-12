@@ -79,6 +79,7 @@ ax.set(xlabel="Epoch", ylabel="Loss", title="Loss falls below 0.1 after 40 epoch
 - \`figsize\` around (6, 3.5) suits a note; use \`fig.tight_layout()\` for several panels. Default resolution is 200 dpi.
 - For a Markdown table of results, \`print(df.to_markdown(index=False))\` and copy the table into the note.
 - Keep the sidecar tidy and readable: the user may re-run and change it. Imports at the top, one idea per cell, short comments where the code is not obvious.
+- This skill is for results and figures. To clean up, reformat or transform a file's text with code, use PythonEdit instead; never put text-cleaning code in the sidecar.
 - Prefer the note's live blocks (\`\`\`chart, \`\`\`mermaid; the visualization skill) for simple charts of numbers the reader may want to hover; use Python for computed results, statistics, simulations and plots those blocks cannot draw.
 `;
 

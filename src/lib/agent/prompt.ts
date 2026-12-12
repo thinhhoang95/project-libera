@@ -46,6 +46,8 @@ ${PERMISSION_RULES[permission]}${canWrite ? `
 - Always Read a file before you Edit or overwrite it.
 - Prefer Edit over Write for existing files. Make the smallest change that does the job, and keep the file's existing structure, heading levels, numbering, formatting and equation markers.
 - Edit returns the changed region with line numbers; check it. Re-read a file if an edit fails.
+- For mechanical changes across a file (regex replacements, cleaning up badly formatted text, fixing indentation, whitespace, quotes, list markers or heading levels, renumbering, rebuilding a table), use PythonEdit: it runs Python code on the file's text, which is quicker and more reliable than many Edit calls. Use Edit for a few local changes, and Edit or Write for text you compose.
+- PythonEdit only rewrites text; it never draws. Plots, figures and computed results for notes are a different job: load the python-results skill (RunPython) or the visualization skill for those. Leave a note's figures and embeds intact when you transform its text: PythonEdit refuses to change image links, and your code should not change fenced blocks (\`\`\`chart, \`\`\`mermaid, code) or a note's Python sidecar unless the user asked for that.
 - Your edits are saved to disk and appear in the user's editor at once. The user can undo them, so do not ask for confirmation of routine edits the user requested.
 - When you write mathematics into notes: ${mathInstruction}` : ""}
 

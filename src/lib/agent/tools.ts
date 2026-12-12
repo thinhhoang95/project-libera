@@ -15,7 +15,10 @@ import { pathExists } from "@/lib/storage/fs-utils";
 import { filePathFromParts, splitFilePath } from "@/lib/storage/paths";
 import { legacyPythonSidecarPath, pythonSidecarPath } from "@/lib/python/sidecar";
 import { htmlEmbedBundleFolder, isHtmlEmbedSource } from "@/lib/html-embeds";
-import { markdownImageSources } from "@/lib/markdown-image-sources";
+import { markdownImageSourceOccurrences, markdownImageSources } from "@/lib/markdown-image-sources";
+import { diffTexts } from "@/lib/text-hunks";
+import { PythonRunError } from "@/lib/python/execute";
+import { DEFAULT_TRANSFORM_TIMEOUT_MS, MAX_TRANSFORM_TIMEOUT_MS, runPythonTransform, type PythonTransformResult } from "@/lib/python/transform";
 import { embeddedPagePath } from "@/lib/storage/html-embeds";
 import { readFreshPdfTextCache, readPdfTextCache } from "@/lib/storage/pdf-text-cache";
 import { readTranscript } from "@/lib/storage/transcripts";
@@ -1617,6 +1620,106 @@ Usage:
   },
 };
 
+/** Changed lines between two texts, as -/+ hunks with the new text's line numbers, for PythonEdit's result. */
+function describeTextChanges(before: string, after: string, { maxHunks = 6, maxLinesPerSide = 8 } = {}) {
+  const hunks = diffTexts(before, after);
+  const sideLines = (text: string) => text ? splitLines(text) : [];
+  let added = 0;
+  let removed = 0;
+  const shown: string[] = [];
+  for (const [index, hunk] of hunks.entries()) {
+    const gone = sideLines(before.slice(hunk.fromA, hunk.toA));
+    const come = sideLines(after.slice(hunk.fromB, hunk.toB));
+    removed += gone.length;
+    added += come.length;
+    if (index >= maxHunks) continue;
+    const side = (lines: string[], mark: string) => [
+      ...lines.slice(0, maxLinesPerSide).map((line) => `${mark} ${line.length > 300 ? `${line.slice(0, 300)}…` : line}`),
+      ...(lines.length > maxLinesPerSide ? [`${mark} … ${plural(lines.length - maxLinesPerSide, "more line")}`] : []),
+    ];
+    shown.push([`@@ line ${lineOfOffset(after, hunk.fromB)} @@`, ...side(gone, "-"), ...side(come, "+")].join("\n"));
+  }
+  if (hunks.length > maxHunks) shown.push(`… ${plural(hunks.length - maxHunks, "more changed passage")}`);
+  return { hunks: hunks.length, added, removed, text: shown.join("\n") };
+}
+
+/** Image sources of a Markdown note, once per image, sorted: PythonEdit leaves them as they are. */
+function imageSourceList(markdown: string) {
+  return markdownImageSourceOccurrences(markdown).sort();
+}
+
+const pythonEditTool: AgentTool = {
+  name: "PythonEdit",
+  kind: "write",
+  description: `Changes a text file by running Python code on its content: for mechanical, file-wide edits that would take many Edit calls, such as regex replacements, reformatting or re-indenting badly formatted text, normalizing whitespace, quotes, list markers or heading levels, renumbering, or rebuilding a table.
+
+Usage:
+- Read the file first in this conversation; the code works on the whole file, also on parts you did not read.
+- code: Python run with the file's complete content in the variable \`text\` (a str with "\\n" line breaks; the file's own line endings are restored on save). Reassign \`text\` to the new content; whatever \`text\` holds at the end is saved. The standard library (re, textwrap, json, csv, unicodedata…) is available; print() output comes back to you.
+- The code gets only the text: it cannot read or write files, has no network, and nothing it draws is kept. It does not make figures: plots and computed results for notes go through the python-results skill (RunPython).
+- The change is saved like an Edit (undo, review and shared-notebook suggestions apply). Images in a Markdown note must stay exactly as they are: a run that would add, remove or change an image link is refused; change images with Edit.
+- The result lists the changed lines; check them. If the code raises an error, nothing is saved and you get the traceback.
+- For one or a few local changes, use Edit instead. Never use this to write content you compose yourself; use Edit or Write for that.`,
+  parameters: {
+    type: "object",
+    properties: {
+      file_path: { type: "string", description: "Library path of the file to change." },
+      code: { type: "string", description: "Python code that reads and reassigns the variable text." },
+      timeout_seconds: { type: "integer", description: `Time limit (default ${DEFAULT_TRANSFORM_TIMEOUT_MS / 1000}, at most ${MAX_TRANSFORM_TIMEOUT_MS / 1000}).` },
+    },
+    required: ["file_path", "code"],
+    additionalProperties: false,
+  },
+  describe: (args, t) => args.file_path === undefined || args.file_path === null ? t("tools.pythonEdit.describeUnknown") : t("tools.pythonEdit.describe", { path: String(args.file_path) }),
+  async run(args, context) {
+    const t = agentT(context);
+    const resolved = await resolve(context, requireString(args, "file_path"));
+    const code = requireString(args, "code");
+    const timeout = optionalInteger(args, "timeout_seconds", { min: 1, max: MAX_TRANSFORM_TIMEOUT_MS / 1000 });
+    await assertWritableWithEmbeds(context, resolved, { creating: false });
+    const sharedDoc = await assertSharedWritable(context, resolved);
+    const current = await readCurrentText(context, resolved);
+    if (!current) return missingFileError(context, resolved);
+    if (sharedDoc && !current.shared) await readSharedText(resolved.path, { doc: sharedDoc }).catch(sharedToolError);
+    const state = context.fileState.get(resolved.path);
+    if (!state) throw new ToolError(`Read ${resolved.path} before changing it.`);
+    if (hashContent(current.content) !== state.hash) throw new ToolError(`${resolved.path} changed since you read it. Read it again before changing it.`);
+
+    const crlf = current.content.includes("\r\n");
+    const input = crlf ? current.content.replace(/\r\n/g, "\n") : current.content;
+    let outcome: PythonTransformResult;
+    try {
+      outcome = await runPythonTransform({ text: input, code, timeoutMs: timeout ? timeout * 1000 : undefined, signal: context.signal });
+    } catch (error) {
+      if (error instanceof PythonRunError || (error instanceof Error && /Python is not set up/.test(error.message))) throw new ToolError(`${error.message} Nothing was written.`);
+      throw error;
+    }
+    const printed = outcome.stdout.trim() ? `\n\nprint output:\n${capText(outcome.stdout.replace(/\s+$/, ""), 8_000, "Print less.")}` : "";
+    if (!outcome.ok) {
+      const failure = outcome.error.traceback.trim() || `${outcome.error.type}: ${outcome.error.message}`;
+      return { text: `The code failed, so ${resolved.path} was not changed.\n${failure}${printed}`, isError: true, result: t("tools.pythonEdit.failed", { type: outcome.error.type }), detail: failure.slice(0, 1_500) };
+    }
+    const next = crlf ? outcome.text.replace(/\r?\n/g, "\r\n") : outcome.text;
+    if (next === current.content) return ok(`The code left ${resolved.path} as it was; nothing changed.${printed}`, t("tools.pythonEdit.unchanged"));
+    if (hasNul(next)) throw new ToolError(`The code put NUL characters into the text, so ${resolved.path} was not changed.`);
+    if (Buffer.byteLength(next, "utf8") > MAX_TEXT_FILE_BYTES) throw new ToolError(`The new text is larger than ${MAX_TEXT_FILE_BYTES / 1024 / 1024} MB, so ${resolved.path} was not changed.`);
+    if (getFileType(resolved.path) === "markdown") {
+      const before = imageSourceList(current.content);
+      const after = imageSourceList(next);
+      if (before.join("\n") !== after.join("\n")) {
+        const gone = before.filter((source) => !after.includes(source));
+        const come = after.filter((source) => !before.includes(source));
+        throw new ToolError(`The code would change the note's images (Python figures, embedded pages and pictures are linked by these paths), so ${resolved.path} was not changed.${gone.length ? ` Removed or changed: ${gone.slice(0, 5).join(", ")}.` : ""}${come.length ? ` New: ${come.slice(0, 5).join(", ")}.` : ""}${!gone.length && !come.length ? " The number of times an image appears changed." : ""} Leave image links untouched in the code (match around them), and make image changes with Edit.`);
+      }
+    }
+    const changes = describeTextChanges(current.content, next);
+    const suggested = await writeAgentFile(context, resolved, next, current);
+    const summary = `${plural(changes.hunks, "changed passage")} (−${changes.removed} / +${changes.added} lines)`;
+    if (suggested) return ok(`${suggestionNote(resolved, suggested)}\nProposed changes (the file still reads as before), ${summary}:\n${changes.text}${printed}`, t("tools.pythonEdit.suggested"), changes.text);
+    return ok(`Changed ${resolved.path} with Python ${outcome.python}: ${summary}.\n${changes.text}${printed}`, t("tools.pythonEdit.changed", { count: changes.hunks }), changes.text);
+  },
+};
+
 function formatTasks(tasks: AgentTask[]) {
   if (!tasks.length) return "The task list is empty.";
   return tasks.map((task) => `#${task.id} [${task.status}] ${task.subject}`).join("\n");
@@ -1736,7 +1839,7 @@ Usage:
 };
 
 // References and ReadComments are read-only, so every permission gets them.
-export const ALL_TOOLS: AgentTool[] = [globTool, grepTool, readTool, readCommentsTool, editTool, applyEditTool, writeTool, taskCreateTool, taskUpdateTool, skillTool, referencesTool];
+export const ALL_TOOLS: AgentTool[] = [globTool, grepTool, readTool, readCommentsTool, editTool, applyEditTool, writeTool, pythonEditTool, taskCreateTool, taskUpdateTool, skillTool, referencesTool];
 
 export function toolsForPermission(permission: AgentPermission) {
   return ALL_TOOLS.filter((tool) => tool.kind === "read" || permission !== "read-only");

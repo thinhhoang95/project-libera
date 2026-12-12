@@ -8188,6 +8188,14 @@
         "created": "Created, {count, plural, one {# line} other {# lines}}",
         "overwrote": "Overwrote, {count, plural, one {# line} other {# lines}}"
       },
+      "pythonEdit": {
+        "describe": "Editing {path} with Python",
+        "describeUnknown": "Editing a file with Python",
+        "suggested": "Suggested, pending review",
+        "unchanged": "Unchanged",
+        "changed": "{count, plural, one {# passage changed} other {# passages changed}}",
+        "failed": "Python failed: {type}"
+      },
       "taskCreate": {
         "describe": "Adding task {subject}",
         "result": "Task #{id}"

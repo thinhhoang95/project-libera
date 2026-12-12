@@ -8188,6 +8188,14 @@
         "created": "已创建，{count, plural, other {# 行}}",
         "overwrote": "已覆盖，{count, plural, other {# 行}}"
       },
+      "pythonEdit": {
+        "describe": "正在用 Python 编辑 {path}",
+        "describeUnknown": "正在用 Python 编辑文件",
+        "suggested": "已建议，待审阅",
+        "unchanged": "未更改",
+        "changed": "{count, plural, other {已更改 # 处}}",
+        "failed": "Python 出错：{type}"
+      },
       "taskCreate": {
         "describe": "正在添加任务 {subject}",
         "result": "任务 #{id}"

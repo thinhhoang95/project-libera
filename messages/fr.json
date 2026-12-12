@@ -8188,6 +8188,14 @@
         "created": "Créé, {count, plural, one {# ligne} other {# lignes}}",
         "overwrote": "Écrasé, {count, plural, one {# ligne} other {# lignes}}"
       },
+      "pythonEdit": {
+        "describe": "Modification de {path} avec Python",
+        "describeUnknown": "Modification d’un fichier avec Python",
+        "suggested": "Suggéré, en attente de relecture",
+        "unchanged": "Inchangé",
+        "changed": "{count, plural, one {# passage modifié} other {# passages modifiés}}",
+        "failed": "Échec de Python : {type}"
+      },
       "taskCreate": {
         "describe": "Ajout de la tâche {subject}",
         "result": "Tâche #{id}"
