@@ -73,8 +73,15 @@ function restorePlaceholders(value: string, placeholders: Placeholder[]) {
   return restored;
 }
 
-// ChatGPT's source already contains LaTeX. Only translate its explicit math
-// delimiters to the configured canonical delimiters understood by both editors.
+// Older rich pastes serialized the fallback text as Markdown prose. Undo
+// exactly one layer of escaping only inside those escaped delimiters.
+function recoverLatex(body: string, slashes: string) {
+  if (slashes.length === 1) return body.trim();
+  return body.trim()
+    .replace(/\\([\\\x60*_[\]~])/g, "$1")
+    .replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+}
+
 export function normalizeChatGptCopiedMarkdown(
   value: string,
   mathMarkers: MathMarkerSettings = {},
@@ -84,18 +91,18 @@ export function normalizeChatGptCopiedMarkdown(
   const inlinePair = preferredMathMarkerPair(mathMarkers, false);
   const displayPair = preferredMathMarkerPair(mathMarkers, true);
   const normalized = protectedValue.replace(
-    /(?<!\\)\\\[([\s\S]*?)\\\]|(?<!\\)\\\(([^\n]*?)\\\)/g,
-    (match, display: string | undefined, inline: string | undefined, offset: number) => {
+    /(?<!\\)(\\{1,3})\[([\s\S]*?)\1\]|(?<!\\)(\\{1,2})\(([^\n]*?)\3\)/g,
+    (match, blockSlashes, display, inlineSlashes, inline, offset: number) => {
       if (display !== undefined) {
         if (!displayPair) return match;
         const before = protectedValue.slice(0, offset);
         const after = protectedValue.slice(offset + match.length);
         const leadingBreak = before && !/(?:^|\n)[ \t]*$/.test(before) ? "\n\n" : "";
         const trailingBreak = after && !/^[ \t]*(?:\r?\n|$)/.test(after) ? "\n\n" : "";
-        return `${leadingBreak}${displayPair.open}\n${display.trim()}\n${displayPair.close}${trailingBreak}`;
+        return `${leadingBreak}${displayPair.open}\n${recoverLatex(display, blockSlashes)}\n${displayPair.close}${trailingBreak}`;
       }
       return inlinePair
-        ? `${inlinePair.open}${inline!.trim()}${inlinePair.close}`
+        ? `${inlinePair.open}${recoverLatex(inline, inlineSlashes)}${inlinePair.close}`
         : match;
     },
   );

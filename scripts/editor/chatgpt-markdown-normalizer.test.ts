@@ -81,3 +81,25 @@ test("converts ChatGPT delimiters to custom editor markers", () => {
     "Inline @@x^2@@. Display: \n\n%%\nE=mc^2\n%%",
   );
 });
+
+test("repairs Markdown-escaped ChatGPT math once, including table cells and aligned rows", () => {
+  const input = String.raw`| Certificate \\(\\tau\\) | 1 |
+
+\\\[ v\_j(r)= \\begin{cases} 1 &amp; x&lt;y,\\\\ 0 &amp; \\text{otherwise}. \\end{cases} \\\]
+
+\\\[ \\left\[ C(r)+\\sum\_j v\_j(r) \\right\]. \\\]`;
+  const expected = String.raw`| Certificate $\tau$ | 1 |
+
+\[
+v_j(r)= \begin{cases} 1 & x<y,\\ 0 & \text{otherwise}. \end{cases}
+\]
+
+\[
+\left[ C(r)+\sum_j v_j(r) \right].
+\]`;
+  assert.equal(normalize(input), expected);
+  assert.equal(normalize(expected), expected);
+  for (const match of expected.matchAll(/\\\[\n([\s\S]*?)\n\\\]/g)) {
+    katex.renderToString(match[1], { displayMode: true, throwOnError: true });
+  }
+});

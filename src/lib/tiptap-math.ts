@@ -118,6 +118,20 @@ export function createMathExtensions(settings: MathMarkerSettings = {}) {
           };
         };
       },
+      // ChatGPT Web supplies the original TeX alongside a formatted fallback.
+      // Read the attribute before HTML whitespace and Markdown escaping alter it.
+      parseHTML() {
+        return [
+          ...(this.parent?.() ?? []),
+          {
+            tag: `span[data-math-source][data-math-display="${display}"]`,
+            getAttrs: element => {
+              const latex = element.getAttribute('data-math-source')?.trim();
+              return latex && !element.closest('pre, code') ? { latex } : false;
+            },
+          },
+        ];
+      },
       parseMarkdown(token) {
         return { type: name, attrs: { latex: token.latex, mathOpen: token.open, mathClose: token.close } };
       },

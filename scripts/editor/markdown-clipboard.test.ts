@@ -168,3 +168,25 @@ test("a word processor's plain list text does not replace its formatted HTML", (
   const html = `<p><b>Plan</b> for <i>today</i></p><ol><li>First</li><li>Second</li></ol>`;
   assert.equal(clipboardHtmlToConvert(html, "Plan for today\n\n1. First\n2. Second"), html);
 });
+
+test("ChatGPT Web math uses the original TeX instead of escaped fallback text", () => {
+  const html = String.raw`<p>Let <span data-math-source="r^\star" data-math-display="false">\(r^\star\)</span> be valid.</p>
+<span data-math-source="v_j(r)=
+\begin{cases}
+1 &amp; x&lt;y,\\
+0 &amp; \text{otherwise}.
+\end{cases}" data-math-display="true">\[fallback\]</span>`;
+  const expected = String.raw`Let $r^\star$ be valid.
+
+\[
+v_j(r)=
+\begin{cases}
+1 & x<y,\\
+0 & \text{otherwise}.
+\end{cases}
+\]`;
+  assert.equal(convertClipboardHtmlToMarkdown(html), expected);
+  assert.equal(convertClipboardHtmlToMarkdown(html, {
+    inlineMathMarkers: "@@ @@", blockMathMarkers: "%% %%",
+  }), expected.replaceAll("$", "@@").replace("\\[", "%%").replace("\\]", "%%"));
+});
