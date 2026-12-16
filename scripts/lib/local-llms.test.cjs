@@ -185,7 +185,9 @@ test("Preferences sets up an endpoint and puts its alias in the Model Pool", asy
     document.querySelector("#ai-rewrite-model").value = "local/myllm";
     fire(document.querySelector("#ai-rewrite-model"), "change");
     assert.equal(document.querySelector("#ai-rewrite-effort").disabled, true);
-    assert.equal(document.querySelector("#ai-rewrite-caching").disabled, true);
+    const cachingSwitch = (model) => document.querySelector(`.model-pool-caching input[aria-label="Prompt caching for ${model}"]`);
+    assert.equal(cachingSwitch("local/myllm").disabled, true);
+    assert.equal(cachingSwitch("base/model").disabled, false);
     const routing = document.querySelector('[data-ai-function="rewrite"] .routing-button');
     assert.equal(routing.disabled, true);
     assert.equal(routing.textContent, "Local");
@@ -206,7 +208,7 @@ test("Preferences sets up an endpoint and puts its alias in the Model Pool", asy
 
     document.querySelector("#ai-rewrite-model").value = "base/model";
     fire(document.querySelector("#ai-rewrite-model"), "change");
-    assert.equal(document.querySelector("#ai-rewrite-caching").disabled, false);
+    assert.equal(document.querySelector("#ai-rewrite-effort").disabled, false);
     card.querySelector(".local-llm-delete").click();
     assert.equal(document.querySelector(".local-llm-card"), null);
     assert.equal(page.poolModels().includes("local/qwen-box"), false);

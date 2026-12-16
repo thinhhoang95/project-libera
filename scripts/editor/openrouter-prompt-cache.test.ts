@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createOpenRouterCompletion, streamOpenRouterCompletion, type OpenRouterMessage } from "../../src/lib/openrouter";
-import { getAiFunctionOptions } from "../../src/lib/ai-preferences";
+import { getAiFunctionOptions, getAiTaskOptions } from "../../src/lib/ai-preferences";
 
 test("prompt caching restricts providers, preserves models, handles explicit caching and fails closed", async () => {
   const oldFetch = globalThis.fetch;
@@ -122,23 +122,32 @@ test("prompt caching restricts providers, preserves models, handles explicit cac
   }
 });
 
-test("each function honors true and false caching preferences without changing its model", () => {
-  const names = { formatting: "FORMATTING", rewrite: "REWRITE", chat: "CHAT", imageToMarkdown: "IMAGE_TO_MARKDOWN", latex: "LATEX" } as const;
-  for (const [name, env] of Object.entries(names)) {
-    const key = `LIBERA_AI_${env}_PROMPT_CACHING`;
-    const original = process.env[key];
-    try {
-      const fn = name as keyof typeof names;
-      const model = getAiFunctionOptions(fn).model;
-      for (const enabled of [true, false]) {
-        process.env[key] = String(enabled);
-        assert.equal(getAiFunctionOptions(fn).promptCaching, enabled);
-        assert.equal(getAiFunctionOptions(fn).model, model);
-      }
-      process.env[key] = "invalid";
-      assert.equal(getAiFunctionOptions(fn).promptCaching, name === "chat" || name === "rewrite");
-    } finally {
-      if (original === undefined) delete process.env[key]; else process.env[key] = original;
+test("prompt caching follows the model, whichever function uses it", () => {
+  const environment = {
+    LIBERA_CONFIG_PATH: "",
+    LIBERA_AI_FORMATTING_MODEL: "shared/model",
+    LIBERA_AI_LATEX_MODEL: "shared/model",
+    LIBERA_AI_REWRITE_MODEL: "own/rewrite",
+    LIBERA_AI_CHAT_MODEL: "own/chat",
+    LIBERA_AI_MODEL_POOL: JSON.stringify(["shared/model", "own/rewrite", "own/chat"]),
+    LIBERA_AI_CACHED_MODELS: "",
+  };
+  const original = Object.fromEntries(Object.keys(environment).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, environment);
+  const caching = () => (["formatting", "latex", "rewrite", "chat"] as const).map((name) => getAiFunctionOptions(name).promptCaching);
+  try {
+    process.env.LIBERA_AI_CACHED_MODELS = JSON.stringify(["shared/model"]);
+    assert.deepEqual(caching(), [true, true, false, false]);
+    // A menu's choice of another model brings that model's setting along.
+    assert.equal(getAiTaskOptions("rewrite", { model: "shared/model" }).promptCaching, true);
+    assert.equal(getAiTaskOptions("formatting", { model: "own/chat" }).promptCaching, false);
+    process.env.LIBERA_AI_CACHED_MODELS = "[]";
+    assert.deepEqual(caching(), [false, false, false, false]);
+    for (const unset of ["", "invalid"]) {
+      process.env.LIBERA_AI_CACHED_MODELS = unset;
+      assert.deepEqual(caching(), [false, false, true, true]);
     }
+  } finally {
+    for (const [key, value] of Object.entries(original)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
   }
 });

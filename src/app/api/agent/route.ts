@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { NextRequest } from "next/server";
 import { jsonError, requireAuth } from "@/lib/api";
-import { getAiChatModels, getAiCustomInstruction, getAiFunctionOptions, getDefinitionsOptions } from "@/lib/ai-preferences";
+import { getAiChatModels, getAiCustomInstruction, getAiFunctionOptions, getDefinitionsOptions, isPromptCachingEnabled } from "@/lib/ai-preferences";
 import { galleryPhotoIdFromSource, isChatReasoningEffort, validateChatMessages, type ChatMessage } from "@/lib/document-chat";
 import { getConfiguredMarkdownPreferences } from "@/lib/markdown-preferences-config";
 import { isCollabEnabled, listProjects } from "@/lib/collab/host-client";
@@ -173,6 +173,7 @@ export async function POST(request: NextRequest) {
   const definitions = preloadedSkill?.name === DEFINITIONS_SKILL ? getDefinitionsOptions() : null;
   const model = definitions?.model || (body.model === undefined ? options.model : body.model);
   if (typeof model !== "string" || !getAiChatModels().includes(model)) return jsonError("Invalid chat model.", 400);
+  const promptCaching = isPromptCachingEnabled(model);
 
   const permission = body.permission;
   const notebooks = await listNotebookNames();
@@ -306,14 +307,14 @@ ${skillInstruction}` : ""}
           allowWebSearch,
           manualReview,
           ...(galleryState ? { gallery: galleryState } : {}),
-          runConfig: { model, profile, reasoningEffort, promptCaching: options.promptCaching },
+          runConfig: { model, profile, reasoningEffort, promptCaching },
           // One budget for the run and every child run it starts.
           budget: { maxInputTokens: DEFAULT_RUN_LIMITS.maxInputTokens, inputTokens: 0 },
           t,
         };
         const result = await runAgent({
           model, profile, reasoningEffort, sessionId,
-          promptCaching: options.promptCaching,
+          promptCaching,
           system, messages: conversation, tools, context, emit: send, signal,
         });
         const notice = result.userMessage ?? result.message;

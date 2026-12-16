@@ -10,7 +10,19 @@ Each pool feature has a **Default model** list, which holds exactly the pool. Th
 
 The pool replaced AI Chat's alternative models. A config from before it keeps them: they become the pool, joined by the models the pool's features are set to. A feature's model always stays in the pool, including when a backup is imported or the file is edited by hand. The pool holds up to 50 models.
 
-Changes to the pool, Generate Definitions, local endpoints and custom system prompts apply without restarting. A feature's default model, reasoning effort and prompt caching are read when the server starts, so changing them asks for a restart, as before.
+Changes to the pool, its Caching switches, Generate Definitions, local endpoints and custom system prompts apply without restarting. A feature's default model and reasoning effort are read when the server starts, so changing them asks for a restart, as before.
+
+## Prompt caching
+
+Each pool row has a **Caching** switch. Prompt caching goes with the model, not the feature: whichever feature uses the model, as its default or chosen in the chat panel or a right-click menu, follows the switch. A model added to the pool starts with it on. Local models have no prompt cache, so their switch is disabled.
+
+On, requests go only to providers that support caching, and a model without one fails with a message until its switch is off. The features outside the pool cache only when their model is also in the pool with caching on. Where Was I, Convert PDF to Markdown and the agent's web search never use prompt caching.
+
+Prompt caching was once set per feature. A config from then is converted when it is read:
+
+- A model stays cached if any feature set to it had caching on. If that feature was outside the pool, its model joins the pool.
+- The pool's other models follow AI Chat's setting, which applied to every model its picker offered.
+- A pool feature's default model that nothing cached stays off.
 
 ## Choosing a model in the editors
 
@@ -30,8 +42,8 @@ Write with AI uses AI Rewrite's prompt until it has its own. While the two match
 
 ## Implementation
 
-- `electron/ai-preferences.cjs`: `normalizeModelPool`, the migration from `chat.alternativeModels`, `normalizeDefinitionsPreferences`, and `aiPreferencesNeedingRestart`.
-- `src/lib/ai-preferences.ts`: `getAiModelPool`, `getAiTaskOptions` (checks a menu's choice against the pool), `getDefinitionsOptions`, `getAiCustomInstruction` and `withAiCustomInstruction`. The pool, the definitions settings and the prompts are read from the config file on each request.
+- `electron/ai-preferences.cjs`: `normalizeModelPool`, the migration from `chat.alternativeModels`, `normalizePoolPreferences` (`cachedModels`, and the migration from per-feature `promptCaching`), `normalizeDefinitionsPreferences`, and `aiPreferencesNeedingRestart`.
+- `src/lib/ai-preferences.ts`: `getAiModelPool`, `isPromptCachingEnabled` (asked for the model a request really uses), `getAiTaskOptions` (checks a menu's choice against the pool), `getDefinitionsOptions`, `getAiCustomInstruction` and `withAiCustomInstruction`. The pool, the definitions settings and the prompts are read from the config file on each request.
 - `src/app/api/ai-models/route.ts`: the pool and each action's default, for the editors.
 - `src/components/libera/ai-model-picker.tsx`: the label, its popover, the stored choices and `aiTaskRequestOptions`, which the request sites spread into their bodies.
 - `src/app/api/agent/route.ts`: applies the Generate Definitions settings when a run preloads the `extract-definitions` skill.

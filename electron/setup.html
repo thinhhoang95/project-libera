@@ -545,7 +545,7 @@
       .model-pool .ai-panel-head { margin-bottom: 12px; }
       .model-pool-count { background: var(--muted, #f4f4f5); border-radius: 999px; color: var(--muted-foreground, #71717a); font-size: 11px; font-weight: 600; margin-left: 6px; padding: 1px 7px; }
       .model-pool-list { border: 1px solid var(--border, #e4e4e7); border-radius: 10px; list-style: none; margin: 0; max-height: 300px; overflow-y: auto; padding: 0; scrollbar-width: thin; }
-      .model-pool-row { align-items: center; display: grid; gap: 1px 10px; grid-template-columns: minmax(0, 1fr) auto auto; min-height: 44px; padding: 6px 6px 6px 12px; }
+      .model-pool-row { align-items: center; display: grid; gap: 1px 10px; grid-template-columns: minmax(0, 1fr) auto auto auto; min-height: 44px; padding: 6px 6px 6px 12px; }
       .model-pool-row + .model-pool-row { border-top: 1px solid var(--border, #e4e4e7); }
       .model-pool-name { align-items: center; display: flex; gap: 6px; grid-column: 1; min-width: 0; }
       .model-pool-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -556,14 +556,19 @@
       :root[data-theme="dark"] .model-pool-meta[data-warning="true"] { color: #fbbf24; }
       .model-pool-uses { display: flex; flex-wrap: wrap; gap: 3px; grid-column: 2; grid-row: 1 / span 2; justify-content: flex-end; max-width: 190px; }
       .model-pool-use { background: color-mix(in srgb, var(--accent, #2563eb) 11%, transparent); border-radius: 999px; color: var(--accent, #2563eb); font-size: 10.5px; font-weight: 600; padding: 1px 7px; white-space: nowrap; }
-      .libera-dialog .model-pool-remove { align-items: center; background: none; border: 0; border-radius: 8px; color: var(--muted-foreground, #71717a); cursor: pointer; display: inline-flex; grid-column: 3; grid-row: 1 / span 2; height: 28px; justify-content: center; padding: 0; width: 28px; }
+      .model-pool-caching { align-items: center; color: var(--muted-foreground, #71717a); cursor: pointer; display: flex; font-size: 11px; font-weight: 500; gap: 6px; grid-column: 3; grid-row: 1 / span 2; margin: 0; white-space: nowrap; }
+      .model-pool-caching:has(input:disabled) { cursor: default; opacity: 0.45; }
+      .libera-dialog .model-pool-caching input.switch { height: 18px; width: 30px; }
+      .libera-dialog .model-pool-caching input.switch::after { height: 14px; width: 14px; }
+      .libera-dialog .model-pool-caching input.switch:checked::after { transform: translateX(12px); }
+      .libera-dialog .model-pool-remove { align-items: center; background: none; border: 0; border-radius: 8px; color: var(--muted-foreground, #71717a); cursor: pointer; display: inline-flex; grid-column: 4; grid-row: 1 / span 2; height: 28px; justify-content: center; padding: 0; width: 28px; }
       .libera-dialog .model-pool-remove:hover:not(:disabled) { background: var(--muted, #f4f4f5); color: #dc2626; }
       .libera-dialog .model-pool-remove:disabled { cursor: default; opacity: 0.35; }
       .model-pool-empty { color: var(--muted-foreground, #71717a); font-size: 12px; padding: 14px; text-align: center; }
       .model-pool-add { margin-top: 10px; }
       .model-pool-add input { font-size: 13px; padding: 8px 10px; }
       .model-pool .model-catalog-status { margin-top: 10px; }
-      .ai-card-grid-pool { grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); }
+      .ai-card-grid-pool { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
       .ai-prompt-state { background: color-mix(in srgb, var(--accent, #2563eb) 12%, transparent); border-radius: 999px; color: var(--accent, #2563eb); font-size: 10.5px; font-weight: 700; margin-left: 6px; padding: 1px 7px; }
       .ai-prompt-state[hidden] { display: none; }
       .ai-system-prompt textarea { font-size: 13px; min-height: 84px; }
@@ -972,6 +977,10 @@
                   <button id="model-catalog-refresh" class="model-catalog-refresh" type="button" data-i18n="refreshModelList">Refresh model list</button>
                   <button id="model-pool-local-link" class="model-catalog-refresh" type="button" data-i18n="setUpLocalLlms">Set up local LLMs</button>
                 </div>
+                <details class="ai-note">
+                  <summary data-i18n="aboutPromptCaching">About prompt caching</summary>
+                  <p class="field-help" data-i18n="promptCachingNote">Each model’s Caching switch applies wherever Libera uses that model with prompt caching. On routes only to caching-capable providers and adds explicit cache breakpoints where supported, including Gemini; a model with no such provider fails until you turn it off. Cache writes may cost extra and expire; repeated context is needed for savings. Off removes cache breakpoints and routing restrictions, but providers may still cache automatically. With caching on, routing still applies among the caching providers.</p>
+                </details>
               </section>
 
               <div class="ai-part" id="ai-pool-features">
@@ -990,8 +999,6 @@
                     <div class="ai-field"><label for="ai-formatting-model" data-i18n="defaultModelLabel">Default model</label><select id="ai-formatting-model"></select></div>
                     <div class="ai-field"><label for="ai-formatting-effort" data-i18n="reasoningEffortLabel">Reasoning effort</label>
                       <select id="ai-formatting-effort"><option value="low" data-i18n="effortLow">Low</option><option value="medium" data-i18n="effortMedium">Medium</option><option value="high" data-i18n="effortHigh">High</option><option value="xhigh" data-i18n="effortXhigh">Extra High (xhigh)</option><option value="max" data-i18n="effortMax">Max</option></select></div>
-                    <div class="ai-field"><label for="ai-formatting-caching" data-i18n="promptCachingLabel">Prompt caching</label>
-                      <select id="ai-formatting-caching"><option value="false" data-i18n="cachingDisabled">Disabled</option><option value="true" data-i18n="cachingEnabled">Enabled</option></select></div>
                   </div>
                 </article>
 
@@ -1004,8 +1011,6 @@
                     <div class="ai-field"><label for="ai-rewrite-model" data-i18n="defaultModelLabel">Default model</label><select id="ai-rewrite-model"></select></div>
                     <div class="ai-field"><label for="ai-rewrite-effort" data-i18n="reasoningEffortLabel">Reasoning effort</label>
                       <select id="ai-rewrite-effort"><option value="low" data-i18n="effortLow">Low</option><option value="medium" data-i18n="effortMedium">Medium</option><option value="high" data-i18n="effortHigh">High</option><option value="xhigh" data-i18n="effortXhigh">Extra High (xhigh)</option><option value="max" data-i18n="effortMax">Max</option></select></div>
-                    <div class="ai-field"><label for="ai-rewrite-caching" data-i18n="promptCachingLabel">Prompt caching</label>
-                      <select id="ai-rewrite-caching"><option value="false" data-i18n="cachingDisabled">Disabled</option><option value="true" data-i18n="cachingEnabled">Enabled</option></select></div>
                   </div>
                 </article>
 
@@ -1018,8 +1023,6 @@
                     <div class="ai-field"><label for="ai-write-model" data-i18n="defaultModelLabel">Default model</label><select id="ai-write-model"></select></div>
                     <div class="ai-field"><label for="ai-write-effort" data-i18n="reasoningEffortLabel">Reasoning effort</label>
                       <select id="ai-write-effort"><option value="low" data-i18n="effortLow">Low</option><option value="medium" data-i18n="effortMedium">Medium</option><option value="high" data-i18n="effortHigh">High</option><option value="xhigh" data-i18n="effortXhigh">Extra High (xhigh)</option><option value="max" data-i18n="effortMax">Max</option></select></div>
-                    <div class="ai-field"><label for="ai-write-caching" data-i18n="promptCachingLabel">Prompt caching</label>
-                      <select id="ai-write-caching"><option value="false" data-i18n="cachingDisabled">Disabled</option><option value="true" data-i18n="cachingEnabled">Enabled</option></select></div>
                   </div>
                 </article>
               </div>
@@ -1035,8 +1038,6 @@
                     <div class="ai-field"><label for="ai-chat-model" data-i18n="defaultModelLabel">Default model</label><select id="ai-chat-model"></select></div>
                     <div class="ai-field"><label for="ai-chat-effort" data-i18n="reasoningEffortLabel">Reasoning effort</label>
                       <select id="ai-chat-effort"><option value="low" data-i18n="effortLow">Low</option><option value="medium" data-i18n="effortMedium">Medium</option><option value="high" data-i18n="effortHigh">High</option><option value="xhigh" data-i18n="effortXhigh">Extra High (xhigh)</option><option value="max" data-i18n="effortMax">Max</option></select></div>
-                    <div class="ai-field"><label for="ai-chat-caching" data-i18n="promptCachingLabel">Prompt caching</label>
-                      <select id="ai-chat-caching"><option value="false" data-i18n="cachingDisabled">Disabled</option><option value="true" data-i18n="cachingEnabled">Enabled</option></select></div>
                   </div>
                   <p class="field-help" data-i18n="chatReasoningHelp">A chat’s own reasoning selection wins over the effort here.</p>
                 </article>
@@ -1050,8 +1051,6 @@
                     <div class="ai-field"><label for="ai-review-model" data-i18n="defaultModelLabel">Default model</label><select id="ai-review-model"></select></div>
                     <div class="ai-field"><label for="ai-review-effort" data-i18n="reasoningEffortLabel">Reasoning effort</label>
                       <select id="ai-review-effort"><option value="low" data-i18n="effortLow">Low</option><option value="medium" data-i18n="effortMedium">Medium</option><option value="high" data-i18n="effortHigh">High</option><option value="xhigh" data-i18n="effortXhigh">Extra High (xhigh)</option><option value="max" data-i18n="effortMax">Max</option></select></div>
-                    <div class="ai-field"><label for="ai-review-caching" data-i18n="promptCachingLabel">Prompt caching</label>
-                      <select id="ai-review-caching"><option value="false" data-i18n="cachingDisabled">Disabled</option><option value="true" data-i18n="cachingEnabled">Enabled</option></select></div>
                   </div>
                 </article>
 
@@ -1070,7 +1069,7 @@
 
               <div class="ai-part" id="ai-other-features">
                 <h3 data-i18n="otherFeaturesTitle">Other features</h3>
-                <p class="field-help" data-i18n="otherFeaturesDescription">These name their own model, outside the pool.</p>
+                <p class="field-help" data-i18n="otherFeaturesDescription">These name their own model, outside the pool. Prompt caching applies only when that model is also in the pool with Caching on.</p>
               </div>
 
               <h3 class="ai-group-title" data-i18n="conversionGroup">Conversion</h3>
@@ -1084,8 +1083,6 @@
                     <div class="ai-field ai-field-wide"><label for="ai-imageToMarkdown-model" data-i18n="modelLabel">Model</label><input id="ai-imageToMarkdown-model" type="text" autocomplete="off" spellcheck="false" required /></div>
                     <div class="ai-field"><label for="ai-imageToMarkdown-effort" data-i18n="reasoningEffortLabel">Reasoning effort</label>
                       <select id="ai-imageToMarkdown-effort"><option value="low" data-i18n="effortLow">Low</option><option value="medium" data-i18n="effortMedium">Medium</option><option value="high" data-i18n="effortHigh">High</option><option value="xhigh" data-i18n="effortXhigh">Extra High (xhigh)</option><option value="max" data-i18n="effortMax">Max</option></select></div>
-                    <div class="ai-field"><label for="ai-imageToMarkdown-caching" data-i18n="promptCachingLabel">Prompt caching</label>
-                      <select id="ai-imageToMarkdown-caching"><option value="false" data-i18n="cachingDisabled">Disabled</option><option value="true" data-i18n="cachingEnabled">Enabled</option></select></div>
                   </div>
                 </article>
 
@@ -1119,8 +1116,6 @@
                     <div class="ai-field ai-field-wide"><label for="ai-latex-model" data-i18n="modelLabel">Model</label><input id="ai-latex-model" type="text" autocomplete="off" spellcheck="false" required /></div>
                     <div class="ai-field"><label for="ai-latex-effort" data-i18n="reasoningEffortLabel">Reasoning effort</label>
                       <select id="ai-latex-effort"><option value="low" data-i18n="effortLow">Low</option><option value="medium" data-i18n="effortMedium">Medium</option><option value="high" data-i18n="effortHigh">High</option><option value="xhigh" data-i18n="effortXhigh">Extra High (xhigh)</option><option value="max" data-i18n="effortMax">Max</option></select></div>
-                    <div class="ai-field"><label for="ai-latex-caching" data-i18n="promptCachingLabel">Prompt caching</label>
-                      <select id="ai-latex-caching"><option value="false" data-i18n="cachingDisabled">Disabled</option><option value="true" data-i18n="cachingEnabled">Enabled</option></select></div>
                   </div>
                 </article>
               </div>
@@ -1136,8 +1131,6 @@
                     <div class="ai-field ai-field-wide"><label for="ai-recordingRecap-model" data-i18n="modelLabel">Model</label><input id="ai-recordingRecap-model" type="text" autocomplete="off" spellcheck="false" required /></div>
                     <div class="ai-field"><label for="ai-recordingRecap-effort" data-i18n="reasoningEffortLabel">Reasoning effort</label>
                       <select id="ai-recordingRecap-effort"><option value="low" data-i18n="effortLow">Low</option><option value="medium" data-i18n="effortMedium">Medium</option><option value="high" data-i18n="effortHigh">High</option><option value="xhigh" data-i18n="effortXhigh">Extra High (xhigh)</option><option value="max" data-i18n="effortMax">Max</option></select></div>
-                    <div class="ai-field"><label for="ai-recordingRecap-caching" data-i18n="promptCachingLabel">Prompt caching</label>
-                      <select id="ai-recordingRecap-caching"><option value="false" data-i18n="cachingDisabled">Disabled</option><option value="true" data-i18n="cachingEnabled">Enabled</option></select></div>
                   </div>
                 </article>
 
@@ -1150,8 +1143,6 @@
                     <div class="ai-field ai-field-wide"><label for="ai-references-model" data-i18n="modelLabel">Model</label><input id="ai-references-model" type="text" autocomplete="off" spellcheck="false" placeholder="Same as AI Formatting" /></div>
                     <div class="ai-field"><label for="ai-references-effort" data-i18n="reasoningEffortLabel">Reasoning effort</label>
                       <select id="ai-references-effort"><option value="low" data-i18n="effortLow">Low</option><option value="medium" data-i18n="effortMedium">Medium</option><option value="high" data-i18n="effortHigh">High</option><option value="xhigh" data-i18n="effortXhigh">Extra High (xhigh)</option><option value="max" data-i18n="effortMax">Max</option></select></div>
-                    <div class="ai-field"><label for="ai-references-caching" data-i18n="promptCachingLabel">Prompt caching</label>
-                      <select id="ai-references-caching"><option value="false" data-i18n="cachingDisabled">Disabled</option><option value="true" data-i18n="cachingEnabled">Enabled</option></select></div>
                   </div>
                   <details class="ai-card-more">
                     <summary data-i18n="lookupsSummary">Lookups and web search</summary>
@@ -1243,10 +1234,6 @@
                   <label for="openrouter-model" data-i18n="fallbackModelLabel">Fallback OpenRouter model</label>
                   <input id="openrouter-model" autocomplete="off" spellcheck="false" type="text" />
                   <p class="field-help" data-i18n="fallbackModelHelp">Used only when a non-LaTeX function-specific model is unavailable. LaTeX/PDF keeps its own fallback.</p>
-                  <details class="ai-note">
-                    <summary data-i18n="aboutPromptCaching">About prompt caching</summary>
-                    <p class="field-help" data-i18n="promptCachingNote">Enabled routes only to caching-capable providers and adds explicit cache breakpoints where supported, including Gemini. Cache writes may cost extra and expire; repeated context is needed for savings. Disabled removes cache breakpoints and routing restrictions, but providers may still cache automatically. With caching on, routing still applies among the caching providers.</p>
-                  </details>
                 </div>
 
                 <div class="spending-card" id="spending-card">
@@ -2520,12 +2507,10 @@
       const aiFunctionInputs = Object.fromEntries(aiFunctionNames.map((name) => [name, {
         model: document.querySelector(`#ai-${name}-model`),
         effort: document.querySelector(`#ai-${name}-effort`),
-        caching: document.querySelector(`#ai-${name}-caching`),
       }]));
       const referenceInputs = {
         model: document.querySelector("#ai-references-model"),
         effort: document.querySelector("#ai-references-effort"),
-        caching: document.querySelector("#ai-references-caching"),
         lookupOnline: document.querySelector("#references-lookup-online"),
         useAi: document.querySelector("#references-use-ai"),
         webSearch: document.querySelector("#references-web-search"),
@@ -3454,6 +3439,8 @@
       const poolSelects = [...Object.keys(poolFunctionLabels).map((name) => aiFunctionInputs[name].model), definitionsInputs.model];
       const removeModelIcon = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`;
       let modelPool = [];
+      /** The pool models with prompt caching on. It goes with the model, whichever function uses it. */
+      const cachedModels = new Set();
 
       function isLocalSlug(model) {
         return model.startsWith("local/");
@@ -3532,6 +3519,22 @@
           chip.textContent = label;
           return chip;
         }));
+        const local = isLocalSlug(model);
+        const caching = document.createElement("label");
+        caching.className = "model-pool-caching";
+        caching.title = local ? t("cachingNotForLocal") : "";
+        const cachingSwitch = document.createElement("input");
+        cachingSwitch.type = "checkbox";
+        cachingSwitch.className = "switch";
+        cachingSwitch.setAttribute("role", "switch");
+        cachingSwitch.setAttribute("aria-label", t("promptCachingForModel", { model }));
+        cachingSwitch.checked = !local && cachedModels.has(model);
+        cachingSwitch.disabled = local;
+        cachingSwitch.addEventListener("change", () => {
+          if (cachingSwitch.checked) cachedModels.add(model);
+          else cachedModels.delete(model);
+        });
+        caching.append(t("poolCachingLabel"), cachingSwitch);
         const remove = document.createElement("button");
         remove.type = "button";
         remove.className = "model-pool-remove";
@@ -3541,9 +3544,10 @@
         remove.setAttribute("aria-label", t("removeModelAria", { model }));
         remove.addEventListener("click", () => {
           modelPool = modelPool.filter((item) => item !== model);
+          cachedModels.delete(model);
           renderModelPool();
         });
-        row.append(name, ...(text ? [meta] : []), uses, remove);
+        row.append(name, ...(text ? [meta] : []), uses, caching, remove);
         return row;
       }
 
@@ -3565,6 +3569,7 @@
         const slug = model.trim();
         if (!slug || /\s/.test(slug) || modelPool.includes(slug)) return;
         modelPool = [...modelPool, slug];
+        if (!isLocalSlug(slug)) cachedModels.add(slug);
         renderModelPool();
       }
 
@@ -3574,16 +3579,12 @@
         input.value = value;
       }
 
-      /** Local models take no reasoning effort, prompt caching or routing. */
+      /** Local models take no reasoning effort or routing. */
       function updateLocalModelSettings() {
         for (const name of aiFunctionNames) {
-          const local = isLocalSlug(aiFunctionInputs[name].model.value.trim());
-          aiFunctionInputs[name].effort.disabled = local;
-          aiFunctionInputs[name].caching.disabled = local;
+          aiFunctionInputs[name].effort.disabled = isLocalSlug(aiFunctionInputs[name].model.value.trim());
         }
-        const referencesLocal = isLocalSlug(referenceInputs.model.value.trim() || aiFunctionInputs.formatting.model.value.trim());
-        referenceInputs.effort.disabled = referencesLocal;
-        referenceInputs.caching.disabled = referencesLocal;
+        referenceInputs.effort.disabled = isLocalSlug(referenceInputs.model.value.trim() || aiFunctionInputs.formatting.model.value.trim());
         definitionsInputs.effort.disabled = isLocalSlug(definitionsInputs.model.value);
         updateWhereWasIInputs();
         updateRoutingButtons();
@@ -3904,6 +3905,8 @@
         dataDirInput.value = state.dataDir || "";
         openRouterModelInput.value = state.openRouterModel || "openai/gpt-6-luna";
         modelPool = Array.isArray(state.aiFunctions?.modelPool) ? [...state.aiFunctions.modelPool] : [];
+        cachedModels.clear();
+        for (const model of Array.isArray(state.aiFunctions?.cachedModels) ? state.aiFunctions.cachedModels : []) cachedModels.add(model);
         localLlmList.replaceChildren();
         (Array.isArray(state.aiFunctions?.localLlms) ? state.aiFunctions.localLlms : []).forEach((endpoint) => addLocalLlm(endpoint));
         updateLocalLlmEmpty();
@@ -3911,7 +3914,6 @@
         for (const name of aiFunctionNames) {
           const parent = aiFunctionInputs[aiFunctionParents[name]];
           const lowEffort = name === "latex" || name === "recordingRecap";
-          aiFunctionInputs[name].caching.value = String(typeof state.aiFunctions?.[name]?.promptCaching === "boolean" ? state.aiFunctions[name].promptCaching : parent && name !== "recordingRecap" ? parent.caching.value === "true" : ["chat", "rewrite"].includes(name));
           setModelValue(aiFunctionInputs[name].model, state.aiFunctions?.[name]?.model || parent?.model.value || (name === "latex" ? "openai/gpt-5.6-luna" : openRouterModelInput.value));
           aiFunctionInputs[name].effort.value = state.aiFunctions?.[name]?.reasoningEffort || (lowEffort ? "low" : parent?.effort.value || "medium");
         }
@@ -3926,7 +3928,6 @@
         const references = state.aiFunctions?.references || {};
         referenceInputs.model.value = typeof references.model === "string" ? references.model : "";
         referenceInputs.effort.value = references.reasoningEffort || "low";
-        referenceInputs.caching.value = String(references.promptCaching === true);
         referenceInputs.lookupOnline.checked = references.lookupOnline !== false;
         referenceInputs.useAi.checked = references.useAi !== false;
         referenceInputs.webSearch.checked = references.webSearch === true;
@@ -4678,16 +4679,14 @@
             aiFunctions: Object.fromEntries(aiFunctionNames.map((name) => [name, {
               model: aiFunctionInputs[name].model.value,
               reasoningEffort: aiFunctionInputs[name].effort.value,
-              promptCaching: aiFunctionInputs[name].caching.value === "true",
               customInstruction: aiPromptInputs[name].textarea.value,
-            }]).concat([["modelPool", modelPool], ["localLlms", localLlmCards().map(readLocalLlm)], ["definitions", {
+            }]).concat([["modelPool", modelPool], ["cachedModels", modelPool.filter((model) => cachedModels.has(model))], ["localLlms", localLlmCards().map(readLocalLlm)], ["definitions", {
               model: definitionsInputs.model.value,
               reasoningEffort: definitionsInputs.effort.value,
               customInstruction: aiPromptInputs.definitions.textarea.value,
             }], ["references", {
               model: referenceInputs.model.value.trim(),
               reasoningEffort: referenceInputs.effort.value,
-              promptCaching: referenceInputs.caching.value === "true",
               lookupOnline: referenceInputs.lookupOnline.checked,
               useAi: referenceInputs.useAi.checked,
               webSearch: referenceInputs.webSearch.checked,

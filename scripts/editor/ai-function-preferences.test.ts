@@ -13,12 +13,13 @@ const functions = ["formatting", "rewrite", "chat", "imageToMarkdown", "latex"] 
 const environmentNames = { formatting: "FORMATTING", rewrite: "REWRITE", chat: "CHAT", imageToMarkdown: "IMAGE_TO_MARKDOWN", latex: "LATEX" } as const;
 
 test("each AI endpoint uses its own model and effort; chat overrides remain local", async () => {
-  const keys = ["OPENROUTER_API_KEY", "LIBERA_OPENROUTER_MODEL", "LIBERA_AI_REWRITE_CUSTOM_INSTRUCTION", ...functions.flatMap((name) => [`LIBERA_AI_${environmentNames[name]}_MODEL`, `LIBERA_AI_${environmentNames[name]}_REASONING_EFFORT`])];
+  const keys = ["OPENROUTER_API_KEY", "LIBERA_OPENROUTER_MODEL", "LIBERA_AI_CACHED_MODELS", "LIBERA_AI_REWRITE_CUSTOM_INSTRUCTION", ...functions.flatMap((name) => [`LIBERA_AI_${environmentNames[name]}_MODEL`, `LIBERA_AI_${environmentNames[name]}_REASONING_EFFORT`])];
   const original = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const originalFetch = globalThis.fetch;
   const efforts = { formatting: "low", rewrite: "high", chat: "xhigh", imageToMarkdown: "medium", latex: "max" } as const;
   process.env.OPENROUTER_API_KEY = "test-key";
   process.env.LIBERA_OPENROUTER_MODEL = "legacy/model";
+  delete process.env.LIBERA_AI_CACHED_MODELS;
   process.env.LIBERA_AI_REWRITE_CUSTOM_INSTRUCTION = "Keep the author's distinctive voice.";
   for (const name of functions) {
     process.env[`LIBERA_AI_${environmentNames[name]}_MODEL`] = `custom/${name}`;

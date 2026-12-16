@@ -12,6 +12,8 @@ export type DefinitionsPreferences = {
 export type NormalizedAiPreferences = {
   definitions: DefinitionsPreferences;
   modelPool: string[];
+  /** The pool models with prompt caching on. */
+  cachedModels: string[];
   localLlms: LocalLlmEndpoint[];
 } & Record<string, unknown>;
 

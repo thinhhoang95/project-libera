@@ -10,22 +10,22 @@ test('AI preferences migrate legacy models and survive a config file round trip'
   const legacy = normalizeAiPreferences(undefined, 'existing/model');
   assert.equal(legacy.formatting.model, 'existing/model');
   assert.equal(legacy.rewrite.model, 'existing/model');
-  assert.deepEqual(legacy.rewrite, { model: 'existing/model', reasoningEffort: 'medium', promptCaching: true, customInstruction: '' });
+  assert.deepEqual(legacy.rewrite, { model: 'existing/model', reasoningEffort: 'medium', customInstruction: '' });
   assert.equal(legacy.chat.model, 'existing/model');
-  assert.deepEqual(legacy.imageToMarkdown, { model: 'existing/model', reasoningEffort: 'medium', promptCaching: false, customInstruction: '' });
-  assert.deepEqual(legacy.chat, { model: 'existing/model', reasoningEffort: 'medium', promptCaching: true, customInstruction: '' });
-  assert.deepEqual(legacy.write, { model: 'existing/model', reasoningEffort: 'medium', promptCaching: true, customInstruction: '' });
-  assert.deepEqual(legacy.review, { model: 'existing/model', reasoningEffort: 'medium', promptCaching: true, customInstruction: '' });
-  assert.deepEqual(legacy.recordingRecap, { model: 'existing/model', reasoningEffort: 'low', promptCaching: false, customInstruction: '' });
+  assert.deepEqual(legacy.imageToMarkdown, { model: 'existing/model', reasoningEffort: 'medium', customInstruction: '' });
+  assert.deepEqual(legacy.chat, { model: 'existing/model', reasoningEffort: 'medium', customInstruction: '' });
+  assert.deepEqual(legacy.write, { model: 'existing/model', reasoningEffort: 'medium', customInstruction: '' });
+  assert.deepEqual(legacy.review, { model: 'existing/model', reasoningEffort: 'medium', customInstruction: '' });
+  assert.deepEqual(legacy.recordingRecap, { model: 'existing/model', reasoningEffort: 'low', customInstruction: '' });
   // Split-off functions keep the settings of the one they shared until set.
   const split = normalizeAiPreferences({ rewrite: { model: 'own/rewrite', reasoningEffort: 'high', promptCaching: true }, chat: { model: 'own/chat', reasoningEffort: 'xhigh' }, formatting: { model: 'own/formatting', reasoningEffort: 'max' } }, 'existing/model');
-  assert.deepEqual(split.write, { model: 'own/rewrite', reasoningEffort: 'high', promptCaching: true, customInstruction: '' });
-  assert.deepEqual(split.review, { model: 'own/chat', reasoningEffort: 'xhigh', promptCaching: true, customInstruction: '' });
-  assert.deepEqual(split.recordingRecap, { model: 'own/formatting', reasoningEffort: 'low', promptCaching: false, customInstruction: '' });
+  assert.deepEqual(split.write, { model: 'own/rewrite', reasoningEffort: 'high', customInstruction: '' });
+  assert.deepEqual(split.review, { model: 'own/chat', reasoningEffort: 'xhigh', customInstruction: '' });
+  assert.deepEqual(split.recordingRecap, { model: 'own/formatting', reasoningEffort: 'low', customInstruction: '' });
   assert.equal(normalizeAiPreferences({ rewrite: { model: 'own/rewrite' }, write: { model: 'own/write' } }).write.model, 'own/write');
   assert.equal(normalizeAiPreferences(undefined).formatting.model, 'openai/gpt-6-luna');
-  assert.deepEqual(legacy.latex, { model: 'openai/gpt-5.6-luna', reasoningEffort: 'low', promptCaching: false, customInstruction: '' });
-  assert.deepEqual(legacy.references, { model: '', reasoningEffort: 'low', promptCaching: false, lookupOnline: true, useAi: true, webSearch: false, contactEmail: '', openAlexApiKey: '', autoCreateForPdfs: false, customInstruction: '' });
+  assert.deepEqual(legacy.latex, { model: 'openai/gpt-5.6-luna', reasoningEffort: 'low', customInstruction: '' });
+  assert.deepEqual(legacy.references, { model: '', reasoningEffort: 'low', lookupOnline: true, useAi: true, webSearch: false, contactEmail: '', openAlexApiKey: '', autoCreateForPdfs: false, customInstruction: '' });
   assert.equal(normalizeAiPreferences({ references: { contactEmail: 'not an email', model: 'bad model' } }).references.contactEmail, '');
   assert.equal(normalizeAiPreferences({ references: { openAlexApiKey: ' key-123 ' } }).references.openAlexApiKey, 'key-123');
   assert.equal(normalizeAiPreferences({ references: { openAlexApiKey: 'two words' } }).references.openAlexApiKey, '', 'a key with spaces is dropped, not sent');
@@ -35,20 +35,21 @@ test('AI preferences migrate legacy models and survive a config file round trip'
   assert.deepEqual(legacy.pdfToMarkdown, { engine: 'local', model: 'openai/gpt-6-luna', reasoningEffort: 'low', concurrency: 6, cleanup: true, customInstruction: '' });
   assert.deepEqual(legacy.definitions, { model: '', reasoningEffort: '', customInstruction: '' });
   assert.deepEqual(legacy.modelPool, ['existing/model']);
+  assert.deepEqual(legacy.cachedModels, ['existing/model']);
   assert.deepEqual(legacy.localLlms, []);
   assert.deepEqual(normalizeAiPreferences({ pdfToMarkdown: { engine: 'cloud', model: 'bad model', concurrency: 40, cleanup: 'no' } }).pdfToMarkdown, legacy.pdfToMarkdown);
   const efforts = { formatting: 'low', rewrite: 'high', write: 'medium', chat: 'xhigh', review: 'high', recordingRecap: 'low', imageToMarkdown: 'medium', latex: 'max' };
   const aiFunctions = Object.fromEntries(AI_FUNCTIONS.map((name) => [name, {
     model: name === "chat" ? "deepseek/deepseek-v4.1-flash" : `provider/${name}`,
     reasoningEffort: efforts[name],
-    promptCaching: name !== "chat",
     customInstruction: ['rewrite', 'chat'].includes(name) ? `Instructions for ${name}.` : '',
   }]));
-  aiFunctions.references = { model: 'provider/references', reasoningEffort: 'high', promptCaching: true, lookupOnline: false, useAi: true, webSearch: true, contactEmail: 'me@example.org', openAlexApiKey: 'key-123', autoCreateForPdfs: true, customInstruction: 'Prefer the published version.' };
+  aiFunctions.references = { model: 'provider/references', reasoningEffort: 'high', lookupOnline: false, useAi: true, webSearch: true, contactEmail: 'me@example.org', openAlexApiKey: 'key-123', autoCreateForPdfs: true, customInstruction: 'Prefer the published version.' };
   aiFunctions.whereWasI = { enabled: false, summarize: false, model: 'provider/recap', reasoningEffort: 'medium', customInstruction: '' };
   aiFunctions.pdfToMarkdown = { engine: 'openrouter', model: 'provider/pdf', reasoningEffort: 'medium', concurrency: 3, cleanup: false, customInstruction: '' };
   aiFunctions.definitions = { model: 'anthropic/claude-sonnet-4.5', reasoningEffort: 'high', customInstruction: 'Skip standard notation.' };
   aiFunctions.modelPool = ['anthropic/claude-sonnet-4.5', 'google/gemini-3.5-pro', 'provider/formatting', 'provider/rewrite', 'provider/write', 'deepseek/deepseek-v4.1-flash', 'provider/review'];
+  aiFunctions.cachedModels = ['google/gemini-3.5-pro', 'provider/rewrite'];
   aiFunctions.localLlms = [{ alias: 'myllm', preset: 'ollama', baseUrl: 'http://localhost:11434/v1', apiKey: '', model: 'llama3.2' }];
   aiFunctions.routing = Object.fromEntries(ROUTING_FUNCTIONS.map((name) => [name, { sort: 'price', allowFallbacks: true, dataCollection: 'allow', zdr: false, ignore: [] }]));
   aiFunctions.routing.chat = { sort: 'latency', maxLatency: 2, allowFallbacks: true, dataCollection: 'deny', zdr: false, ignore: ['deepinfra'] };
@@ -61,11 +62,12 @@ test('AI preferences migrate legacy models and survive a config file round trip'
     assert.deepEqual(normalizeAiPreferences(restarted.aiFunctions), aiFunctions);
     const env = aiPreferencesEnvironment(restarted.aiFunctions);
     for (const name of AI_FUNCTIONS) {
-      assert.equal(env[`LIBERA_AI_${AI_FUNCTION_ENV_NAMES[name]}_PROMPT_CACHING`], String(aiFunctions[name].promptCaching));
       assert.equal(env[`LIBERA_AI_${AI_FUNCTION_ENV_NAMES[name]}_MODEL`], aiFunctions[name].model);
       assert.equal(env[`LIBERA_AI_${AI_FUNCTION_ENV_NAMES[name]}_REASONING_EFFORT`], aiFunctions[name].reasoningEffort);
     }
     assert.equal(env.LIBERA_AI_MODEL_POOL, JSON.stringify(aiFunctions.modelPool));
+    assert.equal(env.LIBERA_AI_CACHED_MODELS, JSON.stringify(aiFunctions.cachedModels));
+    assert.deepEqual(Object.keys(env).filter((name) => name.endsWith('_PROMPT_CACHING')), []);
     assert.equal(env.LIBERA_AI_REFERENCES_MODEL, 'provider/references');
     assert.equal(env.LIBERA_WHERE_WAS_I_ENABLED, 'false');
     assert.equal(env.LIBERA_WHERE_WAS_I_SUMMARIZE, 'false');
@@ -76,7 +78,6 @@ test('AI preferences migrate legacy models and survive a config file round trip'
     assert.equal(env.LIBERA_PDF_TO_MARKDOWN_CONCURRENCY, '3');
     assert.equal(env.LIBERA_PDF_TO_MARKDOWN_CLEANUP, 'false');
     assert.equal(env.LIBERA_AI_REFERENCES_REASONING_EFFORT, 'high');
-    assert.equal(env.LIBERA_AI_REFERENCES_PROMPT_CACHING, 'true');
     assert.equal(env.LIBERA_REFERENCES_LOOKUP_ONLINE, 'false');
     assert.equal(env.LIBERA_REFERENCES_USE_AI, 'true');
     assert.equal(env.LIBERA_REFERENCES_WEB_SEARCH, 'true');
@@ -116,6 +117,40 @@ test("AI Chat's alternative models become the Model Pool, and an explicit pool w
   for (const name of POOL_FUNCTIONS) assert.ok(saved.modelPool.includes(saved[name].model), name);
 });
 
+test('prompt caching goes with the pool model, and per-function settings carry over', () => {
+  // Saved: only pool models that are not local, in the pool's order.
+  const saved = normalizeAiPreferences({
+    chat: { model: 'own/chat', promptCaching: true },
+    modelPool: ['own/chat', 'fast/one', 'local/myllm'],
+    cachedModels: [' fast/one ', 'gone/model', 'local/myllm', 'fast/one', 42],
+  }, 'own/chat');
+  assert.deepEqual(saved.cachedModels, ['fast/one'], 'a saved list wins over old per-function settings');
+  assert.deepEqual(normalizeAiPreferences({ cachedModels: [] }).cachedModels, []);
+  assert.equal('promptCaching' in saved.chat, false);
+
+  const legacy = normalizeAiPreferences({
+    formatting: { model: 'own/format', promptCaching: false },
+    rewrite: { model: 'own/rewrite', promptCaching: false },
+    write: { model: 'own/rewrite', promptCaching: true },
+    chat: { model: 'own/chat', promptCaching: true },
+    review: { model: 'local/review', promptCaching: true },
+    latex: { model: 'own/latex', promptCaching: true },
+    imageToMarkdown: { model: 'own/vision', promptCaching: false },
+    modelPool: ['fast/one', 'own/chat'],
+  }, 'base/model');
+  // One of a model's functions is enough; chat's setting went for the models its picker offered;
+  // a default nothing cached stays off; a cached model outside the pool joins it.
+  assert.deepEqual(legacy.cachedModels, ['fast/one', 'own/chat', 'own/rewrite', 'own/latex']);
+  assert.ok(legacy.modelPool.includes('own/latex'));
+  assert.equal(legacy.modelPool.includes('own/vision'), false);
+  assert.deepEqual(normalizeAiPreferences(legacy, 'base/model'), legacy, 'the migration runs once');
+
+  const off = { promptCaching: false };
+  assert.deepEqual(normalizeAiPreferences({ chat: off, rewrite: off, modelPool: ['fast/one'] }).cachedModels, []);
+  // References without a model of its own uses AI Formatting's.
+  assert.deepEqual(normalizeAiPreferences({ chat: off, rewrite: off, formatting: { model: 'own/format' }, references: { promptCaching: true } }).cachedModels, ['own/format']);
+});
+
 test('Generate Definitions keeps only valid settings, and its model joins the pool', () => {
   const preferences = normalizeAiPreferences({ definitions: { model: 'local/myllm', reasoningEffort: 'huge', customInstruction: 'Skip the basics.' } }, 'base/model');
   assert.deepEqual(preferences.definitions, { model: 'local/myllm', reasoningEffort: '', customInstruction: 'Skip the basics.' });
@@ -129,6 +164,7 @@ test('only settings the server reads at startup ask for a restart', () => {
     chat: { model: 'one/model', customInstruction: 'Be brief.' },
     references: { customInstruction: 'Prefer journals.' },
     modelPool: ['two/model'],
+    cachedModels: ['two/model'],
     definitions: { model: 'two/model', reasoningEffort: 'high' },
     localLlms: [{ alias: 'myllm', baseUrl: 'http://localhost:1234/v1', model: 'qwen' }],
   });
@@ -199,8 +235,7 @@ test('Preferences UI loads and saves every function setting', async () => {
     for (const name of AI_FUNCTIONS) {
       assert.equal(document.querySelector(`#ai-${name}-model`).value, aiFunctions[name].model);
       assert.deepEqual(Array.from(document.querySelector(`#ai-${name}-effort`).options, (option) => option.value), ['low', 'medium', 'high', 'xhigh', 'max']);
-      assert.equal(document.querySelector(`#ai-${name}-caching`).value, String(name === "chat" || name === "review" || name === "rewrite" || name === "write"));
-      document.querySelector(`#ai-${name}-caching`).value = String(name !== "chat");
+      assert.equal(document.querySelector(`#ai-${name}-caching`), null);
       if (POOL_FUNCTIONS.includes(name)) addToPool(`custom/${name}`);
       document.querySelector(`#ai-${name}-model`).value = `custom/${name}`;
       document.querySelector(`#ai-${name}-effort`).value = 'max';
@@ -251,6 +286,15 @@ test('Preferences UI loads and saves every function setting', async () => {
     document.querySelector('#ai-chat-model').dispatchEvent(new dom.window.Event('change'));
     assert.equal(poolRow('custom/chat').querySelector('.model-pool-remove').disabled, true);
     assert.equal(poolRow('custom/chat').querySelector('.model-pool-use').textContent, 'Chat');
+    // Prompt caching is a switch on each pool model; a model added here starts with it on.
+    const cachingSwitch = (model) => poolRow(model).querySelector('.model-pool-caching input');
+    assert.equal(cachingSwitch('test/deep-model').checked, true);
+    assert.equal(cachingSwitch('custom/chat').checked, true);
+    assert.equal(cachingSwitch('custom/chat').getAttribute('aria-label'), 'Prompt caching for custom/chat');
+    cachingSwitch('custom/chat').click();
+    addToPool('local/myllm');
+    assert.equal(cachingSwitch('local/myllm').disabled, true);
+    assert.equal(cachingSwitch('custom/chat').checked, false, 'the choice survives a redraw of the pool');
     poolRow('test/deep-model').querySelector('.model-pool-remove').click();
     assert.equal(poolModels().includes('test/deep-model'), false);
     document.querySelector('#ai-definitions-model').value = 'test/fast-model';
@@ -280,14 +324,14 @@ test('Preferences UI loads and saves every function setting', async () => {
     assert.deepEqual(saved.aiFunctions.pdfToMarkdown, { engine: 'openrouter', model: 'custom/pdf', reasoningEffort: 'low', concurrency: 4, cleanup: true, customInstruction: '' });
     assert.deepEqual(saved.aiFunctions.definitions, { model: 'test/fast-model', reasoningEffort: 'high', customInstruction: 'Skip standard notation.' });
     assert.deepEqual(saved.aiFunctions.modelPool, poolModels());
+    assert.deepEqual(saved.aiFunctions.cachedModels, poolModels().filter((model) => !['custom/chat', 'local/myllm'].includes(model)));
     for (const name of AI_FUNCTIONS) assert.deepEqual(saved.aiFunctions[name], {
       model: `custom/${name}`,
       reasoningEffort: 'max',
-      promptCaching: name !== 'chat',
       customInstruction: { chat: 'Instruction loaded from a file.', rewrite: 'Rewrite instruction loaded from a file.', latex: 'Use the article class.' }[name] ?? '',
     });
     assert.deepEqual(saved.aiFunctions.references, {
-      model: 'custom/references', reasoningEffort: 'low', promptCaching: false, lookupOnline: false, useAi: true, webSearch: true, autoCreateForPdfs: true, contactEmail: 'me@example.org', openAlexApiKey: '', customInstruction: '',
+      model: 'custom/references', reasoningEffort: 'low', lookupOnline: false, useAi: true, webSearch: true, autoCreateForPdfs: true, contactEmail: 'me@example.org', openAlexApiKey: '', customInstruction: '',
     });
     assert.deepEqual(saved.aiFunctions.whereWasI, { enabled: false, summarize: false, model: 'custom/recap', reasoningEffort: 'low', customInstruction: '' });
     // Every function gets a routing button; unset, each routes to the cheapest provider.

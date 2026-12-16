@@ -83,7 +83,7 @@ test("selected Gemini model keeps a stable implicit-cache prefix across streamed
     LIBERA_CONFIG_PATH: "",
     LIBERA_AI_CHAT_MODEL: "test/default-chat-model",
     LIBERA_AI_MODEL_POOL: JSON.stringify(["google/gemini-3.8-flash"]),
-    LIBERA_AI_CHAT_PROMPT_CACHING: "true",
+    LIBERA_AI_CACHED_MODELS: JSON.stringify(["google/gemini-3.8-flash"]),
     LIBERA_AI_CHAT_CUSTOM_INSTRUCTION: "Use concise answers.",
   };
   const previous = Object.fromEntries(Object.keys(environment).map((key) => [key, process.env[key]]));

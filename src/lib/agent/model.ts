@@ -161,7 +161,7 @@ export function optionalParameters(model: string, profile: ModelProfile, caching
   const eligible = profile.endpoints.filter((endpoint) => endpoint.parameters.includes("tools") &&
     (!cachingProviders || cachingProviders.some((tag) => endpoint.tag === tag || endpoint.tag.startsWith(`${tag}/`))));
   if (!eligible.length) {
-    throw new ModelRequestError(`None of the prompt-caching providers for ${model} can call tools. Choose another model, or turn off prompt caching for chat in Preferences.`, false);
+    throw new ModelRequestError(`None of the prompt-caching providers for ${model} can call tools. Choose another model, or turn off its prompt caching in Preferences → AI → Model Pool.`, false);
   }
   return {
     reasoning: eligible.some((endpoint) => endpoint.parameters.includes("reasoning")),

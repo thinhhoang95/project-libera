@@ -324,12 +324,12 @@ test("document context is clipped around the marked spot", () => {
 });
 
 test("AI routes mark the insertion point or selection in the whole document", async () => {
-  const keys = ["OPENROUTER_API_KEY", "LIBERA_AI_REWRITE_MODEL", "LIBERA_AI_REWRITE_PROMPT_CACHING"];
+  const keys = ["OPENROUTER_API_KEY", "LIBERA_AI_REWRITE_MODEL", "LIBERA_AI_CACHED_MODELS"];
   const original = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const originalFetch = globalThis.fetch;
   process.env.OPENROUTER_API_KEY = "test-key";
   process.env.LIBERA_AI_REWRITE_MODEL = "custom/rewrite";
-  process.env.LIBERA_AI_REWRITE_PROMPT_CACHING = "false";
+  process.env.LIBERA_AI_CACHED_MODELS = "[]";
   const calls: { model: string; messages: { role: string; content: string }[] }[] = [];
   globalThis.fetch = async (input, init) => {
     if (String(input).endsWith("/endpoints")) return Response.json({ data: { endpoints: [] } });
@@ -357,13 +357,12 @@ test("AI routes mark the insertion point or selection in the whole document", as
 });
 
 test("AI Rewrite and Write with AI continue one cached thread per document", async () => {
-  const keys = ["OPENROUTER_API_KEY", "LIBERA_AI_REWRITE_MODEL", "LIBERA_AI_REWRITE_PROMPT_CACHING", "LIBERA_AI_WRITE_PROMPT_CACHING"];
+  const keys = ["OPENROUTER_API_KEY", "LIBERA_AI_REWRITE_MODEL", "LIBERA_AI_CACHED_MODELS"];
   const original = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   const originalFetch = globalThis.fetch;
   process.env.OPENROUTER_API_KEY = "test-key";
   process.env.LIBERA_AI_REWRITE_MODEL = "cache/rewrite";
-  delete process.env.LIBERA_AI_REWRITE_PROMPT_CACHING;
-  delete process.env.LIBERA_AI_WRITE_PROMPT_CACHING;
+  delete process.env.LIBERA_AI_CACHED_MODELS;
   const calls: { session_id?: string; provider: { only?: string[] }; messages: { role: string; content: string | { text: string; cache_control?: object }[] }[] }[] = [];
   let reply = "Short";
   globalThis.fetch = async (input, init) => {
@@ -399,7 +398,7 @@ test("AI Rewrite and Write with AI continue one cached thread per document", asy
     assert.ok(Array.isArray(messages[0].content) && messages[0].content.at(-1)?.cache_control, "explicit providers get cache breakpoints");
 
     assert.equal((await rewrite(request({ text: "Body", prompt: "Shorten", thread: { id: "bad id!", turns: [] } }))).status, 400);
-    process.env.LIBERA_AI_REWRITE_PROMPT_CACHING = "false";
+    process.env.LIBERA_AI_CACHED_MODELS = "[]";
     const uncached = await (await write(request({ prompt: "Add", thread: { id: "thread-0001", turns: [first.thread.turn] } }))).json();
     assert.equal(uncached.thread.caching, false, "the client drops the thread when caching is off");
     assert.equal(calls.at(-1)!.messages.length, 2, "no history is resent without caching");

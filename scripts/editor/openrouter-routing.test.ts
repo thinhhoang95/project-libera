@@ -34,7 +34,7 @@ test("each function's routing is read from the config file on every request, els
 
     const configPath = path.join(directory, "config.json");
     process.env.LIBERA_CONFIG_PATH = configPath;
-    await writeFile(configPath, JSON.stringify({ aiFunctions: { routing: { formatting: { sort: "throughput", maxCompletionPrice: 2 } } } }));
+    await writeFile(configPath, JSON.stringify({ aiFunctions: { cachedModels: [], routing: { formatting: { sort: "throughput", maxCompletionPrice: 2 } } } }));
     assert.deepEqual(getAiFunctionOptions("formatting").provider, { sort: "throughput", max_price: { completion: 2 } });
     // The config file wins over the environment, so the chat falls back to the default.
     assert.deepEqual(getOpenRouterRouting("chat"), { sort: "price", max_price: { prompt: 4 } });

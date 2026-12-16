@@ -54,6 +54,55 @@ function normalizeModelPool(input, required = []) {
 }
 
 /**
+ * Preferences → AI → Model Pool: the pool models with prompt caching on,
+ * wherever they are used. Local models have no prompt cache.
+ */
+function normalizeCachedModels(input, modelPool) {
+  const cached = new Set((Array.isArray(input) ? input : [])
+    .filter((model) => typeof model === "string").map((model) => model.trim()));
+  return modelPool.filter((model) => cached.has(model) && !model.startsWith("local/"));
+}
+
+/**
+ * Prompt caching was once set per function. From such a config: the models the
+ * functions had it on for, and whether AI Chat did, which went for every pool
+ * model its picker offered.
+ */
+function legacyPromptCaching(input, functions) {
+  const caching = {};
+  for (const name of AI_FUNCTIONS) {
+    const value = input?.[name]?.promptCaching;
+    const parent = AI_FUNCTION_PARENTS[name];
+    caching[name] = typeof value === "boolean" ? value
+      : name === "recordingRecap" ? false
+        : parent ? caching[parent] : name === "chat" || name === "rewrite";
+  }
+  const models = AI_FUNCTIONS.filter((name) => caching[name]).map((name) => functions[name].model);
+  if (input?.references?.promptCaching === true) {
+    models.push(normalizeReferencePreferences(input.references).model || functions.formatting.model);
+  }
+  return { models: models.filter((model) => isModelSlug(model) && !model.startsWith("local/")), chat: caching.chat };
+}
+
+/** The pool and its cached models, taking over per-function caching from configs that have no `cachedModels`. */
+function normalizePoolPreferences(input, functions, definitions) {
+  // AI Chat's alternative models became the pool; configs from before it still hold them there.
+  const listed = input?.modelPool ?? input?.chat?.alternativeModels;
+  const defaults = POOL_FUNCTIONS.map((name) => functions[name].model);
+  const required = [...defaults, definitions.model];
+  if (Array.isArray(input?.cachedModels)) {
+    const modelPool = normalizeModelPool(listed, required);
+    return { modelPool, cachedModels: normalizeCachedModels(input.cachedModels, modelPool) };
+  }
+  const legacy = legacyPromptCaching(input, functions);
+  // A function outside the pool that had caching on keeps it: its model joins the pool.
+  const modelPool = normalizeModelPool(listed, [...required, ...legacy.models]);
+  // A default nothing cached stays off, since its providers may not support it. The other models follow AI Chat.
+  const cached = modelPool.filter((model) => legacy.models.includes(model) || (legacy.chat && !defaults.includes(model)));
+  return { modelPool, cachedModels: normalizeCachedModels(cached, modelPool) };
+}
+
+/**
  * Preferences → AI → Generate Definitions: what the Agent starts with when
  * the Definitions tab asks it for cards. Empty means "same as the AI panel".
  */
@@ -79,7 +128,6 @@ function normalizeReferencePreferences(input) {
   const openAlexApiKey = typeof input?.openAlexApiKey === "string" ? input.openAlexApiKey.trim() : "";
   return {
     model: model.length <= 200 && !/[\u0000-\u001f\u007f\s]/.test(model) ? model : "",
-    promptCaching: typeof input?.promptCaching === "boolean" ? input.promptCaching : false,
     reasoningEffort: REASONING_EFFORTS.includes(input?.reasoningEffort) ? input.reasoningEffort : "low",
     lookupOnline: typeof input?.lookupOnline === "boolean" ? input.lookupOnline : true,
     useAi: typeof input?.useAi === "boolean" ? input.useAi : true,
@@ -180,8 +228,7 @@ function normalizeAiPreferences(input, defaultModel = DEFAULT_AI_MODEL) {
     whereWasI: normalizeWhereWasIPreferences(input?.whereWasI),
     pdfToMarkdown: normalizePdfToMarkdownPreferences(input?.pdfToMarkdown),
     definitions,
-    // AI Chat's alternative models became the pool; configs from before it still hold them there.
-    modelPool: normalizeModelPool(input?.modelPool ?? input?.chat?.alternativeModels, [...POOL_FUNCTIONS.map((name) => functions[name].model), definitions.model]),
+    ...normalizePoolPreferences(input, functions, definitions),
     localLlms: normalizeLocalLlms(input?.localLlms),
     routing: normalizeAiRouting(input?.routing),
   };
@@ -193,7 +240,7 @@ function normalizeAiPreferences(input, defaultModel = DEFAULT_AI_MODEL) {
  * file on each request, so changing it needs no restart.
  */
 function aiPreferencesNeedingRestart(preferences) {
-  const live = new Set(["whereWasI", "pdfToMarkdown", "routing", "definitions", "modelPool", "localLlms"]);
+  const live = new Set(["whereWasI", "pdfToMarkdown", "routing", "definitions", "modelPool", "cachedModels", "localLlms"]);
   return Object.fromEntries(Object.entries(preferences)
     .filter(([name]) => !live.has(name))
     .map(([name, value]) => [name, { ...value, customInstruction: undefined }]));
@@ -206,11 +253,10 @@ function normalizeAiFunctionPreferences(input, defaultModel) {
     const value = input?.[name];
     const model = typeof value?.model === "string" ? value.model.trim() : "";
     const parent = normalized[AI_FUNCTION_PARENTS[name]];
-    // The recording recap is a small, quick task: low effort, no caching.
-    const inherited = name === "recordingRecap" ? { promptCaching: false, reasoningEffort: "low" } : parent;
+    // The recording recap is a small, quick task: low effort.
+    const inherited = name === "recordingRecap" ? { reasoningEffort: "low" } : parent;
     normalized[name] = {
       model: model || parent?.model || (name === "latex" ? "openai/gpt-5.6-luna" : defaultModel),
-      promptCaching: typeof value?.promptCaching === "boolean" ? value.promptCaching : inherited ? inherited.promptCaching : ["chat", "rewrite"].includes(name),
       reasoningEffort: REASONING_EFFORTS.includes(value?.reasoningEffort) ? value.reasoningEffort : inherited ? inherited.reasoningEffort : name === "latex" ? "low" : "medium",
       customInstruction: customInstruction(value),
     };
@@ -225,7 +271,6 @@ function aiPreferencesEnvironment(preferences, defaultModel) {
     ...aiFunctionEnvironment(normalized),
     // An empty model lets the server fall back to the AI Formatting model.
     LIBERA_AI_REFERENCES_MODEL: references.model,
-    LIBERA_AI_REFERENCES_PROMPT_CACHING: String(references.promptCaching),
     LIBERA_AI_REFERENCES_REASONING_EFFORT: references.reasoningEffort,
     LIBERA_REFERENCES_LOOKUP_ONLINE: String(references.lookupOnline),
     LIBERA_REFERENCES_USE_AI: String(references.useAi),
@@ -245,6 +290,7 @@ function aiPreferencesEnvironment(preferences, defaultModel) {
     LIBERA_AI_DEFINITIONS_MODEL: normalized.definitions.model,
     LIBERA_AI_DEFINITIONS_REASONING_EFFORT: normalized.definitions.reasoningEffort,
     LIBERA_AI_MODEL_POOL: JSON.stringify(normalized.modelPool),
+    LIBERA_AI_CACHED_MODELS: JSON.stringify(normalized.cachedModels),
     LIBERA_AI_ROUTING: JSON.stringify(normalized.routing),
   };
 }
@@ -252,7 +298,6 @@ function aiPreferencesEnvironment(preferences, defaultModel) {
 function aiFunctionEnvironment(normalized) {
   return Object.fromEntries(AI_FUNCTIONS.map((name) => [name, normalized[name]]).flatMap(([name, value]) => [
     [`LIBERA_AI_${AI_FUNCTION_ENV_NAMES[name]}_MODEL`, value.model],
-    [`LIBERA_AI_${AI_FUNCTION_ENV_NAMES[name]}_PROMPT_CACHING`, String(value.promptCaching)],
     [`LIBERA_AI_${AI_FUNCTION_ENV_NAMES[name]}_REASONING_EFFORT`, value.reasoningEffort],
   ]));
 }

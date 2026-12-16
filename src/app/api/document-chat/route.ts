@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { jsonError, requireAuth } from "@/lib/api";
 import { getServerT } from "@/lib/i18n/server-locale";
-import { getAiChatModels, getAiCustomInstruction, getAiFunctionOptions } from "@/lib/ai-preferences";
+import { getAiChatModels, getAiCustomInstruction, getAiFunctionOptions, isPromptCachingEnabled } from "@/lib/ai-preferences";
 import { createOpenRouterCompletion, streamOpenRouterCompletion, type OpenRouterGeneration, type OpenRouterMessage } from "@/lib/openrouter";
 import type { TokenUsage } from "@/lib/chat-token-usage";
 import { chatCompletionContent, isChatReasoningEffort, validateChatMessages, type ChatMessage } from "@/lib/document-chat";
@@ -66,7 +66,7 @@ export async function POST(request: NextRequest) {
       { role: "system", content: systemInstruction },
       ...(await withSharedDocumentText(body.messages)).map((message) => ({ role: message.role, content: chatCompletionContent(message) })),
     ];
-    const completionOptions = { ...options, model, sessionId: body.sessionId as string | undefined, reasoning: { effort: body.reasoningEffort ?? options.reasoning.effort } };
+    const completionOptions = { ...options, model, promptCaching: isPromptCachingEnabled(model), sessionId: body.sessionId as string | undefined, reasoning: { effort: body.reasoningEffort ?? options.reasoning.effort } };
     if (body.stream === true) {
       const cancellation = new AbortController();
       const signal = AbortSignal.any([request.signal, cancellation.signal, AbortSignal.timeout(10 * 60_000)]);

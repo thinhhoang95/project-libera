@@ -29,10 +29,11 @@ const PARENTS: Partial<Record<AiFunction, AiFunction>> = { write: "rewrite", rev
 
 /** A function's model settings and its OpenRouter provider routing, read fresh for each request. */
 export function getAiFunctionOptions(name: AiFunction): { model: string; reasoning: { effort: AiReasoningEffort }; promptCaching: boolean; provider: OpenRouterProviderPreferences } {
-  return { ...getModelOptions(name), provider: getOpenRouterRouting(name) };
+  const options = getModelOptions(name);
+  return { ...options, promptCaching: isPromptCachingEnabled(options.model), provider: getOpenRouterRouting(name) };
 }
 
-function getModelOptions(name: AiFunction): { model: string; reasoning: { effort: AiReasoningEffort }; promptCaching: boolean } {
+function getModelOptions(name: AiFunction): { model: string; reasoning: { effort: AiReasoningEffort } } {
   const prefix = `LIBERA_AI_${ENV_NAMES[name]}`;
   const parentName = PARENTS[name];
   const parent = parentName ? getModelOptions(parentName) : undefined;
@@ -41,9 +42,7 @@ function getModelOptions(name: AiFunction): { model: string; reasoning: { effort
   const configuredEffort = process.env[`${prefix}_REASONING_EFFORT`];
   const lowEffort = name === "latex" || name === "references" || name === "recordingRecap";
   const effort: AiReasoningEffort = configuredEffort && EFFORTS.has(configuredEffort) ? configuredEffort as AiReasoningEffort : lowEffort ? "low" : parent?.reasoning.effort ?? "medium";
-  const configuredCaching = process.env[`${prefix}_PROMPT_CACHING`];
-  const promptCaching = configuredCaching === "true" ? true : configuredCaching === "false" ? false : name === "recordingRecap" ? false : parent?.promptCaching ?? (name === "chat" || name === "rewrite");
-  return { model, reasoning: { effort }, promptCaching: promptCaching && !isLocalModel(model) };
+  return { model, reasoning: { effort } };
 }
 
 /** The raw and normalized AI settings in the config file, which the server reads on each request. */
@@ -67,6 +66,23 @@ export function getAiModelPool(): string[] {
   catch { return []; }
 }
 
+/**
+ * Preferences → AI → Model Pool: whether a model's requests use prompt caching.
+ * It goes with the model, so a request for a model other than the function's
+ * default has to ask again. Without any setting, AI Chat's and AI Rewrite's
+ * models use it.
+ */
+export function isPromptCachingEnabled(model: string): boolean {
+  if (isLocalModel(model)) return false;
+  const configured = readAiConfig();
+  if (configured) return configured.normalized.cachedModels.includes(model);
+  try {
+    const cached: unknown = JSON.parse(process.env.LIBERA_AI_CACHED_MODELS ?? "null");
+    if (Array.isArray(cached)) return cached.includes(model);
+  } catch { /* use the default */ }
+  return model === getModelOptions("chat").model || model === getModelOptions("rewrite").model;
+}
+
 export function getAiChatModels() {
   const defaultModel = getModelOptions("chat").model;
   return [defaultModel, ...getAiModelPool().filter((model) => model !== defaultModel)];
@@ -87,7 +103,7 @@ export function getAiTaskOptions(name: AiTask, choice: { model?: unknown; reason
     ...options,
     model,
     reasoning: { effort: (choice.reasoningEffort ?? options.reasoning.effort) as AiReasoningEffort },
-    promptCaching: options.promptCaching && !isLocalModel(model),
+    promptCaching: isPromptCachingEnabled(model),
   };
 }
 

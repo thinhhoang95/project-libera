@@ -36,7 +36,7 @@ export async function getPromptCacheRouting(model: string, apiKey: string, signa
     cache: "no-store",
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
   });
-  if (!response.ok) throw new Error(`Cannot verify prompt caching providers for ${model}. Try again or disable prompt caching in Preferences.`);
+  if (!response.ok) throw new Error(`Cannot verify prompt caching providers for ${model}. Try again, or turn off its prompt caching in Preferences → AI → Model Pool.`);
   const payload = await response.json() as { data?: { endpoints?: Endpoint[] } };
   const endpoints = payload.data?.endpoints;
   const eligible = Array.isArray(endpoints) ? endpoints.filter((endpoint) => {
@@ -45,7 +45,7 @@ export async function getPromptCacheRouting(model: string, apiKey: string, signa
     // matching endpoint lacks caching, including duplicate tags.
     return endpoints.every((other) => !(other.tag === endpoint.tag || other.tag?.startsWith(`${endpoint.tag}/`)) || supportsCaching(other));
   }) : [];
-  if (!eligible.length) throw new Error(`No verified prompt caching providers are available for ${model}. Disable prompt caching in Preferences to use unrestricted routing.`);
+  if (!eligible.length) throw new Error(`No verified prompt caching providers are available for ${model}. Turn off its prompt caching in Preferences → AI → Model Pool to use unrestricted routing.`);
   const gemini = /^google\/gemini-/.test(model);
   // Gemini endpoints can advertise both implicit caching and an explicit
   // cache-write/storage price. Prefer implicit caching: the price alone must
