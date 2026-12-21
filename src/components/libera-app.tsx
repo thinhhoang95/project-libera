@@ -899,6 +899,7 @@ export function LiberaApp({
           onDeleteFolder={workspace.deleteFolderFromPrompt}
           onDeleteNotebookGroup={workspace.deleteNotebookGroup}
           onDownloadFile={workspace.downloadFile}
+          onDownloadMarkdownWithImages={workspace.downloadMarkdownWithImages}
           onDeleteNotebook={workspace.deleteNotebookFromPrompt}
           onDownloadNotebook={workspace.downloadNotebook}
           onEditNotebook={workspace.openEditNotebookDialog}
@@ -978,6 +979,7 @@ export function LiberaApp({
             readTabDraft={tabReaders.readTabDraft}
             onDuplicateMarkdown={workspace.duplicateMarkdown}
             onDownloadMarkdownPdf={tabStripActions.onDownloadMarkdownPdf}
+            onDownloadMarkdownWithImages={workspace.downloadMarkdownWithImages}
             onMoveFile={tabStripActions.onMoveFile}
             onRenameFile={tabStripActions.onRenameFile}
             onSave={workspace.saveActiveTab}

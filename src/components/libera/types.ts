@@ -447,6 +447,7 @@ export type LiberaWorkspace = {
   downloadFile: (file: LiberaFileNode, content?: string) => void;
   duplicateMarkdown: (file: LiberaFileNode) => void;
   downloadMarkdownPdf: (tab: OpenTab) => Promise<void>;
+  downloadMarkdownWithImages: (file: LiberaFileNode) => Promise<void>;
   deleteNotebookFromPrompt: (notebook: string) => Promise<void>;
   downloadNotebook: (notebook: string) => void;
   convertImageToMarkdownWithAi: (image: MarkdownImageSelection) => Promise<void>;

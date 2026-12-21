@@ -52,6 +52,8 @@ type TabStripProps = {
   /** The published text of an open tab, read when the user downloads it. */
   readTabDraft: (tabId: string) => string | undefined;
   onDownloadMarkdownPdf: (tab: ChromeTab) => Promise<void>;
+  /** A note with the images, embedded pages and chart data it shows, as a zip. */
+  onDownloadMarkdownWithImages?: (file: OpenTab["file"]) => Promise<void>;
   onMoveFile: (tab: ChromeTab) => Promise<void>;
   onRenameFile: (tab: ChromeTab) => Promise<void>;
   onSave: () => Promise<void>;
@@ -92,6 +94,7 @@ type ActiveFileActionsProps = Pick<
   | "onDownloadFile"
   | "readTabDraft"
   | "onDownloadMarkdownPdf"
+  | "onDownloadMarkdownWithImages"
   | "onMoveFile"
   | "onRenameFile"
   | "onSave"
@@ -197,6 +200,7 @@ export const TabStrip = memo(function TabStrip({
   onDownloadFile,
   readTabDraft,
   onDownloadMarkdownPdf,
+  onDownloadMarkdownWithImages,
   onMoveFile,
   onRenameFile,
   onSave,
@@ -476,6 +480,7 @@ export const TabStrip = memo(function TabStrip({
           onDownloadFile={onDownloadFile}
           readTabDraft={readTabDraft}
           onDownloadMarkdownPdf={onDownloadMarkdownPdf}
+          onDownloadMarkdownWithImages={onDownloadMarkdownWithImages}
           onMoveFile={onMoveFile}
           onRenameFile={onRenameFile}
           onSave={onSave}
@@ -514,6 +519,7 @@ function ActiveFileActions({
   onDownloadFile,
   readTabDraft,
   onDownloadMarkdownPdf,
+  onDownloadMarkdownWithImages,
   onMoveFile,
   onRenameFile,
   onSave,
@@ -555,7 +561,11 @@ function ActiveFileActions({
     const group = t("fileGroup");
     const run = (id: string) => () => void runAction(fileTab, id);
     const downloads: Array<[id: string, title: string]> = isMarkdown
-      ? [["download-markdown", t("downloadAsMarkdownFile")], ["download-pdf", t("downloadAsPdfFile")]]
+      ? [
+          ["download-markdown", t("downloadAsMarkdownFile")],
+          ...(onDownloadMarkdownWithImages ? [["download-markdown-bundle", t("downloadAsMarkdownWithImages")] as [string, string]] : []),
+          ["download-pdf", t("downloadAsPdfFile")],
+        ]
       : isLatex || isText
         ? [["download-markdown", t("download")]]
         : isPdf
@@ -680,6 +690,7 @@ function ActiveFileActions({
               label: t("download"),
               submenu: [
                 { id: "download-markdown", label: t("markdownFile") },
+                ...(onDownloadMarkdownWithImages ? [{ id: "download-markdown-bundle", label: t("markdownWithImages") }] : []),
                 { id: "download-pdf", label: t("pdfFile") },
               ],
             },
@@ -760,6 +771,8 @@ function ActiveFileActions({
       await onSave();
     } else if (selectedItemId === "download-markdown") {
       onDownloadFile(tab.file, tab.file.fileType === "markdown" || tab.file.fileType === "latex" || tab.file.fileType === "text" ? readTabDraft(tab.id) : undefined);
+    } else if (selectedItemId === "download-markdown-bundle") {
+      await onDownloadMarkdownWithImages?.(tab.file);
     } else if (selectedItemId === "download-pdf") {
       await onDownloadMarkdownPdf(tab);
     } else if (selectedItemId === "download-pdf-annotated") {

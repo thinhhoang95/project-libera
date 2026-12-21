@@ -122,31 +122,33 @@ export function rawFileDiskPath(libraryPath: string) {
 }
 
 export function markdownImageTargets(documentPath: string, markdown: string) {
-  const targets: { source: string; libraryPath: string | null; absolutePath: string | null }[] = [];
+  const targets: MarkdownImageTarget[] = [];
   for (const source of markdownImageSources(markdown)) {
-    let raw: string | null = null;
-    try {
-      raw = rawFileSourcePath(source);
-      if (raw) {
-        targets.push({ source, libraryPath: raw, absolutePath: rawFileDiskPath(raw) });
-        continue;
-      }
-      // An image file of the notebook, named from the note's folder.
-      const file = noteRelativeImagePath(documentPath, source);
-      if (file) {
-        targets.push({ source, libraryPath: file, absolutePath: rawFileDiskPath(file) });
-        continue;
-      }
-      const target = markdownAssetSourceTarget(documentPath, source);
-      if (!target) continue;
-      const notebook = splitFilePath(target.documentPath).notebook;
-      targets.push({ source, libraryPath: `${notebook}/${target.assetPath}`, absolutePath: markdownAssetPath(notebook, target.assetPath).targetPath });
-    } catch {
-      // A library address that names no user path (an image kept in `_assets`) is still read: the unused-image scan counts it.
-      targets.push({ source, libraryPath: raw, absolutePath: null });
-    }
+    const target = markdownImageTarget(documentPath, source);
+    if (target) targets.push(target);
   }
   return targets;
+}
+
+export type MarkdownImageTarget = { source: string; libraryPath: string | null; absolutePath: string | null };
+
+/** Where one image source of a note is (markdownImageTargets), or null for a source that names no local file (a web address, a data URI). */
+export function markdownImageTarget(documentPath: string, source: string): MarkdownImageTarget | null {
+  let raw: string | null = null;
+  try {
+    raw = rawFileSourcePath(source);
+    if (raw) return { source, libraryPath: raw, absolutePath: rawFileDiskPath(raw) };
+    // An image file of the notebook, named from the note's folder.
+    const file = noteRelativeImagePath(documentPath, source);
+    if (file) return { source, libraryPath: file, absolutePath: rawFileDiskPath(file) };
+    const target = markdownAssetSourceTarget(documentPath, source);
+    if (!target) return null;
+    const notebook = splitFilePath(target.documentPath).notebook;
+    return { source, libraryPath: `${notebook}/${target.assetPath}`, absolutePath: markdownAssetPath(notebook, target.assetPath).targetPath };
+  } catch {
+    // A library address that names no user path (an image kept in `_assets`) is still read: the unused-image scan counts it.
+    return { source, libraryPath: raw, absolutePath: null };
+  }
 }
 
 /**

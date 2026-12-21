@@ -132,6 +132,8 @@ export type NotebookPanelProps = {
   onDeleteFile: (file: LiberaFileNode) => Promise<void>;
   onDeleteFolder: (folder: LiberaFolderNode) => Promise<void>;
   onDownloadFile: (file: LiberaFileNode) => void;
+  /** A note with the images, embedded pages and chart data it shows, as a zip. */
+  onDownloadMarkdownWithImages?: (file: LiberaFileNode) => Promise<void>;
   onDownloadNotebook: (notebook: string) => void;
   onEditNotebook: (notebook: LiberaNotebookNode) => void;
   onEditNotebookGroup: (group: LiberaNotebookGroup) => void;
@@ -644,6 +646,7 @@ function NotebookPanelContent({
   onDeleteNotebook,
   onDeleteNotebookGroup,
   onDownloadFile,
+  onDownloadMarkdownWithImages,
   onDownloadNotebook,
   onEditNotebook,
   onEditNotebookGroup,
@@ -879,6 +882,9 @@ function NotebookPanelContent({
             { id: "edit-tags", label: t("menuEditTags") },
             { type: "separator" },
             { id: "download", label: t("menuDownload") },
+            ...(target.file.fileType === "markdown" && onDownloadMarkdownWithImages
+              ? [{ id: "download-markdown-bundle", label: t("menuDownloadMarkdownWithImages") }]
+              : []),
             { id: "copy", label: t("menuCopy") },
             { id: "duplicate-markdown", label: t("menuDuplicateTabInNewWindow") },
             ...(isReferenceImportPath(target.file.path) ? [{ id: "import-references", label: t("menuImportIntoReferences") }] : []),
@@ -938,6 +944,8 @@ function NotebookPanelContent({
         onEditFileTags(target.file);
       } else if (selectedItemId === "download") {
         onDownloadFile(target.file);
+      } else if (selectedItemId === "download-markdown-bundle") {
+        await onDownloadMarkdownWithImages?.(target.file);
       } else if (selectedItemId === "copy") {
         await onCopyFile(target.file);
       } else if (selectedItemId === "import-references") {

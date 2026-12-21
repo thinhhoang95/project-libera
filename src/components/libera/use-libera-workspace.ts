@@ -3803,6 +3803,37 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     link.remove();
   }
 
+  /** A note with the images, embedded pages and chart data it shows, as a zip (lib/storage/markdown-bundle.ts). An open tab's unsaved text is what is packed. */
+  async function downloadMarkdownWithImages(file: LiberaFileNode) {
+    setWorkspaceError("");
+
+    if (file.fileType !== "markdown") {
+      return;
+    }
+
+    const tab = tabs.find((candidate) => !isGalleryTab(candidate) && candidate.file.path === file.path);
+    try {
+      const response = await fetch("/api/files/markdown-bundle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: file.path, content: tab ? getTabDraft(tab) : undefined }),
+      });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(payload?.error || tRef.current("markdownBundleFailed"));
+      }
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = `${markdownExportBaseName(file.name)}.zip`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    } catch (error) {
+      setWorkspaceError(error instanceof Error ? error.message : tRef.current("markdownBundleFailed"));
+    }
+  }
+
   async function downloadMarkdownPdf(tab: OpenTab) {
     setWorkspaceError("");
 
@@ -5572,6 +5603,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     downloadAnnotatedPdf,
     downloadFile,
     downloadMarkdownPdf,
+    downloadMarkdownWithImages,
     duplicateMarkdown,
     deleteNotebookFromPrompt,
     downloadNotebook,

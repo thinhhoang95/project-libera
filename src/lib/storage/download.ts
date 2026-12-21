@@ -6,7 +6,7 @@ import { StorageError } from "@/lib/storage/errors";
 import { ensureAdminRoot, notebookPath, assertSafeSegment } from "@/lib/storage/paths";
 import { listSharedAuthorityEntries, readSharedAuthorityEntry } from "@/lib/storage/shared-source";
 
-function sanitizeZipName(name: string) {
+export function sanitizeZipName(name: string) {
   return (
     name
       .trim()
