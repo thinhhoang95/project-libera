@@ -153,7 +153,16 @@ async function loadModel() {
       config: modelConfig,
       device: "cpu",
       dtype: vision ? { model: text.dtype, vision_encoder: vision.dtype } : { model: text.dtype },
-      session_options: threads ? { intraOpNumThreads: threads, interOpNumThreads: 1 } : undefined,
+      session_options: {
+        ...(threads ? { intraOpNumThreads: threads, interOpNumThreads: 1 } : {}),
+        // Allocate each tensor on its own, as document-ocr-worker.mjs does. The
+        // default arena grows in power-of-two chunks and ends up asking for 2 GiB
+        // at once, even for two short passages. Inside Electron, native memory
+        // comes from Chromium's allocator, which crashes the process (SIGTRAP)
+        // instead of failing such a request.
+        enableCpuMemArena: false,
+        enableMemPattern: false,
+      },
     }),
   ]);
 
