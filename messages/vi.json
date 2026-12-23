@@ -7509,6 +7509,8 @@
     "closeOthers": "Đóng các thẻ khác",
     "closePanel": "Đóng bảng",
     "closeTab": "Đóng thẻ",
+    "copyAbsolutePath": "Sao chép đường dẫn tuyệt đối",
+    "copyRelativePath": "Sao chép đường dẫn tương đối",
     "delete": "Xóa",
     "download": "Tải xuống",
     "downloadAsMarkdownFile": "Tải xuống dưới dạng tệp Markdown",

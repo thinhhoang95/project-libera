@@ -7509,6 +7509,8 @@
     "closeOthers": "关闭其他",
     "closePanel": "关闭面板",
     "closeTab": "关闭标签页",
+    "copyAbsolutePath": "复制绝对路径",
+    "copyRelativePath": "复制相对路径",
     "delete": "删除",
     "download": "下载",
     "downloadAsMarkdownFile": "下载为 Markdown 文件",

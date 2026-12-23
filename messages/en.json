@@ -7509,6 +7509,8 @@
     "closeOthers": "Close Others",
     "closePanel": "Close Panel",
     "closeTab": "Close Tab",
+    "copyAbsolutePath": "Copy Absolute Path",
+    "copyRelativePath": "Copy Relative Path",
     "delete": "Delete",
     "download": "Download",
     "downloadAsMarkdownFile": "Download as Markdown file",

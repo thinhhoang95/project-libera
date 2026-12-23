@@ -177,6 +177,26 @@ test("file actions use one native menu between comments and the AI panel", async
     assert.ok((capturedMenu as MenuInput | null)?.items.some((item) => item.type !== "separator" && item.id === "add-to-ai-chat"));
     assert.equal(addedToChat, tab);
 
+    const copiedPaths: string[] = [];
+    window.liberaClipboard = {
+      copyItemPath: async (path: string, mode: string) => { copiedPaths.push(`${mode}:${path}`); },
+    } as unknown as Window["liberaClipboard"];
+    for (const action of ["copy-relative-path", "copy-absolute-path"]) {
+      menuAction = action;
+      await act(async () => {
+        document.querySelector('[aria-label="Open Draft.md"]')?.dispatchEvent(new dom.window.MouseEvent("contextmenu", { bubbles: true, button: 2 }));
+      });
+    }
+    assert.deepEqual(copiedPaths, ["relative:Notes/Draft.md", "absolute:Notes/Draft.md"]);
+
+    // The ⋯ menu, which the macOS File menu lists too, has the same two items.
+    copiedPaths.length = 0;
+    for (const action of ["copy-relative-path", "copy-absolute-path"]) {
+      menuAction = action;
+      await act(async () => menuButton.click());
+    }
+    assert.deepEqual(copiedPaths, ["relative:Notes/Draft.md", "absolute:Notes/Draft.md"]);
+
     menuAction = "save";
     await act(async () => menuButton.click());
     assert.equal(saved, 1);

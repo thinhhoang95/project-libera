@@ -7509,6 +7509,8 @@
     "closeOthers": "Fermer les autres",
     "closePanel": "Fermer le panneau",
     "closeTab": "Fermer l’onglet",
+    "copyAbsolutePath": "Copier le chemin absolu",
+    "copyRelativePath": "Copier le chemin relatif",
     "delete": "Supprimer",
     "download": "Télécharger",
     "downloadAsMarkdownFile": "Télécharger en fichier Markdown",

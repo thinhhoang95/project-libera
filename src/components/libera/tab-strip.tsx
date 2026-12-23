@@ -140,6 +140,23 @@ function runCanvasMenuAction(
   return true;
 }
 
+/** The copy-path items of a tab's file; empty when it has none (gallery photos, recordings, app pages, unsaved notes). */
+function copyPathMenuItems(t: Translator, tab: ChromeTab): NativeMenuItems {
+  if (isGalleryTab(tab) || isRecordingTab(tab) || isPageTab(tab) || tab.untitled) return [];
+  const enabled = Boolean(window.liberaClipboard?.copyItemPath);
+  return [
+    { id: "copy-relative-path", label: t("copyRelativePath"), enabled },
+    { id: "copy-absolute-path", label: t("copyAbsolutePath"), enabled },
+  ];
+}
+
+function runCopyPathMenuAction(selectedItemId: string | null, tab: ChromeTab) {
+  const mode = selectedItemId === "copy-relative-path" ? "relative" : selectedItemId === "copy-absolute-path" ? "absolute" : null;
+  if (!mode) return false;
+  void window.liberaClipboard?.copyItemPath(tab.file.path, mode);
+  return true;
+}
+
 function nativeMenuPointFromButton(button: HTMLElement) {
   const rect = button.getBoundingClientRect();
 
@@ -226,6 +243,8 @@ export const TabStrip = memo(function TabStrip({
 
   /** A tab's context menu; the macOS Tab menu leaves out the split items, which are in View. */
   function tabMenuItems(tab: ChromeTab, splitItems = true): NativeMenuItems {
+    const pathItems = copyPathMenuItems(t, tab);
+
     return [
       // A recording in progress has no file for AI Chat or another window to open.
       ...(isRecordingTab(tab) || isPageTab(tab) ? [] : [{ id: "add-to-ai-chat", label: t("addToAiChat") }, { type: "separator" as const }]),
@@ -238,6 +257,7 @@ export const TabStrip = memo(function TabStrip({
         : []),
       // Gallery photos have no notebook file for another window to open.
       ...(isGalleryTab(tab) || isRecordingTab(tab) || isPageTab(tab) ? [] : [{ id: "duplicate-markdown", label: t("duplicateTabInNewWindow") }]),
+      ...(pathItems.length ? [{ type: "separator" as const }, ...pathItems, { type: "separator" as const }] : []),
       { id: "close-tab", label: t("closeTab") },
       {
         id: "close-others",
@@ -268,6 +288,7 @@ export const TabStrip = memo(function TabStrip({
   }
 
   function runTabMenuAction(tab: ChromeTab, selectedItemId: string | null) {
+    if (runCopyPathMenuAction(selectedItemId, tab)) return;
     if (selectedItemId === "add-to-ai-chat") {
       onAddToAiChat(tab);
     } else if (selectedItemId === "open-split-right") {
@@ -645,6 +666,7 @@ function ActiveFileActions({
   async function actionMenuItems(tab: ChromeTab): Promise<NativeMenuItems> {
     // Shared files have a version history.
     const historyItems = historyMenuItems(tab.id, tHistory("menuHistory"));
+    const pathItems = copyPathMenuItems(t, tab);
     // PDFs and images: their unsaved annotations and ink (pending-saves.ts).
     const viewerSaveItem = {
       id: "save",
@@ -738,6 +760,7 @@ function ActiveFileActions({
             { type: "separator" as const },
             ...(historyItems.length ? [...historyItems, { type: "separator" as const }] : []),
             ...(canvasItems.length ? [...canvasItems, { type: "separator" as const }] : []),
+            ...(pathItems.length ? [...pathItems, { type: "separator" as const }] : []),
             { id: "rename", label: t("rename") },
             { id: "move", label: t("move") },
             { type: "separator" as const },
@@ -748,7 +771,7 @@ function ActiveFileActions({
 
   /** Runs a choice from actionMenuItems(tab). */
   async function runAction(tab: ChromeTab, selectedItemId: string | null) {
-    if (runCanvasMenuAction(selectedItemId, canvasActions)) {
+    if (runCanvasMenuAction(selectedItemId, canvasActions) || runCopyPathMenuAction(selectedItemId, tab)) {
       return;
     }
 
