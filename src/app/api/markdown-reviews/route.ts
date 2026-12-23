@@ -47,6 +47,14 @@ export async function POST(request: NextRequest) {
         case "resolve": if (!thread) throw new Error("Comment not found."); thread.status = body.resolved === true ? "resolved" : "open"; break;
         case "reattach": if (!thread) throw new Error("Comment not found."); thread.anchor = range(); break;
         case "delete": if (!thread) throw new Error("Comment not found."); doc.threads = doc.threads.filter((t) => t.id !== thread.id); break;
+        // Your own reply only: the opening comment goes with its thread ("delete"), and the agent's replies are not yours.
+        case "delete-message": {
+          const index = thread?.messages.findIndex((m) => m.id === body.messageId) ?? -1;
+          if (!thread || index < 0) throw new Error("Comment not found.");
+          if (index === 0) throw new Error("Delete the comment to remove its first message.");
+          if (thread.messages[index].author === "agent") throw new Error("You can only delete your own replies.");
+          thread.messages.splice(index, 1); break;
+        }
         case "decision": {
           if (!Array.isArray(body.ids) || body.ids.some((id: unknown) => typeof id !== "string") || !["accept", "reject", "reopen"].includes(body.decision)) throw new Error("Invalid change decision.");
           doc = decideSuggestions(doc, body.ids, body.decision, randomUUID()); break;

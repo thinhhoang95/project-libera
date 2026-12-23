@@ -1,5 +1,6 @@
 import type { ReferenceMoveResult } from "@/lib/references/moves";
 import type { MovedPathRewrite } from "@/lib/move-rewrites";
+import type { Role } from "@/lib/collab/protocol/roles";
 
 /**
  * What a file is. "page" is never a file on disk: it marks an app page that
@@ -347,6 +348,8 @@ export type PdfCommentMessage = {
   authorName?: string;
   /** On a live PDF: this person wrote it. Absent on a local PDF, where all of them are. */
   own?: boolean;
+  /** On a live PDF: the account it was posted by, also for what AI wrote for that person. */
+  authorId?: string;
   /** Written offline and waiting to reach the server. */
   pending?: boolean;
   /** Written offline, then refused by the server (why). Deleting it discards it. */
@@ -363,6 +366,8 @@ export type PdfCommentThread = {
   anchor: PdfCommentAnchor;
   status: "open" | "resolved";
   messages: PdfCommentMessage[];
+  /** On a live PDF: the account that started it. Absent while it waits to reach the server. */
+  createdBy?: string;
   createdAt: string;
   updatedAt: string;
   /** Written offline and waiting to reach the server. */
@@ -376,8 +381,8 @@ export type PdfCommentsPayload = {
   threads: PdfCommentThread[];
   /** On a live PDF: this person can read comments, not write them. */
   readOnly?: boolean;
-  /** On a live PDF: who is reading, and the notebook whose members can be mentioned. */
-  live?: { projectId: string; accountId: string };
+  /** On a live PDF: who is reading, their role, and the notebook whose members can be mentioned. */
+  live?: { projectId: string; accountId: string; role: Role };
 };
 
 export type ImageAnnotationsPayload = {

@@ -52,7 +52,7 @@ test("finding 41: the recovery backup is not rewritten when its content-addresse
 test("finding 41: the thread cache writes only the threads that changed", async () => {
   const stored = new Map<string, string>();
   let writes = 0;
-  const thread = (id: string, updatedAt: string) => ({ id, docId: "doc_pdf", anchorId: `anc_${id}`, quote: "q", status: "open", messages: [], updatedAt, suggestionIds: [] } as unknown as Thread);
+  const thread = (id: string, updatedAt: string) => ({ id, docId: "doc_pdf", anchorId: `anc_${id}`, quote: "q", status: "open", createdBy: { id: "acc_me", displayName: "Me", color: "" }, messages: [], updatedAt, suggestionIds: [] } as unknown as Thread);
   let server = [thread("a", "1"), thread("b", "1")];
   const host = {
     api: { listThreads: async () => server },

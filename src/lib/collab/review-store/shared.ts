@@ -29,7 +29,7 @@ import { addAnchor, findReattachCandidates, readAnchor, removeAnchor, resolveAnc
 import type { HostEvent } from "../local-api";
 import type { Command, Thread, ThreadMessage, ThreadStatus, UserSummary } from "../protocol/api";
 import { EventKind } from "../protocol/messages";
-import { roleAtLeast, type Role } from "../protocol/roles";
+import { canDeleteCommentMessage, canManageCommentThread, roleAtLeast, type Role } from "../protocol/roles";
 import { AnnotationKeys } from "../protocol/schema";
 import { subscribeHostEvents } from "../ui/bridge";
 import { describeError } from "../ui/client";
@@ -815,7 +815,7 @@ export class SharedReviewStore implements ReviewStore {
       const anchor: ReviewAnchor = attached
         ? { start: resolved.start, end: resolved.end, quote: thread.quote, prefix: text.slice(Math.max(0, resolved.start - CONTEXT), resolved.start), suffix: text.slice(resolved.end, resolved.end + CONTEXT), state: "attached" }
         : { start: resolved?.start ?? 0, end: resolved?.start ?? 0, quote: thread.quote, prefix: "", suffix: "", state: "orphaned" };
-      const canManage = !!me && (thread.createdBy.id === me.id || roleAtLeast(role, "editor"));
+      const canManage = !!me && canManageCommentThread(role, me.id, thread.createdBy.id);
       const visible = thread.messages.filter((message) => !message.deletedAt || messagePending.has(message.id));
       const messages: SharedReviewMessage[] = (visible.length ? visible : thread.messages.slice(0, 1)).map((message) => {
         const mine = !!me && message.author.id === me.id;
@@ -833,7 +833,7 @@ export class SharedReviewStore implements ReviewStore {
             pending: pendingInfo(messagePending.get(message.id)),
             mine,
             canEdit: mine && !deleted,
-            canDelete: !deleted && (mine || role === "owner"),
+            canDelete: !deleted && canDeleteCommentMessage(role, me?.id, message.author.id),
           },
         };
       });

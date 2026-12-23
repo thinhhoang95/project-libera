@@ -17,6 +17,19 @@ export function roleAtLeast(role: Role, minimum: Role): boolean {
   return RANK[role] >= RANK[minimum];
 }
 
+// Who may do what to a comment, as the server enforces it (server/src/api/threads.ts).
+// Every Comments surface asks here (Markdown and LaTeX, PDFs, album photos), so they stay the same.
+
+/** Delete one message: its author (also of what AI posted for them), or the project's owner. */
+export function canDeleteCommentMessage(role: Role, accountId: string | null | undefined, authorId: string): boolean {
+  return role === "owner" || (!!accountId && authorId === accountId);
+}
+
+/** Resolve, reopen, reattach or delete a whole thread: whoever started it, or an editor or owner. */
+export function canManageCommentThread(role: Role, accountId: string | null | undefined, createdBy: string): boolean {
+  return roleAtLeast(role, "editor") || (!!accountId && createdBy === accountId);
+}
+
 /** Sub-documents of a shared file, plus the project manifest. */
 export type Subdoc = "content" | "annotations" | "meta" | "manifest";
 

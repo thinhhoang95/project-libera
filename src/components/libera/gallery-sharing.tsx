@@ -5,9 +5,9 @@
 // (caption, who added it, comments, also on part of the photo).
 
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { Check, LoaderCircle, MapPinOff, MessageSquare, MessageSquarePlus, Plus, SquareDashedMousePointer, Users, X } from "lucide-react";
+import { Check, LoaderCircle, MapPinOff, MessageSquare, MessageSquarePlus, Plus, SquareDashedMousePointer, Trash2, Users, X } from "lucide-react";
 import { applyGallery, refreshGallery } from "@/components/libera/gallery-store";
 import { ModalDialog } from "@/components/libera/modal-dialog";
 import { apiRequest } from "@/components/libera/api-client";
@@ -16,9 +16,9 @@ import { useCollabShell } from "@/components/libera/collab/collab-provider";
 import type { PhotoOverlay } from "@/components/libera/photo-viewer";
 import { parsePhotoAnchor, photoAnchorId, type PhotoRegion } from "@/lib/collab/album-comments";
 import type { LocalProject, UpdateAlbumRequest } from "@/lib/collab/local-api";
-import type { Member, Thread } from "@/lib/collab/protocol/api";
+import type { Member, Thread, ThreadMessage } from "@/lib/collab/protocol/api";
 import { EventKind } from "@/lib/collab/protocol/messages";
-import type { Role } from "@/lib/collab/protocol/roles";
+import { canDeleteCommentMessage, canManageCommentThread, type Role } from "@/lib/collab/protocol/roles";
 import { collabClient, describeError } from "@/lib/collab/ui/client";
 import { useCollabProjects, useCollabStatus, useHostEvents } from "@/lib/collab/ui/hooks";
 import { INVITABLE_ROLES } from "@/lib/collab/ui/wording";
@@ -308,6 +308,9 @@ function PhotoDetails({ photo, album, setOverlay, focusThreadId }: {
   const members = useMembers(sharing.projectId);
   const canChange = canChangeSharedPhotos(sharing);
   const canComment = canCommentOnSharedPhotos(sharing) && Boolean(sharing.fileId);
+  const me = useCollabStatus().status?.account?.id;
+  const canManage = (thread: Thread) => canComment && canManageCommentThread(sharing.role, me, thread.createdBy.id);
+  const canDeleteReply = (message: ThreadMessage) => canComment && canDeleteCommentMessage(sharing.role, me, message.author.id);
   const { threads, error: loadError, reload } = usePhotoThreads(sharing);
   /** The caption being edited; the album's caption otherwise. */
   const [editingCaption, setEditingCaption] = useState<string | null>(null);
@@ -320,6 +323,7 @@ function PhotoDetails({ photo, album, setOverlay, focusThreadId }: {
   const [activeThread, setActiveThread] = useState<string | null>(focusThreadId ?? null);
   const [showResolved, setShowResolved] = useState(false);
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
   const visible = useMemo(() => (threads ?? []).filter((thread) => showResolved || thread.status !== "resolved"), [showResolved, threads]);
   const resolvedCount = (threads ?? []).filter((thread) => thread.status === "resolved").length;
@@ -372,8 +376,10 @@ function PhotoDetails({ photo, album, setOverlay, focusThreadId }: {
 
   async function act(action: () => Promise<unknown>) {
     setError("");
+    setBusy(true);
     try { await action(); await reload(); }
     catch (caught) { setError(describeError(caught)); }
+    finally { setBusy(false); }
   }
 
   const addedBy = sharing.addedBy ? members.get(sharing.addedBy)?.displayName : undefined;
@@ -406,9 +412,11 @@ function PhotoDetails({ photo, album, setOverlay, focusThreadId }: {
       {threads !== null && !visible.length && <p className="text-xs text-white/50">{canComment ? t("noCommentsYet") : t("noComments")}</p>}
       <ul className="space-y-2">
         {visible.map((thread) => <PhotoThread key={thread.id} thread={thread} now={now} active={thread.id === activeThread} canComment={canComment}
-          canResolve={canComment} onFocus={() => setActiveThread((current) => (current === thread.id ? null : thread.id))}
+          canManage={canManage(thread)} canDeleteReply={canDeleteReply} busy={busy} onFocus={() => setActiveThread((current) => (current === thread.id ? null : thread.id))}
           onReply={(body) => act(() => collabClient.request("POST", `/threads/${encodeURIComponent(thread.id)}/messages`, { id: messageId(), body }))}
-          onStatus={(status) => act(() => collabClient.request("POST", `/threads/${encodeURIComponent(thread.id)}/status`, { status }))} />)}
+          onStatus={(status) => act(() => collabClient.request("POST", `/threads/${encodeURIComponent(thread.id)}/status`, { status }))}
+          onDelete={() => act(() => collabClient.request("DELETE", `/threads/${encodeURIComponent(thread.id)}`))}
+          onDeleteReply={(id) => act(() => collabClient.request("DELETE", `/messages/${encodeURIComponent(id)}`))} />)}
       </ul>
       {canComment && <form className="space-y-1.5" onSubmit={comment}>
         <textarea aria-label={t("commentOnPhoto")} rows={2} maxLength={10_000} placeholder={region ? t("commentOnArea") : t("commentOnPhoto")} value={draft}
@@ -429,19 +437,36 @@ function PhotoDetails({ photo, album, setOverlay, focusThreadId }: {
   </section>;
 }
 
-function PhotoThread({ thread, now, active, canComment, canResolve, onFocus, onReply, onStatus }: {
+function PhotoMessage({ message, now, children }: { message: ThreadMessage; now: number; children?: ReactNode }) {
+  const t = useTranslations("gallerySharing");
+  const locale = useLocale();
+  const name = message.actor.kind === "ai" ? t("aiRequestedBy", { name: message.author.displayName }) : message.author.displayName;
+  return <span className="mt-1 block first:mt-0" data-message-id={message.id}>
+    <span className="flex items-center gap-1.5">
+      <span className="min-w-0 truncate text-xs font-medium" style={{ color: message.author.color }} title={name}>{name}</span>
+      <span className="shrink-0 text-[11px] text-white/40">{relativeTimeLabel(message.createdAt, now, locale)}</span>
+      {children}
+    </span>
+    <span className="block whitespace-pre-wrap text-sm text-white/90 wrap-anywhere">{message.body}</span>
+  </span>;
+}
+
+function PhotoThread({ thread, now, active, canComment, canManage, canDeleteReply, busy, onFocus, onReply, onStatus, onDelete, onDeleteReply }: {
   thread: Thread;
   /** When the panel opened, for "4 min ago". */
   now: number;
   active: boolean;
   canComment: boolean;
-  canResolve: boolean;
+  canManage: boolean;
+  canDeleteReply: (message: ThreadMessage) => boolean;
+  busy: boolean;
   onFocus: () => void;
   onReply: (body: string) => Promise<void>;
   onStatus: (status: "open" | "resolved") => Promise<void>;
+  onDelete: () => Promise<void>;
+  onDeleteReply: (messageId: string) => Promise<void>;
 }) {
   const t = useTranslations("gallerySharing");
-  const locale = useLocale();
   const [reply, setReply] = useState("");
   const region = parsePhotoAnchor(thread.anchorId).region;
   const messages = thread.messages.filter((message) => !message.deletedAt);
@@ -449,14 +474,13 @@ function PhotoThread({ thread, now, active, canComment, canResolve, onFocus, onR
   return <li className={`rounded-lg border p-2.5 ${active ? "border-amber-300/60 bg-white/10" : "border-white/10 bg-white/5"} ${resolved ? "opacity-70" : ""}`}>
     <button type="button" className="block w-full text-left" onClick={onFocus} aria-expanded={active}>
       {region && <span className="mb-1 inline-flex items-center gap-1 rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-white/70"><SquareDashedMousePointer className="h-3 w-3" />{t("partOfPhoto")}</span>}
-      {messages.slice(0, active ? undefined : 1).map((message) => <span key={message.id} className="mt-1 block first:mt-0">
-        <span className="text-xs font-medium" style={{ color: message.author.color }}>{message.actor.kind === "ai" ? t("aiRequestedBy", { name: message.author.displayName }) : message.author.displayName}</span>
-        <span className="ml-1.5 text-[11px] text-white/40">{relativeTimeLabel(message.createdAt, now, locale)}</span>
-        <span className="block whitespace-pre-wrap text-sm text-white/90">{message.body}</span>
-      </span>)}
+      {messages[0] && <PhotoMessage message={messages[0]} now={now} />}
       {!active && messages.length > 1 && <span className="mt-1 block text-[11px] text-white/50">{t("moreReplies", { count: messages.length - 1 })}</span>}
     </button>
     {active && <div className="mt-2 space-y-1.5">
+      {messages.slice(1).map((message) => <PhotoMessage key={message.id} message={message} now={now}>
+        {canDeleteReply(message) && <button type="button" className="ml-auto shrink-0 rounded p-1 text-white/50 hover:bg-white/10 hover:text-red-300 disabled:opacity-40" aria-label={t("deleteReply")} title={t("deleteReply")} disabled={busy} onClick={() => void onDeleteReply(message.id)}><Trash2 aria-hidden className="h-3 w-3" /></button>}
+      </PhotoMessage>)}
       {canComment && !resolved && <form className="flex gap-1.5" onSubmit={(event) => {
         event.preventDefault();
         if (!reply.trim()) return;
@@ -466,9 +490,12 @@ function PhotoThread({ thread, now, active, canComment, canResolve, onFocus, onR
           className="h-8 min-w-0 flex-1 rounded-md border border-white/15 bg-white/5 px-2 text-xs text-white placeholder:text-white/40 outline-none focus:border-white/40" />
         <button type="submit" disabled={!reply.trim()} className="rounded-md bg-white px-2 text-xs font-medium text-black disabled:opacity-40">{t("replyLabel")}</button>
       </form>}
-      {canResolve && <button type="button" className="inline-flex items-center gap-1 text-xs text-white/60 hover:text-white" onClick={() => void onStatus(resolved ? "open" : "resolved")}>
-        {resolved ? t("reopen") : <><Check className="h-3 w-3" />{t("resolve")}</>}
-      </button>}
+      {canManage && <div className="flex items-center gap-3">
+        <button type="button" className="inline-flex items-center gap-1 text-xs text-white/60 hover:text-white disabled:opacity-40" disabled={busy} onClick={() => void onStatus(resolved ? "open" : "resolved")}>
+          {resolved ? t("reopen") : <><Check className="h-3 w-3" />{t("resolve")}</>}
+        </button>
+        <button type="button" className="ml-auto inline-flex items-center gap-1 text-xs text-white/60 hover:text-red-300 disabled:opacity-40" disabled={busy} onClick={() => void onDelete()}><Trash2 aria-hidden className="h-3 w-3" />{t("deleteComment")}</button>
+      </div>}
     </div>}
   </li>;
 }

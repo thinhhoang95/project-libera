@@ -42,6 +42,7 @@ function messageOf(message: Thread["messages"][number], accountId: string): PdfC
     ...(message.editedAt ? { editedAt: message.editedAt } : {}),
     ...(ai ? { author: "agent" as const } : {}),
     authorName: message.author.displayName,
+    authorId: message.author.id,
     own: !ai && message.author.id === accountId,
   };
 }
@@ -52,7 +53,7 @@ function messageOf(message: Thread["messages"][number], accountId: string): PdfC
  */
 export function pdfThreadOf(thread: Thread, anchor: PdfCommentAnchor | undefined, accountId: string): PdfCommentThread {
   const messages = thread.messages.filter((message) => !message.deletedAt).map((message) => messageOf(message, accountId));
-  return { id: thread.id, anchor: anchor && !pdfAnchorViolation(anchor) ? anchor : { segments: [], quote: thread.quote }, status: thread.status === "resolved" ? "resolved" : "open", messages, createdAt: thread.createdAt, updatedAt: thread.updatedAt };
+  return { id: thread.id, anchor: anchor && !pdfAnchorViolation(anchor) ? anchor : { segments: [], quote: thread.quote }, status: thread.status === "resolved" ? "resolved" : "open", messages, createdBy: thread.createdBy.id, createdAt: thread.createdAt, updatedAt: thread.updatedAt };
 }
 
 /** Commands still waiting for the network, applied so offline work shows as it will land. */

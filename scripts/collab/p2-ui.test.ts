@@ -17,12 +17,18 @@ import type { Command, Thread, ThreadMessage } from "../../src/lib/collab/protoc
 import type { HostStatus } from "../../src/lib/collab/local-api";
 import { setCollabStatusStore, type CollabSnapshot, type CollabStatusStore } from "../../src/lib/collab/ui/status-store";
 import { mentionIds, mentionQueryAt } from "../../src/lib/collab/review-store/mentions";
-import { newReview } from "../../src/lib/markdown-review";
+import { anchorAt, newReview, type ReviewDocument } from "../../src/lib/markdown-review";
+import type { GalleryPhoto } from "../../src/lib/image-generation";
+import type { PdfCommentMessage } from "../../src/lib/types";
+import { SharedPhotoDetails } from "../../src/components/libera/gallery-sharing";
+import { PdfReviewComments } from "../../src/components/libera/pdf-comments-panel";
+import { loadPdfComments, selectPdfComment } from "../../src/components/libera/pdf-comments-store";
 import { MarkdownReviewProvider, useMarkdownReview } from "../../src/components/libera/markdown-review-context";
 import { ReviewComments } from "../../src/components/libera/markdown-review-ui";
 import { MentionTextarea } from "../../src/components/libera/collab/mentions/mention-textarea";
 import { DESKTOP_NOTIFICATIONS_KEY, showDesktopNotification, type DesktopNotificationEnvironment } from "../../src/components/libera/collab/desktop-notifications";
 import type { OpenTab } from "../../src/components/libera/types";
+import { pdfThreadOf } from "../../electron/collab/notebooks/pdf-comments";
 import { createHarness } from "./support/wire-harness";
 
 for (const key of ["HTMLTextAreaElement", "MutationObserver", "getComputedStyle", "StorageEvent"] as const) {
@@ -250,6 +256,172 @@ test("a local document never calls the collaboration routes", async () => {
     harness.close();
   }
 });
+
+test("your own replies in a local document can be deleted, the agent's cannot", async () => {
+  let doc: ReviewDocument = { ...newReview("Local/a.md", "Hello there", "local-a"), enabled: true };
+  const at = "2026-10-18T08:00:00.000Z";
+  doc.threads = [{ id: "t1", anchor: anchorAt("Hello there", { start: 0, end: 11 }), status: "open", messages: [
+    { id: "m1", text: "Opening", createdAt: at },
+    { id: "m2", text: "My reply", createdAt: at },
+    { id: "m3", text: "Agent reply", createdAt: at, author: "agent" },
+  ] }];
+  const sent: Record<string, unknown>[] = [];
+  installFetch({
+    "POST /api/markdown-reviews": (body) => {
+      const input = body as Record<string, unknown>;
+      sent.push(input);
+      if (input.action === "delete-message") doc = { ...doc, revision: doc.revision + 1, threads: doc.threads.map((thread) => ({ ...thread, messages: thread.messages.filter((item) => item.id !== input.messageId) })) };
+      return doc;
+    },
+  });
+  try {
+    await render(provider(tab("local", "Local/a.md", "Hello there"), () => "Hello there", [createElement(Probe, { key: "probe" }), createElement(ReviewComments, { key: "comments" })]));
+    await flush(4);
+    await click(card("Opening")!.querySelector("button[aria-expanded]"));
+    const row = (id: string) => card("Opening")!.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!;
+    assert.equal(button("Delete reply", row("m1")), undefined, "the opening comment is deleted with its thread");
+    assert.equal(button("Delete reply", row("m3")), undefined, "the agent's reply is not yours");
+    // Deleting the reply being edited empties the box.
+    await click(button("Edit reply", row("m2")));
+    assert.equal(card("Opening")!.querySelector("textarea")!.value, "My reply");
+    await click(button("Delete reply", row("m2")));
+    await flush();
+    const request = sent.at(-1)!;
+    assert.deepEqual([request.action, request.threadId, request.messageId], ["delete-message", "t1", "m2"]);
+    assert.equal(row("m2"), null);
+    assert.ok(row("m3"));
+    assert.equal(card("Opening")!.querySelector("textarea")!.value, "");
+  } finally {
+    await cleanup();
+  }
+});
+
+for (const role of ["owner", "commenter"] as const) {
+  test(`replies in a shared document are deleted by their author (as ${role})`, async () => {
+    const bridge = installFakeBridge();
+    const harness = createHarness({ text: TEXT, role });
+    const { registry } = harness.registry({ paths: [PATH] });
+    setSharedDocRegistry(registry);
+    setCollabStatusStore(statusStore(hostStatus()));
+    const thread = threadRecord("thr_bob_00001", "anc_bob_00001", "First paragraph here.", BOB, "Opening");
+    thread.messages.push(message("msg_mine_0001", thread.id, OWNER, "My reply"), message("msg_bob_00001", thread.id, BOB, "Reply from Bob"));
+    const calls = installFetch({
+      "POST /api/markdown-reviews": (body) => ({ ...newReview(PATH, (body as { snapshot: string }).snapshot, "local-review"), enabled: true }),
+      "GET /api/collab/docs/d1/threads": () => [thread],
+      "GET /api/collab/commands": () => ({ pending: [], failed: [] }),
+      "DELETE /api/collab/messages/msg_mine_0001": () => undefined,
+    });
+    try {
+      await registry.bindTab("t1", PATH);
+      const session = registry.sessionForTab("t1")!;
+      await session.replica.whenAttached();
+      const start = TEXT.indexOf("First paragraph here.");
+      addAnchor(session.replica.annotations, session.replica.ytext, start, start + 21, { id: "anc_bob_00001", kind: "comment", createdBy: BOB.id });
+      await render(provider(tab("t1", PATH, TEXT), () => session.replica.ytext.toString(), [createElement(Probe, { key: "probe" }), createElement(ReviewComments, { key: "comments" })]));
+      await flush(6);
+      await click(card("Opening")!.querySelector("button[aria-expanded]"));
+      const row = (id: string) => card("Opening")!.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+      assert.equal(!!button("Delete reply", row("msg_bob_00001")!), role === "owner", "only the notebook's owner may delete someone else's reply");
+      await click(button("Delete reply", row("msg_mine_0001")!));
+      await flush();
+      assert.ok(calls.some((call) => call.method === "DELETE" && call.path === "/api/collab/messages/msg_mine_0001"));
+      assert.equal(row("msg_mine_0001"), null);
+      assert.ok(row("msg_bob_00001"));
+    } finally {
+      await cleanup();
+      setSharedDocRegistry(null);
+      setCollabStatusStore(null);
+      bridge.remove();
+      harness.close();
+    }
+  });
+}
+
+test("a PDF's Comments panel deletes your own replies only", async () => {
+  const at = "2026-10-18T08:00:00.000Z";
+  let messages: PdfCommentMessage[] = [
+    { id: "m1", text: "Opening", createdAt: at },
+    { id: "m2", text: "My reply", createdAt: at },
+    { id: "m3", text: "Agent reply", createdAt: at, author: "agent" },
+    { id: "m4", text: "Reply from Bob", createdAt: at, authorName: "Bob", own: false },
+  ];
+  const payload = () => ({ path: "Local/a.pdf", threads: [{ id: "t1", anchor: { segments: [{ pageNumber: 1, rects: [{ x: 0.1, y: 0.1, width: 0.5, height: 0.02 }] }], quote: "Passage" }, status: "open", messages, createdAt: at, updatedAt: at }] });
+  const calls = installFetch({
+    "GET /api/pdf-comments": payload,
+    "POST /api/pdf-comments": (body) => { messages = messages.filter((item) => item.id !== (body as { messageId: string }).messageId); return payload(); },
+  });
+  try {
+    await loadPdfComments("Local/a.pdf");
+    selectPdfComment("Local/a.pdf", "t1");
+    await render(createElement(PdfReviewComments, { path: "Local/a.pdf" }));
+    await flush(4);
+    const deletes = () => [...document.querySelectorAll<HTMLElement>('button[aria-label="Delete reply"]')];
+    assert.equal(deletes().length, 1);
+    assert.match(deletes()[0].closest("[data-author]")!.textContent ?? "", /My reply/);
+    await click(deletes()[0]);
+    await flush();
+    assert.deepEqual(calls.at(-1)!.body, { action: "delete-message", threadId: "t1", messageId: "m2", path: "Local/a.pdf" });
+    assert.equal(deletes().length, 0);
+  } finally {
+    await cleanup();
+  }
+});
+
+for (const role of ["owner", "editor", "commenter"] as const) {
+  test(`shared PDF and photo comments follow the shared Markdown rules (as ${role})`, async () => {
+    const ai = { kind: "ai" as const, onBehalfOf: OWNER.id, feature: "agent" };
+    setCollabStatusStore(statusStore(hostStatus()));
+    const anchorId = "fil_photo";
+    const bobs = threadRecord("t_bob", anchorId, "Photo", BOB, "Bob's comment");
+    bobs.messages.push(message("r_mine", "t_bob", OWNER, "My reply"), message("r_ai", "t_bob", OWNER, "AI reply for me", ai as Thread["actor"]), message("r_bob", "t_bob", BOB, "Reply from Bob"));
+    const mine = threadRecord("t_mine", anchorId, "Photo", OWNER, "My comment");
+    const pdfAnchor = { segments: [{ pageNumber: 1, rects: [{ x: 0.1, y: 0.1, width: 0.5, height: 0.02 }] }], quote: "Passage" };
+    const path = `Shared/${role}.pdf`;
+    const calls = installFetch({
+      "GET /api/pdf-comments": () => ({ path, readOnly: false, live: { projectId: "p1", accountId: OWNER.id, role }, threads: [bobs, mine].map((thread) => pdfThreadOf(thread, pdfAnchor, OWNER.id)) }),
+      "GET /api/collab/docs/m1/threads": () => [bobs, mine],
+      "GET /api/collab/projects/p1/members": () => [],
+      "DELETE /api/collab/messages/r_mine": () => { bobs.messages = bobs.messages.filter((item) => item.id !== "r_mine"); return undefined; },
+      "DELETE /api/collab/threads/t_mine": () => undefined,
+    });
+    const owner = role === "owner", manages = role !== "commenter";
+    const all = (label: string, root: ParentNode) => [...root.querySelectorAll<HTMLElement>("button")].filter((item) => item.getAttribute("aria-label") === label || item.textContent?.trim() === label);
+    try {
+      await loadPdfComments(path);
+      selectPdfComment(path, "t_bob");
+      const pdf = await render(createElement(PdfReviewComments, { path }));
+      await flush(4);
+      const replies = (root: ParentNode, selector: string) => Object.fromEntries([...root.querySelectorAll<HTMLElement>(selector)].map((row) => [["My reply", "AI reply for me", "Reply from Bob"].find((text) => row.textContent?.includes(text)), all("Delete reply", row).length === 1]));
+      const expected = { "My reply": true, "AI reply for me": true, "Reply from Bob": owner };
+      assert.deepEqual(replies(pdf.host, "[data-author]"), expected);
+      assert.equal(all("Resolve", pdf.host).length === 1, manages, "a commenter manages only their own PDF comments");
+      assert.equal(all("Delete comment", pdf.host).length === 1, manages);
+      await act(async () => { selectPdfComment(path, "t_mine"); });
+      assert.equal(all("Delete comment", pdf.host).length, 1);
+      await cleanup();
+
+      const photo = { id: "photo", name: "Photo", shared: { projectId: "p1", albumId: "a1", manifestDocId: "m1", role, fileId: anchorId, edited: false } } as unknown as GalleryPhoto;
+      const details = await render(createElement(SharedPhotoDetails, { photo, album: undefined, setOverlay: () => {}, focusThreadId: "t_bob" }));
+      await flush(6);
+      const rows = () => replies(details.host, "li div > [data-message-id]");
+      assert.deepEqual(rows(), expected);
+      assert.equal(all("Resolve", details.host).length === 1, manages);
+      assert.equal(all("Delete comment", details.host).length === 1, manages);
+      await click(all("Delete reply", details.host)[0]);
+      await flush(4);
+      assert.ok(calls.some((call) => call.method === "DELETE" && call.path === "/api/collab/messages/r_mine"));
+      assert.equal("My reply" in rows(), false);
+      const own = [...details.host.querySelectorAll<HTMLElement>("li")].find((item) => item.textContent?.includes("My comment"))!;
+      await click(own.querySelector("button[aria-expanded]"));
+      await click(all("Delete comment", own)[0]);
+      await flush(4);
+      assert.ok(calls.some((call) => call.method === "DELETE" && call.path === "/api/collab/threads/t_mine"));
+    } finally {
+      await cleanup();
+      setCollabStatusStore(null);
+    }
+  });
+}
 
 test("the @ picker fills mentions with member ids", async () => {
   assert.deepEqual(mentionQueryAt("Hi @bo", 6), { start: 3, query: "bo" });

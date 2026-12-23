@@ -198,7 +198,8 @@ export function ReviewComments() {
           {active?.id !== thread.id && thread.messages.length > 1 && <span className="mt-2 block text-xs text-muted-foreground">{t("repliesCount", { count: thread.messages.length - 1 })}</span>}
         </button>
         {active?.id === thread.id && <div className="mt-2 space-y-2">
-          {thread.messages.map((m, i) => <div key={m.id} className="space-y-1"><CommentBody text={m.text} /><button type="button" className="review-comment-icon review-comment-pen" data-tone="blue" aria-label={i === 0 ? t("editComment") : t("editReply")} title={i === 0 ? t("editComment") : t("editReply")} disabled={!!r.busy} onClick={() => { setEditing(m.id); setReply(m.text); }}><PencilLine aria-hidden size={16} /></button></div>)}
+          {thread.messages.map((m, i) => <div key={m.id} className="space-y-1" data-message-id={m.id}><CommentBody text={m.text} /><div className="flex items-center gap-2"><button type="button" className="review-comment-icon review-comment-pen" data-tone="blue" aria-label={i === 0 ? t("editComment") : t("editReply")} title={i === 0 ? t("editComment") : t("editReply")} disabled={!!r.busy} onClick={() => { setEditing(m.id); setReply(m.text); }}><PencilLine aria-hidden size={16} /></button>
+            {i > 0 && m.author !== "agent" && <button type="button" className="review-comment-icon review-comment-pen" aria-label={t("deleteReplyLabel")} title={t("deleteReplyLabel")} disabled={!!r.busy} onClick={async () => { if (await r.action("delete-message", { threadId: thread.id, messageId: m.id }) && editing === m.id) { setEditing(null); setReply(""); } }}><Trash2 aria-hidden size={16} /></button>}</div></div>)}
           <textarea aria-label={editing ? t("editComment") : t("replyToComment")} className="review-textarea" placeholder={editing ? t("editPlaceholder") : t("replyPlaceholder")} rows={2} value={reply} onChange={(e) => setReply(e.target.value)} />
           <div className="review-comment-actions"><button type="button" className="review-comment-icon" data-tone="blue" aria-label={editing ? t("saveComment") : t("reply")} title={editing ? t("saveComment") : t("reply")} disabled={!reply.trim() || !!r.busy} onClick={async () => { if (await r.action(editing ? "edit" : "reply", { threadId: thread.id, messageId: editing, text: reply })) { setReply(""); setEditing(null); } }}>{editing ? <Save aria-hidden size={16} /> : <Send aria-hidden size={16} />}</button>
           <button type="button" className="review-comment-icon" data-tone="green" aria-label={thread.status === "open" ? t("resolve") : t("reopen")} title={thread.status === "open" ? t("resolve") : t("reopen")} disabled={!!r.busy} onClick={() => void r.action("resolve", { threadId: thread.id, resolved: thread.status === "open" })}>{thread.status === "open" ? <Check aria-hidden size={16} /> : <RotateCcw aria-hidden size={16} />}</button>
@@ -513,19 +514,25 @@ function AuthorAvatar({ user, ai }: { user: UserSummary; ai?: boolean }) {
   return <span aria-hidden className="review-comment-avatar inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[9px] font-semibold text-white" style={{ background: user.color || "#64748b" }}>{ai ? <Sparkles size={10} /> : initials(user.displayName)}</span>;
 }
 
-/** `compact` (the card header, inside an `@container`) drops the name and
- * keeps just the avatar once the header is too narrow to fit it on one line. */
+/** `compact` (the card header, inside an `@container`) stays on one line: the
+ * name and the edited mark drop out once the header is too narrow for them.
+ * Elsewhere the time moves under the name instead of running past the card. */
 function AuthorLine({ message, now, compact }: { message: SharedReviewMessage; now: number; compact?: boolean }) {
   const t = useTranslations("markdownReviewUi");
   const format = useFormatter();
   const { author, actor, editedAt } = message.shared;
   const label = commentAuthorLabel(actor, author);
   const created = Date.parse(message.createdAt);
-  return <span className="review-comment-author flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[11px]" data-author-id={author.id} title={compact ? label : undefined}>
+  const edited = editedAt && !message.shared.deleted ? t("edited") : "";
+  return <span className="review-comment-author flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[11px]" data-author-id={author.id} title={compact ? [label, edited].filter(Boolean).join(" ") : undefined}>
     <AuthorAvatar user={author} ai={actor?.kind === "ai"} />
-    <span className={`min-w-0 truncate font-semibold${compact ? " hidden @[15rem]:inline" : ""}`} style={{ color: author.color || undefined }} title={label}>{label}</span>
-    {Number.isFinite(created) && <span className="shrink-0 text-muted-foreground" title={format.dateTime(new Date(created), { dateStyle: "medium", timeStyle: "short" })}>{format.relativeTime(Math.min(created, now), now)}</span>}
-    {editedAt && !message.shared.deleted && <span className="shrink-0 text-muted-foreground">{t("edited")}</span>}
+    <span className={`flex min-w-0 items-center gap-x-1.5${compact ? "" : " flex-wrap"}`}>
+      <span className={compact ? "hidden min-w-0 truncate font-semibold @[15rem]:inline" : "min-w-0 max-w-full truncate font-semibold"} style={{ color: author.color || undefined }} title={label}>{label}</span>
+      <span className="flex min-w-0 max-w-full shrink-0 items-center gap-x-1.5 text-muted-foreground">
+        {Number.isFinite(created) && <span className="max-w-full shrink-0 truncate" title={format.dateTime(new Date(created), { dateStyle: "medium", timeStyle: "short" })}>{format.relativeTime(Math.min(created, now), now)}</span>}
+        {edited && <span className={`min-w-0 truncate${compact ? " hidden @[22rem]:inline" : ""}`} title={edited}>{edited}</span>}
+      </span>
+    </span>
   </span>;
 }
 
@@ -596,7 +603,7 @@ function SharedThreadCard({ thread, index, shared, selected, cardRef, reply, set
       </div>}
     </div>}
     {selected && <div className="mt-2 space-y-3">
-      {thread.messages.map((m, i) => <SharedMessageView key={m.id} message={m} first={i === 0} now={now} busy={!!r.busy} onEdit={() => { setEditing(m.id); setReply(m.text); }} onDelete={() => void r.action("delete-message", { messageId: m.id })} onRetry={retry} onDiscard={discard} />)}
+      {thread.messages.map((m, i) => <SharedMessageView key={m.id} message={m} first={i === 0} now={now} busy={!!r.busy} onEdit={() => { setEditing(m.id); setReply(m.text); }} onDelete={async () => { if (await r.action("delete-message", { messageId: m.id }) && editing === m.id) { setEditing(null); setReply(""); setMentions([]); } }} onRetry={retry} onDiscard={discard} />)}
       {canComment && <>
         <MentionTextarea aria-label={editing ? t("editComment") : t("replyToComment")} className="review-textarea" placeholder={editing ? t("editFieldPlaceholder") : t("replyFieldPlaceholder")} rows={2} projectId={shared.projectId} selfId={me?.id} value={reply} onChange={setReply} onMentionsChange={setMentions} />
         <div className="review-comment-actions">

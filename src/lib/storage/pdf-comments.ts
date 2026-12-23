@@ -21,7 +21,7 @@ export async function readPdfComments(relativePath: string): Promise<PdfComments
 }
 
 function livePayload(live: ResolvedPdf) {
-  return { readOnly: live.readOnly, live: { projectId: live.projectId, accountId: live.accountId } };
+  return { readOnly: live.readOnly, live: { projectId: live.projectId, accountId: live.accountId, role: live.role } };
 }
 
 export type PdfCommentAction =

@@ -118,6 +118,10 @@ test("the Comments panel's actions edit, resolve and delete threads, and refuse 
   ({ threads } = await readPdfComments("Notes/paper.pdf"));
   assert.deepEqual(threads.map((thread: PdfCommentThread) => [thread.id, thread.status]), [[second.id, "open"]]);
 
+  const answered = (await changePdfComments("Notes/paper.pdf", { action: "reply", threadId: second.id, text: "Never mind" })).threads[0];
+  await changePdfComments("Notes/paper.pdf", { action: "delete-message", threadId: second.id, messageId: answered.messages[1].id });
+  assert.deepEqual(await texts("Notes/paper.pdf"), [["Second"]], "a reply is deleted without its thread");
+
   const reply = await addPdfCommentReply("Notes/paper.pdf", second.id, "From the agent.", "agent");
   await assert.rejects(changePdfComments("Notes/paper.pdf", { action: "edit", threadId: second.id, messageId: reply.id, text: "Rewritten" }), /agent's replies cannot be edited/);
   await assert.rejects(changePdfComments("Notes/paper.pdf", { action: "comment", anchor: { segments: [], quote: "x" }, text: "Nowhere" }), /Select text on a page/);

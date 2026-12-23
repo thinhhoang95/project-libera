@@ -12,7 +12,7 @@ import { NextRequest } from "next/server";
 import { GET, POST } from "../../src/app/api/markdown-reviews/route";
 import { SESSION_COOKIE_NAME, createSessionToken } from "../../src/lib/auth";
 import type { ReviewDocument } from "../../src/lib/markdown-review";
-import { readReview } from "../../src/lib/storage/markdown-reviews";
+import { readReview, updateReview } from "../../src/lib/storage/markdown-reviews";
 import { LocalReviewStore } from "../../src/lib/collab/review-store/local";
 import type { ReviewStore } from "../../src/lib/collab/review-store/types";
 
@@ -90,6 +90,23 @@ test("LocalReviewStore matches direct review route calls", async () => {
     assert.equal(seen.length, 7, "subscribers hear every change");
     assert.deepEqual((await store.read(doc.id)).threads, []);
     off();
+
+    // One reply is deleted on its own; the opening comment and the agent's replies are not.
+    await rawAction("comment", { range: { start: 0, end: 6 }, text: "Opening" });
+    const replied = raw.threads[0].id;
+    await rawAction("reply", { threadId: replied, text: "Kept" });
+    await rawAction("reply", { threadId: replied, text: "Second thoughts" });
+    const [opening, kept, extra] = raw.threads[0].messages;
+    await rawAction("delete-message", { threadId: replied, messageId: extra.id });
+    assert.deepEqual(raw.threads[0].messages.map((message) => message.id), [opening.id, kept.id]);
+    await assert.rejects(rawAction("delete-message", { threadId: replied, messageId: opening.id }), /Delete the comment/);
+    await assert.rejects(rawAction("delete-message", { threadId: replied, messageId: extra.id }), /Comment not found/);
+    await updateReview(raw.id, raw.revision, (stored) => {
+      stored.threads[0].messages.push({ id: "agent-reply", text: "From the agent", createdAt: "2026-10-18T08:00:00.000Z", author: "agent" });
+      return stored;
+    });
+    raw = await readReview(raw.id);
+    await assert.rejects(rawAction("delete-message", { threadId: replied, messageId: "agent-reply" }), /only delete your own replies/);
 
     // A stale revision is refused as before.
     const stale = new LocalReviewStore({ key: "Notes/store.md", snapshot: () => text, request });

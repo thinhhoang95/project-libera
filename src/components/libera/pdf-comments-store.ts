@@ -35,7 +35,8 @@ export type PdfCommentChange =
   | { action: "reply"; threadId: string; text: string; mentions?: string[] }
   | { action: "edit"; threadId: string; messageId: string; text: string; mentions?: string[] }
   | { action: "resolve"; threadId: string; resolved: boolean }
-  | { action: "delete"; threadId: string };
+  | { action: "delete"; threadId: string }
+  | { action: "delete-message"; threadId: string; messageId: string };
 
 const EMPTY: PdfCommentsState = { threads: [], loaded: false, busy: "", error: "", errorKind: "", selectedId: null, readOnly: false, live: null };
 const ROUTE = "/api/pdf-comments";

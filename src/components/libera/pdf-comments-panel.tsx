@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useFormatter, useTranslations } from "next-intl";
 import { Check, PencilLine, RotateCcw, Save, Search, Send, Sparkles, Trash2, X } from "lucide-react";
+import { canDeleteCommentMessage, canManageCommentThread } from "@/lib/collab/protocol/roles";
 import { pdfCommentPages, sortPdfCommentThreads } from "@/lib/pdf-comments";
 import { MentionTextarea } from "./collab/mentions/mention-textarea";
 import { CommentBody, CommentStatusFilterButton, matchesCommentStatus, useNow, type CommentStatusFilter } from "./markdown-review-ui";
@@ -25,7 +26,7 @@ function MessageMeta({ message, now }: { message: PdfCommentMessage; now: number
   const t = useTranslations("pdfCommentsPanel");
   const format = useFormatter();
   const age = now - Date.parse(message.createdAt);
-  return <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+  return <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[11px] text-muted-foreground">
     {message.author === "agent" ? <AgentChip title={t("agentChipTitle")} /> : <span>{t("messageAuthor", { name: message.authorName ?? "", own: message.own === false ? "no" : "yes", pending: message.pending ? "yes" : "no" })}</span>}
     {message.notSent && <span className="text-destructive" title={message.notSent}>{t("notSent", { reason: message.notSent })}</span>}
     <span title={format.dateTime(new Date(message.createdAt), { dateStyle: "medium", timeStyle: "medium" })}>{age < 45_000 ? t("justNow") : format.relativeTime(Date.parse(message.createdAt), now)}</span>
@@ -45,6 +46,10 @@ export function PdfReviewComments({ path }: { path: string }) {
   const busy = !!state.busy;
   // Only your own words, and only if you can write here at all.
   const canEdit = (message: PdfCommentMessage) => !state.readOnly && message.author !== "agent" && message.own !== false;
+  // Queued and refused messages and threads have no account on them yet; they are yours.
+  const { live } = state;
+  const canDelete = (message: PdfCommentMessage) => !state.readOnly && (live ? message.own === true || canDeleteCommentMessage(live.role, live.accountId, message.authorId ?? "") : message.author !== "agent" && message.own !== false);
+  const canManage = (thread: PdfCommentThread) => !live || !thread.createdBy || canManageCommentThread(live.role, live.accountId, thread.createdBy);
   const threads = sortPdfCommentThreads(state.threads);
   const active = threads.find((thread) => thread.id === state.selectedId) ?? null;
 
@@ -71,6 +76,11 @@ export function PdfReviewComments({ path }: { path: string }) {
   // The selected comment (picked on a page) stays rendered past the first page.
   const page = usePagedList(shown, `${path}|${status}|${query.trim()}`, active ? shown.findIndex(({ thread }) => thread.id === active.id) : -1);
   const openCount = threads.filter((t) => t.status === "open").length;
+
+  async function removeReply(thread: PdfCommentThread, messageId: string) {
+    const done = await changePdfComments(path, { action: "delete-message", threadId: thread.id, messageId });
+    if (done && editing === messageId) { setDraft(""); setMentions([]); setEditing(null); }
+  }
 
   async function send(thread: PdfCommentThread) {
     const text = draft.trim();
@@ -123,7 +133,10 @@ export function PdfReviewComments({ path }: { path: string }) {
             {replies.map((message) => <div key={message.id} className="space-y-1 border-l-2 border-border pl-2" data-author={message.author ?? "user"}>
               <div className="flex items-center justify-between gap-2">
                 <MessageMeta message={message} now={now} />
-                {canEdit(message) && <button type="button" className="review-comment-icon" data-tone="blue" aria-label={t("editReply")} title={t("editReply")} disabled={busy} onClick={() => { setEditing(message.id); setDraft(message.text); }}><PencilLine aria-hidden size={16} /></button>}
+                <span className="flex shrink-0 items-center gap-1">
+                  {canEdit(message) && <button type="button" className="review-comment-icon" data-tone="blue" aria-label={t("editReply")} title={t("editReply")} disabled={busy} onClick={() => { setEditing(message.id); setDraft(message.text); }}><PencilLine aria-hidden size={16} /></button>}
+                  {canDelete(message) && <button type="button" className="review-comment-icon" data-tone="red" aria-label={t("deleteReply")} title={t("deleteReply")} disabled={busy} onClick={() => void removeReply(thread, message.id)}><Trash2 aria-hidden size={16} /></button>}
+                </span>
               </div>
               <CommentBody text={message.text} />
             </div>)}
@@ -139,8 +152,8 @@ export function PdfReviewComments({ path }: { path: string }) {
             })()}
             <div className="review-comment-actions">
               <button type="button" className="review-comment-icon" data-tone="blue" aria-label={editing ? t("saveComment") : t("reply")} title={editing ? t("saveComment") : t("reply")} disabled={!draft.trim() || busy} onClick={() => void send(thread)}>{editing ? <Save aria-hidden size={16} /> : <Send aria-hidden size={16} />}</button>
-              <button type="button" className="review-comment-icon" data-tone="green" aria-label={thread.status === "open" ? t("resolve") : t("reopen")} title={thread.status === "open" ? t("resolve") : t("reopen")} disabled={busy} onClick={() => void changePdfComments(path, { action: "resolve", threadId: thread.id, resolved: thread.status === "open" })}>{thread.status === "open" ? <Check aria-hidden size={16} /> : <RotateCcw aria-hidden size={16} />}</button>
-              <button type="button" className="review-comment-icon review-comment-delete" data-tone="red" aria-label={t("deleteComment")} title={t("deleteComment")} disabled={busy} onClick={() => void changePdfComments(path, { action: "delete", threadId: thread.id })}><Trash2 aria-hidden size={16} /></button>
+              {canManage(thread) && <button type="button" className="review-comment-icon" data-tone="green" aria-label={thread.status === "open" ? t("resolve") : t("reopen")} title={thread.status === "open" ? t("resolve") : t("reopen")} disabled={busy} onClick={() => void changePdfComments(path, { action: "resolve", threadId: thread.id, resolved: thread.status === "open" })}>{thread.status === "open" ? <Check aria-hidden size={16} /> : <RotateCcw aria-hidden size={16} />}</button>}
+              {canManage(thread) && <button type="button" className="review-comment-icon review-comment-delete" data-tone="red" aria-label={t("deleteComment")} title={t("deleteComment")} disabled={busy} onClick={() => void changePdfComments(path, { action: "delete", threadId: thread.id })}><Trash2 aria-hidden size={16} /></button>}
             </div>
             </>}
           </div>}

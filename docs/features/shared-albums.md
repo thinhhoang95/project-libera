@@ -41,7 +41,7 @@ Viewers and commenters cannot upload into the album, remove or delete its photos
 - **Who added what.** **Filter → Added by** shows only the photos some members added, yourself included (see [Browsing the gallery by date](gallery-timeline.md)).
 - **Editing.** An edit saved over a photo is shared, and its original stays on the server, so any contributor can **Revert to original**, even on a computer where the photo was not edited. Edited GIFs become PNGs, so in a shared album they are saved as a copy.
 - **Captions.** The viewer's Info panel shows the caption. Contributors edit it there; it saves when you leave the field or press Enter.
-- **Comments.** The Info panel lists the photo's comments with replies, resolve and reopen. Click **Mark an area** and drag over the photo to comment on part of it; areas are outlined on the photo, and the selected comment's area is highlighted. `@` mentions and replies notify people as in shared notebooks.
+- **Comments.** The Info panel lists the photo's comments with replies, resolve, reopen and delete. You can delete your own replies, and the owner anyone's; whoever started a comment, or a contributor, can resolve it or delete all of it. Click **Mark an area** and drag over the photo to comment on part of it; areas are outlined on the photo, and the selected comment's area is highlighted. `@` mentions and replies notify people as in shared notebooks.
 - **Who added what.** The Info panel shows who added each photo.
 
 The gallery shows other members' changes as they arrive. The **Shared** tab lists albums shared with you and albums you share, and shared albums carry a people icon in **Albums**.
