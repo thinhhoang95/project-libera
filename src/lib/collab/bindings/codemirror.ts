@@ -20,6 +20,7 @@ import { AI_FEATURES, type AiFeature, type Provenance } from "../protocol/actor"
 import type { SyncState } from "../protocol/local";
 import { SyncLimits } from "../protocol/version";
 import { setLocalUser, type CollabUser } from "../awareness";
+import type { TextHistory } from "../undo-boundary";
 
 /** Key under which the binding stores a transaction's Provenance in `Y.Transaction.meta`. */
 export const PROVENANCE_META_KEY = "libera:provenance";
@@ -42,7 +43,7 @@ export class ProvenanceSyncConfig extends YSyncConfig {
   current: Provenance = { source: "typing" };
   /** One-shot override set through `setNextProvenance`. */
   next: Provenance | null = null;
-  constructor(ytext: Y.Text, awareness: Awareness | null, readonly undoManager: Y.UndoManager) {
+  constructor(ytext: Y.Text, awareness: Awareness | null, readonly undoManager: TextHistory) {
     super(ytext, awareness);
   }
 }
@@ -220,6 +221,8 @@ export interface CollabExtensionOptions {
   awareness: Awareness | null;
   /** Reuse an undo manager (for example one kept by the tab registry across remounts). */
   undoManager?: Y.UndoManager;
+  /** Undo through this history instead of an undo manager of the text (the edited file's own). */
+  history?: TextHistory;
   user: CollabUser;
   readOnly?: boolean;
   /** Pastes above this many UTF-8 bytes are split (default SyncLimits.batchMaxBytes). */
@@ -228,7 +231,7 @@ export interface CollabExtensionOptions {
 
 export interface CollabBinding {
   extension: Extension;
-  undoManager: Y.UndoManager;
+  undoManager: TextHistory;
   /** The origin of every Y transaction this binding produces. */
   origin: ProvenanceSyncConfig;
   /** Use `provenance` for the next local edit only (e.g. an external-file or restore edit). */
@@ -239,11 +242,32 @@ export interface CollabBinding {
   destroy(): void;
 }
 
+/** Undo and redo; a history that says where it changed the text gets the caret there. */
+function historyCommands(history: TextHistory) {
+  const run = (direction: "undo" | "redo") => (view: EditorView) => {
+    const at = history[direction]();
+    if (typeof at === "number") view.dispatch({ selection: { anchor: Math.min(at, view.state.doc.length) }, scrollIntoView: true });
+    return true;
+  };
+  return { undo: run("undo"), redo: run("redo") };
+}
+
+/** The menu's Undo and Redo, which yCollab only handles for a Y.UndoManager. */
+function historyInput(history: TextHistory): Extension {
+  const { undo, redo } = historyCommands(history);
+  return EditorView.domEventHandlers({
+    beforeinput(event, view) {
+      if (event.inputType === "historyUndo") return undo(view);
+      if (event.inputType === "historyRedo") return redo(view);
+      return false;
+    },
+  });
+}
+
 /** Undo/redo keys bound to the Y.UndoManager. Higher precedence than any
  * `history()` keymap, which must not be used on shared tabs. */
-function undoKeymap(undoManager: Y.UndoManager): Extension {
-  const undo = () => { undoManager.undo(); return true; };
-  const redo = () => { undoManager.redo(); return true; };
+function undoKeymap(undoManager: TextHistory): Extension {
+  const { undo, redo } = historyCommands(undoManager);
   return Prec.highest(keymap.of([
     { key: "Mod-z", run: undo, preventDefault: true },
     { key: "Mod-y", mac: "Mod-Shift-z", run: redo, preventDefault: true },
@@ -255,13 +279,14 @@ export function collabExtension(options: CollabExtensionOptions): CollabBinding 
   const { ytext, awareness, user } = options;
   const doc = ytext.doc;
   if (!doc) throw new Error("The Y.Text must belong to a Y.Doc.");
-  const ownsUndoManager = !options.undoManager;
+  const ownsUndoManager = !options.undoManager && !options.history;
   // Scoped to this binding's origin only: remote, hub and other local
   // origins are never undone by this editor's Undo (source plan §6.6).
-  const undoManager = options.undoManager ?? new Y.UndoManager(ytext, { trackedOrigins: new Set() });
-  bindingUndoManagers.add(undoManager);
+  const yUndoManager = options.history ? null : options.undoManager ?? new Y.UndoManager(ytext, { trackedOrigins: new Set() });
+  const undoManager: TextHistory = options.history ?? yUndoManager!;
+  if (yUndoManager) bindingUndoManagers.add(yUndoManager);
   const config = new ProvenanceSyncConfig(ytext, awareness, undoManager);
-  undoManager.addTrackedOrigin(config);
+  yUndoManager?.addTrackedOrigin(config);
   if (awareness) setLocalUser(awareness, user);
 
   let lastSource: Provenance["source"] | null = null;
@@ -304,7 +329,8 @@ export function collabExtension(options: CollabExtensionOptions): CollabBinding 
     Prec.highest(EditorState.lineSeparator.of("\n")),
     provenancePlugin,
     undoKeymap(undoManager),
-    yCollab(ytext, awareness, { undoManager }),
+    yCollab(ytext, awareness, { undoManager: yUndoManager ?? false }),
+    yUndoManager ? [] : historyInput(undoManager),
     // Replace the config yCollab created with ours (ySyncFacet keeps the last value).
     Prec.lowest(ySyncFacet.of(config)),
     collabReadOnlyField.init(() => !!options.readOnly),
@@ -323,8 +349,8 @@ export function collabExtension(options: CollabExtensionOptions): CollabBinding 
     applySyncState(view, state) { setReadOnly(view, isReadOnlySyncState(state) || !!options.readOnly); },
     destroy() {
       doc.off("beforeTransaction", stamp);
-      undoManager.removeTrackedOrigin(config);
-      if (ownsUndoManager) undoManager.destroy();
+      yUndoManager?.removeTrackedOrigin(config);
+      if (ownsUndoManager) yUndoManager?.destroy();
     },
   };
 }

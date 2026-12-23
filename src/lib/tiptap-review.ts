@@ -3,7 +3,7 @@ import { Fragment, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { reviewBlocks, type ReviewEdit, type ReviewRange } from "./markdown-review";
-import { diffNodes, type ChangeHunk, type TrackedChange } from "./tiptap-changes";
+import { diffNodes, type ChangeHunk, type ChangePiece, type TrackedChange } from "./tiptap-changes";
 import { repairBlock } from "./collab/bindings/tiptap-blocks";
 
 export const tiptapReviewKey = new PluginKey<DecorationSet>("liberaReview");
@@ -178,6 +178,12 @@ const blockAlignments = new WeakMap<ReviewBlockMapping, AlignedUnit[]>();
 function alignedUnits(editor: Editor, source: string, block: ReviewBlockMapping) {
   const cached = blockAlignments.get(block);
   if (cached) return cached;
+  const units = alignUnits(source, block, (visit) => editor.state.doc.nodesBetween(block.from, block.to, visit));
+  blockAlignments.set(block, units);
+  return units;
+}
+
+function alignUnits(source: string, block: ReviewRange, walk: (visit: (node: ProseMirrorNode, pos: number) => void) => void): AlignedUnit[] {
   const text = source.slice(block.start, block.end);
   const units: AlignedUnit[] = [];
   const atoms: number[] = [];
@@ -193,7 +199,7 @@ function alignedUnits(editor: Editor, source: string, block: ReviewBlockMapping)
   let cursor = 0;
   // Spaces typed at the start of a line have no source: Markdown drops them.
   let leading = true;
-  editor.state.doc.nodesBetween(block.from, block.to, (node, pos) => {
+  walk((node, pos) => {
     if (node.isTextblock) leading = true;
     if (node.isInline && node.isLeaf && !node.isText) { leading = false; atoms.push(units.length); units.push({ pos, size: node.nodeSize, start: -1, end: -1, space: false }); }
     if (!node.isText) return;
@@ -217,7 +223,6 @@ function alignedUnits(editor: Editor, source: string, block: ReviewBlockMapping)
     while (end > start && /[\s|]/.test(source[end - 1])) end--;
     if (end > start) Object.assign(units[index], { start, end });
   }
-  blockAlignments.set(block, units);
   return units;
 }
 
@@ -257,11 +262,87 @@ function hashText(text: string) {
 }
 
 /**
+ * `source` names what an edit came from (a collaborative suggestion), so its
+ * preview can lead back to it. Its own text is `length` characters of `after`
+ * from `offset`; what is around them there is the document's.
+ */
+export type ProposalEdit = ReviewEdit & { source?: string; offset?: number; length?: number };
+export type ReviewProposal = { id: string; label: string; edits: ProposalEdit[] };
+const editSources = (edits: readonly ProposalEdit[]): Pick<TrackedChange, "sources"> => {
+  const sources = edits.flatMap((edit) => edit.source ?? []);
+  return sources.length ? { sources } : {};
+};
+
+/** What a proposed Markdown passage is made of, in order: text of the document (`at` in it) and text of its edits. */
+function proposalParts(source: string, region: ReviewRange, edits: readonly ProposalEdit[]) {
+  const parts: { source: string | null; start: number; text: string }[] = [];
+  const add = (from: string | null, start: number, text: string) => { if (text || from) parts.push({ source: from, start, text }); };
+  let position = region.start;
+  for (const edit of edits) {
+    add(null, position, source.slice(position, edit.start));
+    const offset = edit.offset ?? 0, length = edit.length ?? edit.after.length;
+    add(null, edit.start, edit.after.slice(0, offset));
+    add(edit.source ?? "", 0, edit.after.slice(offset, offset + length));
+    add(null, edit.start + offset, edit.after.slice(offset + length));
+    position = edit.end;
+  }
+  add(null, position, source.slice(position, region.end));
+  return parts;
+}
+
+// Markup right before and after a passage that belongs to it: emphasis, code, links and highlights.
+const MARKUP_BEFORE = /[*_~`$[\]!=<>]+$/, MARKUP_AFTER = /^(?:\]\([^)\n]*\)|[*_~`$=<>]+)+/;
+
+/**
+ * The Markdown behind nodes `from`..`to` of a parsed proposal: the text they
+ * show and the markup inside it. Whole lines when it runs over several, so
+ * list markers and table pipes stay with their text.
+ */
+function proposalPiece(proposed: string, parts: ReturnType<typeof proposalParts>, units: readonly AlignedUnit[], shown: string, from: number, to: number): ChangePiece | null {
+  let start = Infinity, end = -Infinity;
+  for (const unit of units) {
+    if (unit.start < 0 || unit.pos >= to || unit.pos + unit.size <= from) continue;
+    start = Math.min(start, unit.start); end = Math.max(end, unit.end);
+  }
+  if (end <= start) return null;
+  if (proposed.slice(start, end) !== shown) {
+    start -= MARKUP_BEFORE.exec(proposed.slice(0, start))?.[0].length ?? 0;
+    end += MARKUP_AFTER.exec(proposed.slice(end))?.[0].length ?? 0;
+  }
+  if (proposed.slice(start, end).includes("\n")) {
+    start = proposed.lastIndexOf("\n", start - 1) + 1;
+    const next = proposed.indexOf("\n", end);
+    end = next < 0 ? proposed.length : next;
+  }
+  let position = 0;
+  const piece = parts.flatMap((part) => {
+    const first = Math.max(start, position) - position, last = Math.min(end, position + part.text.length) - position;
+    position += part.text.length;
+    return last > first ? [{ source: part.source, start: part.start + first, text: part.text.slice(first, last) }] : [];
+  });
+  return piece.some((part) => part.source) ? piece : null;
+}
+
+/** The pieces of a hunk, one per node it draws. */
+function hunkPieces(source: string, region: ReviewRange, edits: readonly ProposalEdit[], proposed: string, next: Fragment) {
+  if (!edits.some((edit) => edit.source)) return () => ({});
+  const parts = proposalParts(source, region, edits);
+  const units = alignUnits(proposed, { start: 0, end: proposed.length }, (visit) => next.nodesBetween(0, next.size, visit));
+  return (hunk: Pick<ChangeHunk, "b" | "bContent" | "block">): Pick<TrackedChange, "pieces"> => {
+    const text = (content: Fragment) => content.textBetween(0, content.size, "\n");
+    if (!hunk.block) return { pieces: [proposalPiece(proposed, parts, units, text(hunk.bContent), hunk.b.from, hunk.b.to)] };
+    const pieces: (ChangePiece | null)[] = [];
+    hunk.bContent.forEach((node, offset) => pieces.push(proposalPiece(proposed, parts, units, node.textContent, hunk.b.from + offset, hunk.b.from + offset + node.nodeSize)));
+    return { pieces };
+  };
+}
+
+/**
  * Previews for a document with no text yet (a shared file the agent added
  * empty, its content suggested): there is no block to re-parse, so each
  * suggestion is shown as one block replacing the whole blank document.
  */
-function blankDocumentChanges(editor: Editor, source: string, suggestions: { id: string; label: string; edits: ReviewEdit[] }[], parse: (text: string) => Fragment): TrackedChange[] {
+function blankDocumentChanges(editor: Editor, source: string, suggestions: ReviewProposal[], parse: (text: string) => Fragment): TrackedChange[] {
   const changes: TrackedChange[] = [];
   const size = editor.state.doc.content.size;
   for (const suggestion of suggestions) {
@@ -273,7 +354,8 @@ function blankDocumentChanges(editor: Editor, source: string, suggestions: { id:
     if (!next.childCount) continue;
     changes.push({
       id: `${suggestion.id}:0:${hashText(JSON.stringify(next.toJSON()))}`, group: suggestion.id, source: "review", label: suggestion.label,
-      mode: "preview", block: true, from: 0, to: size, other: next, showActions: true,
+      mode: "preview", block: true, from: 0, to: size, other: next, showActions: true, ...editSources(edits),
+      ...hunkPieces(source, { start: 0, end: source.length }, edits, proposed, next)({ b: { from: 0, to: next.size }, bContent: next, block: true }),
     });
   }
   return changes;
@@ -283,7 +365,7 @@ function blankDocumentChanges(editor: Editor, source: string, suggestions: { id:
  * document: each edited run of blocks is re-parsed with its replacement and
  * diffed against the live nodes. Suggestions that cannot be mapped exactly are
  * left to the review panel rather than shown in the wrong place. */
-export function tiptapReviewChanges(editor: Editor, source: string, suggestions: { id: string; label: string; edits: ReviewEdit[] }[]): TrackedChange[] {
+export function tiptapReviewChanges(editor: Editor, source: string, suggestions: ReviewProposal[]): TrackedChange[] {
   if (!suggestions.length) return [];
   const markdown = editor.markdown;
   const blocks = markdown ? tiptapReviewBlocks(editor, source) : [];
@@ -293,7 +375,7 @@ export function tiptapReviewChanges(editor: Editor, source: string, suggestions:
   const nodes = (fragment: Fragment) => { const list: ProseMirrorNode[] = []; fragment.forEach((node) => list.push(node)); return list; };
   const changes: TrackedChange[] = [];
   for (const suggestion of suggestions) {
-    const regions: { first: number; last: number; start: number; end: number; edits: ReviewEdit[] }[] = [];
+    const regions: { first: number; last: number; start: number; end: number; edits: ProposalEdit[] }[] = [];
     const edits = [...suggestion.edits].sort((a, b) => a.start - b.start);
     if (edits.some((edit) => !blocks.some((block) => block.start < edit.end && block.end > edit.start))) continue;
     for (const edit of edits) {
@@ -306,23 +388,26 @@ export function tiptapReviewChanges(editor: Editor, source: string, suggestions:
         region.edits.push(edit);
       } else regions.push({ first, last, start: Math.min(blocks[first].start, edit.start), end: Math.max(blocks[last].end, edit.end), edits: [edit] });
     }
-    const hunks: ChangeHunk[] = [];
+    const hunks: (ChangeHunk & Pick<TrackedChange, "sources" | "pieces">)[] = [];
     try {
       for (const region of regions) {
         const from = blocks[region.first].from, to = blocks[region.last].to;
         const original = source.slice(region.start, region.end);
         const proposed = region.edits.reduceRight((text, edit) => text.slice(0, edit.start - region.start) + edit.after + text.slice(edit.end - region.start), original);
-        const live = nodes(editor.state.doc.slice(from, to).content), next = nodes(parse(proposed));
+        const parsed = parse(proposed);
+        const live = nodes(editor.state.doc.slice(from, to).content), next = nodes(parsed);
+        const pieces = hunkPieces(source, region, region.edits, proposed, parsed);
         // Refine only when the live nodes are exactly what the source parses to;
         // otherwise show the whole run as replaced, which is still accurate.
         hunks.push(...(Fragment.fromArray(live).eq(parse(original))
           ? diffNodes(live, from, next, 0)
-          : [{ a: { from, to }, b: { from: 0, to: 0 }, aContent: Fragment.fromArray(live), bContent: Fragment.fromArray(next), block: true }]));
+          : [{ a: { from, to }, b: { from: 0, to: 0 }, aContent: Fragment.fromArray(live), bContent: Fragment.fromArray(next), block: true }]
+        ).map((hunk) => ({ ...hunk, ...editSources(region.edits), ...pieces(hunk) })));
       }
     } catch { continue; }
     hunks.forEach((hunk, index) => changes.push({
       id: `${suggestion.id}:${index}:${hashText(JSON.stringify(hunk.bContent.toJSON()))}`, group: suggestion.id, source: "review", label: suggestion.label,
-      mode: "preview", block: hunk.block, from: hunk.a.from, to: hunk.a.to, other: hunk.bContent, showActions: index === hunks.length - 1,
+      mode: "preview", block: hunk.block, from: hunk.a.from, to: hunk.a.to, other: hunk.bContent, showActions: index === hunks.length - 1, ...(hunk.sources ? { sources: hunk.sources } : {}), ...(hunk.pieces ? { pieces: hunk.pieces } : {}),
     }));
   }
   return changes;

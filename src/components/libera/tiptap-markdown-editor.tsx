@@ -6,6 +6,7 @@ import { TiptapChanges } from "@/lib/tiptap-changes";
 import { TiptapChangeBar } from "./tiptap-change-bar";
 import { useTiptapDraft, TIPTAP_DRAFT_DELAY_MS } from "./use-tiptap-draft";
 import { useTiptapReview } from "./use-editor-review";
+import { editedTextIn, rangeShown } from "@/lib/collab/client/edited-text";
 import { useTiptapAgentReview } from "./use-tiptap-agent-review";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { MarkdownSelectionLinkOption, MarkdownTabViewState, PendingVisualInsertion } from "@/components/libera/types";
@@ -772,19 +773,22 @@ export function TiptapMarkdownEditor({ files = [], notebook, isFolder, mathMarke
     if (!editor) return;
     function navigate(event: Event) {
       const detail = (event as CustomEvent<MarkdownOutlineNavigateDetail>).detail;
-      if (detail.documentPath !== documentPath || detail.markdown !== readMarkdown()) return;
+      if (detail.documentPath !== documentPath) return;
+      const markdown = readMarkdown();
+      const shown = rangeShown(editedTextIn(editor), markdown, detail.markdown, { start: detail.offset, end: detail.end ?? detail.offset });
+      if (!shown) return;
       scrollRestoreRef.current?.cancel();
       if (detail.end !== undefined) {
-        const range = tiptapSelectionForSourceRange(editor!, detail.markdown, { start: detail.offset, end: detail.end });
+        const range = tiptapSelectionForSourceRange(editor!, markdown, shown);
         if (range) {
           editor!.commands.setTextSelection(range);
           editor!.view.dom.focus({ preventScroll: true });
           const { node } = editor!.view.domAtPos(range.from);
           (node instanceof HTMLElement ? node : node.parentElement)?.scrollIntoView({ block: "center", inline: "nearest" });
         }
-      } else navigateTiptapToMarkdownHeading(editor!, detail.markdown, detail.offset);
+      } else navigateTiptapToMarkdownHeading(editor!, markdown, shown.start);
       // Explicit outline navigation should report its destination immediately.
-      reportVisualPosition(editor!, detail.markdown, editor!.state.selection.from);
+      reportVisualPosition(editor!, markdown, editor!.state.selection.from);
     }
     window.addEventListener(MARKDOWN_OUTLINE_NAVIGATE_EVENT, navigate);
     return () => window.removeEventListener(MARKDOWN_OUTLINE_NAVIGATE_EVENT, navigate);
@@ -800,7 +804,9 @@ export function TiptapMarkdownEditor({ files = [], notebook, isFolder, mathMarke
         if (editor.isDestroyed) return;
         scrollRestoreRef.current?.cancel();
         const markdown = readMarkdown();
-        revealTiptapMarkdownRange(editor, markdown, reveal.start, reveal.end);
+        // Found in the shared text, which the edited file only stands for.
+        const shown = editedTextIn(editor)?.fromShared(reveal) ?? reveal;
+        revealTiptapMarkdownRange(editor, markdown, shown.start, shown.end);
         reportVisualPosition(editor, markdown, editor.state.selection.from);
         const container = scrollContainerRef.current;
         onViewStateChangeRef.current?.({

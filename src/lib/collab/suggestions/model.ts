@@ -186,11 +186,14 @@ export type OwnershipResult =
   | { ok: true; record: SuggestionRecord }
   | { ok: false; reason: "not-found" | "not-owner" | "not-pending" };
 
-function updateOwned(target: SuggestionsTarget, id: string, by: string, change: (record: SuggestionRecord) => SuggestionRecord | null, allowStale: boolean, origin?: unknown): OwnershipResult {
+/** The account changing a suggestion: its author, or anyone with editor rights (the server accepts either). */
+export type SuggestionChanger = string | { accountId: string; role: Role };
+
+function updateOwned(target: SuggestionsTarget, id: string, by: SuggestionChanger, change: (record: SuggestionRecord) => SuggestionRecord | null, allowStale: boolean, origin?: unknown): OwnershipResult {
   const map = suggestionsMap(target);
   const record = getSuggestion(map, id);
   if (!record) return { ok: false, reason: "not-found" };
-  if (record.createdBy !== by) return { ok: false, reason: "not-owner" };
+  if (typeof by === "string" ? record.createdBy !== by : record.createdBy !== by.accountId && !roleAtLeast(by.role, "editor")) return { ok: false, reason: "not-owner" };
   if (record.status !== "pending" && !(allowStale && record.status === "stale")) return { ok: false, reason: "not-pending" };
   const next = change(record);
   transact(map, () => (next ? map.set(id, next) : map.delete(id)), origin);
@@ -202,13 +205,13 @@ export function withdrawSuggestion(target: SuggestionsTarget, id: string, by: st
   return updateOwned(target, id, by, (record) => ({ ...record, status: "withdrawn", updatedAt: now }), true, origin);
 }
 
-/** Changes the proposed text of a pending suggestion. Creator only (plan M3.2). */
-export function editSuggestionReplacement(target: SuggestionsTarget, id: string, by: string, replacement: string, now = Date.now(), origin?: unknown): OwnershipResult {
+/** Changes the proposed text of a pending suggestion. Its creator or an editor may; it stays its creator's. */
+export function editSuggestionReplacement(target: SuggestionsTarget, id: string, by: SuggestionChanger, replacement: string, now = Date.now(), origin?: unknown): OwnershipResult {
   return updateOwned(target, id, by, (record) => ({ ...record, replacement, updatedAt: now }), false, origin);
 }
 
-/** Removes a pending suggestion outright, for suggest-mode typing that was backspaced away. Creator only. */
-export function discardSuggestion(target: SuggestionsTarget, id: string, by: string, origin?: unknown): OwnershipResult {
+/** Removes a pending suggestion outright, for suggested text that was backspaced away. Its creator or an editor may. */
+export function discardSuggestion(target: SuggestionsTarget, id: string, by: SuggestionChanger, origin?: unknown): OwnershipResult {
   return updateOwned(target, id, by, () => null, false, origin);
 }
 
@@ -311,14 +314,11 @@ export function validateGroupDecision(input: { role: Role; actor: Actor; decisio
 }
 
 /**
- * The document as if every pending, non-stale suggestion were accepted.
+ * The suggestions (in document order) that accepting everything would apply.
  * Groups with a stale member are skipped as a whole, like the server's
  * accept-all; overlapping suggestions keep the earlier one in the document.
  */
-export function previewAcceptedText(ytext: Y.Text, suggestions: SuggestionsTarget | readonly SuggestionRecord[]): { text: string; applied: string[]; skipped: string[] } {
-  const records = Array.isArray(suggestions) ? (suggestions as readonly SuggestionRecord[]) : listSuggestions(suggestions as SuggestionsTarget);
-  const live = records.filter((record) => record.status === "pending" || record.status === "stale");
-  const resolved = resolveSuggestions(ytext, live);
+export function acceptableSuggestions(resolved: readonly ResolvedSuggestion[]): { chosen: ResolvedSuggestion[]; skipped: string[] } {
   const blocked = new Set(groupSuggestions(resolved).filter((group) => group.isStale).map((group) => group.id));
   const chosen: ResolvedSuggestion[] = [];
   const skipped: string[] = [];
@@ -329,6 +329,14 @@ export function previewAcceptedText(ytext: Y.Text, suggestions: SuggestionsTarge
     chosen.push(item);
     lastEnd = Math.max(lastEnd, item.end);
   }
+  return { chosen, skipped };
+}
+
+/** The document as if every pending, non-stale suggestion were accepted (see `acceptableSuggestions`). */
+export function previewAcceptedText(ytext: Y.Text, suggestions: SuggestionsTarget | readonly SuggestionRecord[]): { text: string; applied: string[]; skipped: string[] } {
+  const records = Array.isArray(suggestions) ? (suggestions as readonly SuggestionRecord[]) : listSuggestions(suggestions as SuggestionsTarget);
+  const live = records.filter((record) => record.status === "pending" || record.status === "stale");
+  const { chosen, skipped } = acceptableSuggestions(resolveSuggestions(ytext, live));
   let text = ytext.toString();
   for (const item of [...chosen].reverse()) text = text.slice(0, item.start) + item.record.replacement + text.slice(item.end);
   return { text, applied: chosen.map((item) => item.record.id), skipped };

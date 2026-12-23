@@ -27,6 +27,7 @@ import {
   alignRun, alignedOffset, alignedPosition, editorMarkdownCodec, gapEdge, gapEmptyParagraphs, isEmptyParagraph,
   nodeMatchesBlock, serializeRun, sourceBlocks, tileEnd, tilesForBlocks, type MarkdownCodec, type Tile,
 } from "./tiptap-blocks";
+import type { TextHistory } from "../undo-boundary";
 import { createRemoteCursorPlugin, publishAwarenessCursor, relativePositionToSourceOffset, type RemoteCursorSource } from "./tiptap-cursors";
 import { collabHistoryFallbackPlugins, collabHistoryTarget, setCollabHistoryTarget } from "./tiptap-history";
 import { applyTextOps, deltaToOps, diffText, mapOffset, rebaseOps, type TextDelta, type TextOp } from "./tiptap-text-diff";
@@ -75,6 +76,8 @@ export interface TiptapYTextBridgeOptions {
   flushDelay?: number;
   /** Y.UndoManager capture timeout: changes closer than this merge into one undo step (default 500 ms). */
   captureTimeout?: number;
+  /** Undo through this history instead of the bridge's own manager (the edited file's own). */
+  history?: TextHistory;
   /**
    * Start in the D1 fallback: a live, read-only rendered view. The reason is a code, not text for the user: the
    * bridge sets READ_ONLY_DESYNC when it could not stay in step, and whoever shows a notice words it
@@ -227,7 +230,7 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
     this.flushDelay = options.flushDelay ?? TIPTAP_BRIDGE_FLUSH_MS;
     this.awareness = options.awareness as Awareness;
     this.originClass = class extends TiptapBridgeOrigin {};
-    this.undoManager = new Y.UndoManager(ytext, { trackedOrigins: new Set([this.originClass]), captureTimeout: options.captureTimeout ?? 500 });
+    this.undoManager = new Y.UndoManager(ytext, { trackedOrigins: new Set(options.history ? [] : [this.originClass]), captureTimeout: options.captureTimeout ?? 500 });
 
     this.rebuild();
     ytext.observe(this.onYEvent);
@@ -263,29 +266,40 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
 
   undo() {
     this.sync();
-    return this.undoManager.undo() !== null;
+    return this.options.history ? this.historyStep(this.options.history.undo()) : this.undoManager.undo() !== null;
   }
 
   redo() {
     this.sync();
-    return this.undoManager.redo() !== null;
+    return this.options.history ? this.historyStep(this.options.history.redo()) : this.undoManager.redo() !== null;
   }
 
-  canUndo() { return this.undoManager.canUndo() || this.editor.state.doc !== this.baseDoc; }
-  canRedo() { return this.undoManager.canRedo(); }
+  /** Puts the caret where an outside history changed the text. */
+  private historyStep(at: unknown): boolean {
+    if (at === null) return false;
+    if (typeof at === "number" && this.isSynced()) {
+      const state = this.editor.state, pos = this.sourceOffsetToPos(at);
+      this.dispatch(state.tr.setSelection(nearSelection(state.doc, pos, pos)).setMeta(TIPTAP_BRIDGE_META, "selection").setMeta("addToHistory", false).scrollIntoView());
+    }
+    return true;
+  }
 
-  stopCapturing() { this.undoManager.stopCapturing(); }
+  canUndo() { return this.history.canUndo() || this.editor.state.doc !== this.baseDoc; }
+  canRedo() { return this.history.canRedo(); }
+
+  stopCapturing() { this.history.stopCapturing(); }
+  private get history(): TextHistory { return this.options.history ?? this.undoManager; }
 
   captureTransaction<T>(fn: () => T, provenance?: Provenance): T {
     this.sync();
-    this.undoManager.stopCapturing();
+    this.history.stopCapturing();
     this.nextProvenance = provenance ?? this.nextProvenance;
     try {
       return fn();
     } finally {
       this.sync();
       this.nextProvenance = null;
-      this.undoManager.stopCapturing();
+      this.history.stopCapturing();
     }
   }
 
@@ -848,7 +862,7 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
     this.nextProvenance = null;
     if (!ops.length) return true;
     // A change with explicit provenance (an AI action) is its own undo step.
-    if (explicit) this.undoManager.stopCapturing();
+    if (explicit) this.history.stopCapturing();
     this.inLocalWrite = true;
     try {
       this.doc.transact(() => {
@@ -861,7 +875,7 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
     } finally {
       this.inLocalWrite = false;
     }
-    if (explicit) this.undoManager.stopCapturing();
+    if (explicit) this.history.stopCapturing();
     // Remote updates that arrived during our write are behind it in Y order.
     if (this.queue.length && !this.syncing) {
       this.drainQueue();

@@ -11,7 +11,7 @@
 import type { Editor } from "@tiptap/core";
 import type { ReviewEdit } from "../../markdown-review";
 import type { ChangeAuthor, TrackedChange } from "../../tiptap-changes";
-import { tiptapReviewChanges } from "../../tiptap-review";
+import { tiptapReviewChanges, type ReviewProposal } from "../../tiptap-review";
 import type * as Y from "yjs";
 import type { SuggestionRecord } from "../protocol/schema";
 import { groupSuggestions, listSuggestions, resolveSuggestions, type ResolvedSuggestion, type SuggestionsTarget } from "./model";
@@ -46,13 +46,16 @@ export function suggestionEdit(source: string, item: ResolvedSuggestion): Review
  */
 export function overlaySuggestionsToTrackedChanges(editor: Editor, source: string, resolved: readonly ResolvedSuggestion[], options: TiptapSuggestionOptions): TrackedChange[] {
   const groups = groupSuggestions(resolved.filter((item) => item.record.status === "pending"));
-  const proposals: { id: string; label: string; edits: ReviewEdit[] }[] = [];
+  const proposals: ReviewProposal[] = [];
   const meta = new Map<string, { author: ChangeAuthor; createdAt: number }>();
   for (const group of groups) {
     if (group.isStale) continue;
-    const edits = group.suggestions.map((item) => suggestionEdit(source, item));
-    if (edits.some((edit) => !edit)) continue;
-    const sorted = (edits as ReviewEdit[]).sort((a, b) => a.start - b.start);
+    const edits = group.suggestions.flatMap((item) => {
+      const edit = suggestionEdit(source, item);
+      return edit ? [{ ...edit, source: item.record.id, offset: item.start - edit.start, length: item.record.replacement.length }] : [];
+    });
+    if (edits.length < group.suggestions.length) continue;
+    const sorted = edits.sort((a, b) => a.start - b.start);
     // Widened insertions can overlap a neighbour; such groups stay in the panel.
     if (sorted.some((edit, index) => index > 0 && sorted[index - 1].end > edit.start)) continue;
     const first = group.suggestions[0].record;

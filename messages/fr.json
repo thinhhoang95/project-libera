@@ -915,6 +915,17 @@
         "reviewsWaiting": "Relectures qui vous attendent"
       },
       "suggestionsPanel": {
+        "display": {
+          "label": "Affichage des suggestions",
+          "changes": "Modifications",
+          "changesHint": "Afficher ensemble le texte d’origine et les modifications suggérées",
+          "edited": "Aperçu modifié",
+          "editedHint": "Lire et modifier le fichier comme si toutes les suggestions ouvertes étaient acceptées",
+          "editedNote": "Affiché comme si toutes les suggestions ouvertes étaient acceptées (les obsolètes sont omises). Écrivez comme d’habitude.",
+          "editedSuggest": "Transformer mes modifications en suggestions",
+          "editedDirectNote": "Les modifications hors du texte suggéré changent le document lui-même.",
+          "editedSuggestNote": "Vos modifications deviennent des suggestions que d’autres acceptent ou refusent."
+        },
         "title": "Suggestions",
         "status": {
           "accepting": "Acceptation…",
@@ -938,7 +949,7 @@
         "targetRemoved": "Le texte pour lequel elle a été faite a été supprimé.",
         "nowText": "Maintenant : <q>{text}</q>",
         "emptyText": "(vide)",
-        "editYourSuggestion": "Modifier votre suggestion",
+        "editYourSuggestion": "Modifier la suggestion",
         "accept": "Accepter",
         "reject": "Rejeter",
         "withdraw": "Retirer",
@@ -3811,6 +3822,8 @@
           "suggestingOnTitle": "La saisie crée des suggestions. Cliquez pour modifier directement.",
           "suggestingOffTitle": "Transformer vos modifications en suggestions que d’autres acceptent ou refusent.",
           "suggesting": "Suggestions",
+          "previewingEdited": "Aperçu modifié",
+          "previewingEditedTitle": "Le fichier est affiché avec ses suggestions acceptées et reste modifiable. Cliquez pour revoir les modifications.",
           "fileDeleted": "Ce fichier a été supprimé. Votre texte local est conservé ici pour être récupéré.",
           "exportText": "Exporter le texte",
           "updateRequired": "Mise à jour requise"

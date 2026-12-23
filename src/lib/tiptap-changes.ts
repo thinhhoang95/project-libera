@@ -35,17 +35,34 @@ export type TrackedChange = {
   channel?: string;
   /** False when the viewer may not decide it (a commenter looking at suggestions): label only, no buttons. */
   decidable?: boolean;
+  /** The viewer may change it: clicking the proposed text edits it in place, through the channel's `edit`. */
+  editable?: boolean;
+  /** What the proposed text came from (ids of collaborative suggestions), several when their passages share a block. */
+  sources?: readonly string[];
+  /** Where the text of each drawn node (or of the inline passage) comes from; null where that is not known. */
+  pieces?: readonly (ChangePiece | null)[];
 };
+/**
+ * The Markdown behind one drawn proposal, in order: text a source proposes,
+ * at `start` in its replacement, or text of the document itself, at `start`
+ * in its Markdown, that is drawn with it.
+ */
+export type ChangePiece = readonly { source: string | null; start: number; text: string }[];
 /** `kind: "ai"` marks AI acting for `name` ("AI · on behalf of name"). */
 export type ChangeAuthor = { name: string; color?: string; kind?: "user" | "ai" };
 export type ChangeDecider = (groups: string[], decision: ChangeDecision) => void;
-export type TiptapChangesState = { changes: TrackedChange[]; decide?: ChangeDecider; deciders?: Readonly<Record<string, ChangeDecider>>; decorations: DecorationSet };
+/** Opens the proposed text of a preview for editing; `widget` is the drawn proposal that was clicked. */
+export type ChangeEditor = (sources: readonly string[], widget: HTMLElement, event: MouseEvent, piece: () => ChangePiece | null) => void;
+export type TiptapChangesState = {
+  changes: TrackedChange[]; decide?: ChangeDecider; deciders?: Readonly<Record<string, ChangeDecider>>; decorations: DecorationSet;
+  editors?: Readonly<Record<string, ChangeEditor>>;
+};
 export type TiptapChangesMeta =
   | { type: "track"; source: ChangeSource }
   | { type: "resolve"; ids: string[] }
   /** Replace the applied changes of `source` with the difference from `before` to the document. */
   | { type: "retrack"; source: ChangeSource; before: ProseMirrorNode }
-  | { type: "preview"; changes: TrackedChange[]; decide?: ChangeDecider; channel?: string };
+  | { type: "preview"; changes: TrackedChange[]; decide?: ChangeDecider; channel?: string; edit?: ChangeEditor };
 
 export const tiptapChangesKey = new PluginKey<TiptapChangesState>("liberaChanges");
 /** Preview channel of overlay suggestions on shared documents. */
@@ -320,7 +337,7 @@ function enhance(root: HTMLElement, documentPath: string) {
 type WidgetParts = { toDOM: (view: EditorView) => Node; spec: { side: number; key: string; marks: never[]; ignoreSelection: boolean; stopEvent: () => boolean } };
 const widgetAt = (pos: number, parts: WidgetParts) => Decoration.widget(pos, parts.toDOM, parts.spec);
 
-function contentWidgetParts(side: number, key: string, className: string, build: (serializer: DOMSerializer) => Node, documentPath: string): WidgetParts {
+function contentWidgetParts(side: number, key: string, className: string, build: (serializer: DOMSerializer) => Node, documentPath: string, change?: TrackedChange, index = 0): WidgetParts {
   return { toDOM: (view) => {
     const serializer = DOMSerializer.fromSchema(view.state.schema);
     let root = build(serializer);
@@ -333,11 +350,24 @@ function contentWidgetParts(side: number, key: string, className: string, build:
     element.classList.add("libera-change", "libera-change-widget", ...className.split(" "));
     element.contentEditable = "false";
     element.setAttribute("aria-label", className.includes("deleted") ? "Original text" : "Proposed text");
+    if (change?.channel && change.editable && change.sources) {
+      const { channel, sources } = change;
+      element.dataset.changeSources = sources.join(" ");
+      element.classList.add("libera-change-editable");
+      element.addEventListener("click", (event) => {
+        const state = tiptapChangesKey.getState(view.state);
+        if (element.dataset.editing || event.button !== 0) return;
+        event.preventDefault();
+        // Read when asked for: this widget outlives changes elsewhere in its suggestion, which move its place there.
+        const piece = () => tiptapChangesKey.getState(view.state)?.changes.find((item) => item.id === change.id && item.channel === channel)?.pieces?.[index] ?? null;
+        state?.editors?.[channel]?.(sources, element, event, piece);
+      });
+    }
     return enhance(element, documentPath);
-  }, spec: { side, key, marks: [], ignoreSelection: true, stopEvent: () => true } };
+  }, spec: { side, key: change?.editable ? `${key}:edit:${change.sources?.join(" ")}` : key, marks: [], ignoreSelection: true, stopEvent: () => true } };
 }
-function contentWidget(pos: number, side: number, key: string, className: string, build: (serializer: DOMSerializer) => Node, documentPath: string) {
-  return widgetAt(pos, contentWidgetParts(side, key, className, build, documentPath));
+function contentWidget(pos: number, side: number, key: string, className: string, build: (serializer: DOMSerializer) => Node, documentPath: string, change?: TrackedChange, index = 0) {
+  return widgetAt(pos, contentWidgetParts(side, key, className, build, documentPath, change, index));
 }
 
 // Author colours come from collaborators, so only plain colour values reach a style attribute.
@@ -418,8 +448,8 @@ export function changeDecorationsFull(doc: ProseMirrorNode, changes: TrackedChan
       const pos = change.mode === "applied" ? change.from : change.to;
       const side = (index: number) => change.mode === "applied" ? -1000 + index : 1 + index;
       if (change.block) {
-        childNodes(change.other).forEach((node, index) => decorations.push(contentWidget(pos, side(index), `${change.id}:${shown}:${index}`, `libera-change-${shown}-block`, (serializer) => serializer.serializeNode(node), documentPath)));
-      } else decorations.push(contentWidget(pos, side(0), `${change.id}:${shown}`, `libera-change-${shown}`, (serializer) => serializer.serializeFragment(change.other), documentPath));
+        childNodes(change.other).forEach((node, index) => decorations.push(contentWidget(pos, side(index), `${change.id}:${shown}:${index}`, `libera-change-${shown}-block`, (serializer) => serializer.serializeNode(node), documentPath, change, index)));
+      } else decorations.push(contentWidget(pos, side(0), `${change.id}:${shown}`, `libera-change-${shown}`, (serializer) => serializer.serializeFragment(change.other), documentPath, change));
     }
     if (change.showActions) decorations.push(actionsWidget(change, groups.get(change.channel ? `${change.channel} ${change.group}` : change.group) ?? [change.id]));
   }
@@ -469,8 +499,8 @@ function buildEntry(doc: ProseMirrorNode, change: TrackedChange, ids: string[], 
     const pos = change.mode === "applied" ? change.from : change.to;
     const side = (index: number) => change.mode === "applied" ? -1000 + index : 1 + index;
     if (change.block) {
-      childNodes(change.other).forEach((node, index) => widget(pos, contentWidgetParts(side(index), `${change.id}:${shown}:${index}`, `libera-change-${shown}-block`, (serializer) => serializer.serializeNode(node), documentPath)));
-    } else widget(pos, contentWidgetParts(side(0), `${change.id}:${shown}`, `libera-change-${shown}`, (serializer) => serializer.serializeFragment(change.other), documentPath));
+      childNodes(change.other).forEach((node, index) => widget(pos, contentWidgetParts(side(index), `${change.id}:${shown}:${index}`, `libera-change-${shown}-block`, (serializer) => serializer.serializeNode(node), documentPath, change, index)));
+    } else widget(pos, contentWidgetParts(side(0), `${change.id}:${shown}`, `libera-change-${shown}`, (serializer) => serializer.serializeFragment(change.other), documentPath, change));
   }
   if (change.showActions) widget(change.to, actionsWidgetParts(change, ids));
   return { from: change.from, to: change.to, ids, nodeSizes, parts, decorations: parts.map((part) => part.make(change.from + part.start, change.from + part.end)) };
@@ -532,7 +562,7 @@ export const TiptapChanges = Extension.create<{ documentPath: string }>({
         init: () => ({ changes: [], decorations: DecorationSet.empty }),
         apply(tr, value, oldState, newState) {
           const meta = tr.getMeta(tiptapChangesKey) as TiptapChangesMeta | undefined;
-          let { changes, decide, deciders } = value;
+          let { changes, decide, deciders, editors } = value;
           if (tr.docChanged) changes = mapChanges(changes, tr);
           if (meta?.type === "track") changes = [...changes, ...trackChanges(oldState.doc, newState.doc, meta.source)];
           else if (meta?.type === "resolve") changes = changes.filter((change) => !meta.ids.includes(change.id));
@@ -546,12 +576,15 @@ export const TiptapChanges = Extension.create<{ documentPath: string }>({
             if (incoming.length || changes.some((change) => change.mode === "preview" && change.channel === channel))
               changes = [...changes.filter((change) => change.mode !== "preview" || change.channel !== channel), ...incoming];
             if (channel === undefined) decide = meta.decide;
-            else deciders = { ...deciders, [channel]: meta.decide ?? (() => {}) };
+            else {
+              deciders = { ...deciders, [channel]: meta.decide ?? (() => {}) };
+              if (meta.edit) editors = { ...editors, [channel]: meta.edit };
+            }
           }
           // Unmoved changes may keep their array, but the set is built per document: its tree follows the node boundaries.
-          if (changes === value.changes && decide === value.decide && deciders === value.deciders && !(tr.docChanged && changes.length)) return value;
+          if (changes === value.changes && decide === value.decide && deciders === value.deciders && editors === value.editors && !(tr.docChanged && changes.length)) return value;
           if (changes !== value.changes) changes = [...changes].sort((a, b) => a.from - b.from || a.to - b.to);
-          return { changes, decide, ...(deciders ? { deciders } : {}), decorations: changes.length ? changeDecorations(newState.doc, changes, documentPath, entries) : DecorationSet.empty };
+          return { changes, decide, ...(deciders ? { deciders } : {}), ...(editors ? { editors } : {}), decorations: changes.length ? changeDecorations(newState.doc, changes, documentPath, entries) : DecorationSet.empty };
         },
       },
       props: {

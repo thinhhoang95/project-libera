@@ -598,9 +598,13 @@ export function setSharedDocRegistry(registry: SharedDocRegistry | null) {
  */
 export interface UndoScope {
   readonly origin: object;
-  readonly undoManager: Y.UndoManager;
+  readonly undoManager: Pick<Y.UndoManager, "stopCapturing">;
   /** Sends the editor's pending local changes first, so they are not merged into the edit. */
   flush?(): void;
+  /** The text the edit is made in, when the editors show another one than the shared text (its suggestions accepted). */
+  readonly ytext?: Y.Text;
+  /** Whether that text may be edited; without it, the right to edit the content decides. */
+  canEdit?(): boolean;
 }
 
 const undoScopes = new WeakMap<CollabReplica, UndoScope[]>();
@@ -609,11 +613,19 @@ const undoScopes = new WeakMap<CollabReplica, UndoScope[]>();
 export function registerUndoScope(replica: CollabReplica, undoManager: Y.UndoManager, flush?: () => void): () => void {
   const scope: UndoScope = { origin: new SharedEditOrigin(replica.docId), undoManager, flush };
   undoManager.addTrackedOrigin(scope.origin);
+  const remove = addUndoScope(replica, scope);
+  return () => {
+    undoManager.removeTrackedOrigin(scope.origin);
+    remove();
+  };
+}
+
+/** Records programmatic edits in `scope` until the returned function is called. */
+export function addUndoScope(replica: CollabReplica, scope: UndoScope): () => void {
   const scopes = undoScopes.get(replica) ?? [];
   scopes.push(scope);
   undoScopes.set(replica, scopes);
   return () => {
-    undoManager.removeTrackedOrigin(scope.origin);
     const list = undoScopes.get(replica);
     const index = list?.indexOf(scope) ?? -1;
     if (list && index >= 0) list.splice(index, 1);

@@ -4,7 +4,8 @@
 // struck through (red, as in latex/codemirror/review.ts) and tinted with the
 // author's colour, the replacement is drawn as a green widget after it, and
 // the last suggestion of each group carries a label and Accept / Reject /
-// Reply buttons whose behaviour the app supplies.
+// Reply buttons whose behaviour the app supplies. Pending text the local
+// account may change is edited in place (inline-editor.ts).
 //
 // Cost on large documents: suggestions are resolved against Yjs only when the
 // annotations map changes. Text edits map the cached ranges through the
@@ -13,11 +14,12 @@
 // re-resolved exactly through Yjs in a microtask, which catches undo
 // restoring deleted text and deleted neighbours of insertion points.
 
-import { Facet, StateEffect, StateField, type EditorState, type Extension, type Range, type Transaction } from "@codemirror/state";
+import { type EditorState, Facet, StateEffect, StateField, type Extension, type Range, type Transaction } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet } from "@codemirror/view";
 import type * as Y from "yjs";
 import type { SuggestionRecord } from "../protocol/schema";
-import { editSuggestionReplacement, groupKey, listSuggestions, memoizedText, resolveSuggestion, suggestionsMap, type ResolvedSuggestion, type StaleReason, type SuggestionsTarget } from "./model";
+import { activeSuggestionField, changesActiveSuggestion, inlineEditorExtension, inlineSuggestionEditing, inlineTargets, renderSuggestionText, type InlineTarget, type SuggestionForm } from "./inline-editor";
+import { groupKey, listSuggestions, memoizedText, resolveSuggestion, suggestionsMap, type ResolvedSuggestion, type StaleReason, type SuggestionsTarget } from "./model";
 
 export interface SuggestionAuthor {
   name: string;
@@ -55,15 +57,10 @@ export interface SuggestionPreviewOptions {
    * shows after `refreshSuggestionPreview`.
    */
   canDecide?: boolean | (() => boolean);
-  /** The local account, for editing your own pending suggestions inline in suggest mode. */
-  localUserId?: string;
   onAccept?: (group: SuggestionGroupRef) => void;
   onReject?: (group: SuggestionGroupRef) => void;
   onReply?: (group: SuggestionGroupRef) => void;
 }
-
-/** Provided by suggest mode: your own pending replacements become editable in place. */
-export const inlineReplacementEditing = Facet.define<boolean, boolean>({ combine: (values) => values.some(Boolean) });
 
 const previewConfig = Facet.define<SuggestionPreviewOptions, SuggestionPreviewOptions | null>({ combine: (values) => values[0] ?? null });
 
@@ -141,6 +138,8 @@ const suggestionsField = StateField.define<FieldValue>({
         replaced = true;
       }
     }
+    if (tr.effects.some((effect) => changesActiveSuggestion(effect))
+      || tr.startState.facet(inlineSuggestionEditing) !== tr.state.facet(inlineSuggestionEditing)) replaced = true;
     if (!tr.docChanged && !replaced) return value.touched.length ? { ...value, touched: [] } : value;
     // Untouched suggestions only moved, exactly as their decorations map;
     // anything touched or replaced is redrawn.
@@ -177,43 +176,36 @@ function staleTooltip(item: ViewSuggestion): string {
 }
 
 class ReplacementWidget extends WidgetType {
-  constructor(readonly id: string, readonly text: string, readonly block: boolean, readonly color: string, readonly stale: boolean, readonly title: string, readonly inlineEditable: boolean) { super(); }
-  // CodeMirror leaves contenteditable alone on editable widgets.
-  get editable() { return this.inlineEditable; }
+  // Not named `editable`: that CodeMirror flag would leave out the
+  // `contenteditable=false` around the text, which is what makes the text
+  // inside a field of its own (see inline-editor.ts).
+  constructor(readonly id: string, readonly text: string, readonly form: SuggestionForm, readonly color: string, readonly stale: boolean, readonly title: string, readonly canEdit: boolean, readonly isInsertion: boolean) { super(); }
   eq(other: ReplacementWidget) {
-    return other.id === this.id && other.text === this.text && other.block === this.block && other.color === this.color && other.stale === this.stale && other.title === this.title && other.inlineEditable === this.inlineEditable;
+    return other.id === this.id && other.text === this.text && other.form === this.form && other.color === this.color && other.stale === this.stale && other.title === this.title && other.canEdit === this.canEdit && other.isInsertion === this.isInsertion;
   }
   toDOM(view: EditorView) {
-    const element = document.createElement(this.block ? "div" : "span");
+    const element = document.createElement(this.form === "inline" ? "span" : "div");
     element.dataset.suggestionId = this.id;
+    element.dataset.form = this.form;
     this.render(element, view);
     return element;
   }
   updateDOM(element: HTMLElement, view: EditorView) {
-    if (element.dataset.suggestionId !== this.id) return false;
+    if (element.dataset.suggestionId !== this.id || element.dataset.form !== this.form) return false;
     this.render(element, view);
     return true;
   }
   private render(element: HTMLElement, view: EditorView) {
-    element.className = `cm-collab-suggestion-inserted${this.block ? " cm-collab-suggestion-inserted-block" : ""}${this.stale ? " cm-collab-suggestion-stale" : ""}`;
+    element.className = `cm-collab-suggestion-inserted${this.form === "inline" ? "" : " cm-collab-suggestion-inserted-block"}${this.stale ? " cm-collab-suggestion-stale" : ""}${this.canEdit ? " cm-collab-suggestion-editable" : ""}`;
     element.style.setProperty("--collab-author", this.color);
-    element.setAttribute("aria-label", `Suggested: ${this.text}`);
     if (this.title) element.title = this.title; else element.removeAttribute("title");
-    // Leave the text alone while its author types in it; the store echoes it back.
-    if (element.ownerDocument.activeElement !== element) element.textContent = this.block ? this.text.replace(/\n$/, "") : this.text;
-    element.contentEditable = this.inlineEditable ? "true" : "false";
-    if (this.inlineEditable && !element.dataset.bound) {
-      element.dataset.bound = "true";
-      element.spellcheck = true;
-      element.addEventListener("input", () => {
-        const config = view.state.facet(previewConfig);
-        if (element.contentEditable === "true" && config?.localUserId) editSuggestionReplacement(config.annotations, this.id, config.localUserId, element.textContent ?? "");
-      });
-      element.addEventListener("keydown", (event) => {
-        // Inline editing is single-line; multi-line replacements are edited from the panel.
-        if (event.key === "Enter" || event.key === "Escape") { event.preventDefault(); element.blur(); view.focus(); }
-      });
-    }
+    // Lines of its own end where the block ends: the final break is kept, not drawn.
+    const tail = this.form !== "inline" && this.text.endsWith("\n") ? "\n" : "";
+    renderSuggestionText(view, element, {
+      id: this.id, form: this.form, tail, isInsertion: this.isInsertion, editable: this.canEdit,
+      text: tail ? this.text.slice(0, -1) : this.text,
+      label: `Suggested: ${this.text}`,
+    });
   }
   ignoreEvent() { return true; }
 }
@@ -262,10 +254,34 @@ class ActionsWidget extends WidgetType {
   ignoreEvent() { return true; }
 }
 
+/** Whole lines read best as lines of their own; anything else stays in the line it changes. */
+function naturalForm(state: EditorState, item: ViewSuggestion): SuggestionForm {
+  const { doc } = state;
+  const text = item.record.replacement;
+  if (!text.includes("\n") || doc.lineAt(item.from).from !== item.from) return "inline";
+  // Inserted lines push the line they are typed in front of down.
+  if (item.to === item.from) return text.endsWith("\n") ? "above" : "inline";
+  const last = doc.lineAt(item.to);
+  return item.to === last.to || item.to === last.from ? "below" : "inline";
+}
+
+/** The pending suggestions that can be edited in place (through suggest mode), and how each is drawn. */
+function editableTargets(state: EditorState): readonly InlineTarget[] {
+  if (!state.facet(inlineSuggestionEditing)) return [];
+  const active = state.field(activeSuggestionField, false);
+  return previewSuggestions(state).flatMap((item) => (isEditable(state, item) && item.record.replacement
+    ? [{ id: item.id, from: item.from, to: item.to, isInsertion: item.isInsertion, form: active?.id === item.id ? active.form : naturalForm(state, item) }]
+    : []));
+}
+
+function isEditable(state: EditorState, item: ViewSuggestion): boolean {
+  return !item.isStale && item.record.status === "pending" && !!state.facet(inlineSuggestionEditing)?.canEdit(item.record);
+}
+
 function buildDecorations(state: EditorState, items: readonly ViewSuggestion[]): DecorationSet {
   const config = state.facet(previewConfig);
   if (!config || !items.length) return Decoration.none;
-  const editing = state.facet(inlineReplacementEditing);
+  const active = state.field(activeSuggestionField, false);
   const canDecide = typeof config.canDecide === "function" ? config.canDecide() : !!config.canDecide;
   const doc = state.doc;
   const ranges: Range<Decoration>[] = [];
@@ -282,24 +298,29 @@ function buildDecorations(state: EditorState, items: readonly ViewSuggestion[]):
     const author = config.author(item.record);
     const title = item.isStale ? staleTooltip(item) : "";
     const style = `--collab-author: ${author.color}`;
+    // Whole lines end at the start of the next one; what is drawn after them stays on theirs.
+    const visibleEnd = item.to - 1 > item.from && item.currentText.endsWith("\n") ? item.to - 1 : item.to;
     if (item.to > item.from) {
       ranges.push(Decoration.mark({
         class: `cm-collab-suggestion-deleted${item.isStale ? " cm-collab-suggestion-stale" : ""}`,
         attributes: { style, "data-suggestion-id": item.id, ...(title ? { title } : {}) },
-      }).range(item.from, item.to));
+      }).range(item.from, visibleEnd));
     }
     if (item.record.replacement) {
-      const block = item.record.replacement.includes("\n") && doc.lineAt(item.from).from === item.from;
-      const editable = editing && !item.isStale && item.record.status === "pending" && item.record.actor.kind === "user" && item.record.createdBy === config.localUserId;
-      const widget = new ReplacementWidget(item.id, item.record.replacement, block, author.color, item.isStale, title, editable && !block);
-      // An insertion is drawn before the caret at its point, so typing there
-      // in suggest mode visibly extends it; a replacement follows the struck text.
-      ranges.push(Decoration.widget({ widget, side: block ? 1 : item.isInsertion ? -1 : 1, block }).range(block ? doc.lineAt(item.to).to : item.to));
+      const form = active?.id === item.id ? active.form : naturalForm(state, item);
+      const widget = new ReplacementWidget(item.id, item.record.replacement, form, author.color, item.isStale, title, isEditable(state, item), item.isInsertion);
+      // Text in the line is drawn before the caret at its point, after what it
+      // replaces: typing there in suggest mode visibly extends it.
+      const line = doc.lineAt(item.to);
+      if (form === "inline") ranges.push(Decoration.widget({ widget, side: -1 }).range(item.to));
+      else if (form === "above") ranges.push(Decoration.widget({ widget, side: -1, block: true }).range(line.from));
+      // A target that ends with its line break ends at the start of the next line.
+      else ranges.push(Decoration.widget({ widget, side: 1, block: true }).range(line.from === item.to && item.to > item.from ? item.to - 1 : line.to));
     }
     if (lastOfGroup.get(item.groupId) === item) {
       const stale = groupStale.get(item.groupId) ?? false;
       const widget = new ActionsWidget(item.groupId, authorLabel(item.record, author), author.color, counts.get(item.groupId) ?? 1, stale, title, canDecide);
-      ranges.push(Decoration.widget({ widget, side: 2 }).range(item.to));
+      ranges.push(Decoration.widget({ widget, side: 2 }).range(visibleEnd));
     }
   }
   return Decoration.set(ranges, true);
@@ -371,7 +392,10 @@ const theme = EditorView.baseTheme({
     borderRadius: "2px",
     whiteSpace: "pre-wrap",
   },
-  ".cm-collab-suggestion-inserted[contenteditable=true]": { outline: "none", cursor: "text" },
+  ".cm-collab-suggestion-accepted": { whiteSpace: "pre-wrap" },
+  ".cm-collab-suggestion-text": { outline: "none", whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
+  ".cm-collab-suggestion-editable .cm-collab-suggestion-text": { cursor: "text", caretColor: "currentColor" },
+  ".cm-collab-suggestion-editable:focus-within": { backgroundColor: "color-mix(in srgb, var(--change-add, #2f9e44) 30%, transparent)" },
   ".cm-collab-suggestion-inserted-block": { display: "block", paddingInline: "6px 20px", boxShadow: "inset 3px 0 0 var(--change-add, #2f9e44)", borderRadius: "0" },
   ".cm-collab-suggestion-stale": {
     textDecorationStyle: "dashed",
@@ -410,7 +434,7 @@ export function refreshSuggestionPreview(view: EditorView): void {
 
 /** Renders the overlay suggestions of `annotations` over `ytext` in this editor. */
 export function suggestionPreview(options: SuggestionPreviewOptions): Extension {
-  return [previewConfig.of(options), suggestionsField, refresher, theme];
+  return [previewConfig.of(options), inlineEditorExtension, suggestionsField, inlineTargets.of(editableTargets), refresher, theme];
 }
 
 /* ---- Stepping -------------------------------------------------------------------- */

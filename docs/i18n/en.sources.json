@@ -5574,5 +5574,16 @@
   "tiptapMarkdownEditor.couldNotEmbedHtml": "src/components/libera/tiptap-markdown-editor.tsx",
   "tiptapMarkdownEditor.couldNotReadDroppedFolder": "src/components/libera/tiptap-markdown-editor.tsx",
   "tiptapMarkdownEditor.chooseHtmlPage": "src/components/libera/tiptap-markdown-editor.tsx",
-  "lib.latex.markdownPaste.convert.warning.html-embed": "src/lib/latex/markdown-paste/convert.ts"
+  "lib.latex.markdownPaste.convert.warning.html-embed": "src/lib/latex/markdown-paste/convert.ts",
+  "collab.suggestions.suggestionsPanel.display.label": "src/components/libera/collab/suggestions/suggestions-panel.tsx:181",
+  "collab.suggestions.suggestionsPanel.display.changes": "src/components/libera/collab/suggestions/suggestions-panel.tsx:193",
+  "collab.suggestions.suggestionsPanel.display.edited": "src/components/libera/collab/suggestions/suggestions-panel.tsx:193",
+  "collab.suggestions.suggestionsPanel.display.changesHint": "src/components/libera/collab/suggestions/suggestions-panel.tsx:188",
+  "collab.suggestions.suggestionsPanel.display.editedHint": "src/components/libera/collab/suggestions/suggestions-panel.tsx:188",
+  "collab.suggestions.suggestionsPanel.display.editedNote": "src/components/libera/collab/suggestions/suggestions-panel.tsx:197",
+  "collab.suggestions.suggestionsPanel.display.editedSuggest": "src/components/libera/collab/suggestions/suggestions-panel.tsx",
+  "collab.suggestions.suggestionsPanel.display.editedDirectNote": "src/components/libera/collab/suggestions/suggestions-panel.tsx",
+  "collab.suggestions.suggestionsPanel.display.editedSuggestNote": "src/components/libera/collab/suggestions/suggestions-panel.tsx",
+  "lib.collab.bindings.reactSharedChrome.previewingEdited": "src/lib/collab/bindings/react-shared-chrome.tsx:126",
+  "lib.collab.bindings.reactSharedChrome.previewingEditedTitle": "src/lib/collab/bindings/react-shared-chrome.tsx:122"
 }

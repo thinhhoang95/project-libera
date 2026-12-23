@@ -13,8 +13,10 @@
 // - Backspace right after your own suggestion's text trims that text.
 // - Deleting or typing over text suggests deleting or replacing it; deleting
 //   next to your own suggestion grows it.
-// - Your own pending replacements can be edited in place (the preview
-//   extension makes them editable while suggest mode is on).
+// - Selecting across your own suggestions and typing or deleting takes them
+//   into the new one, as if their text were in the document.
+// - Pending replacements you may change can be edited in place (inline-editor.ts),
+//   and those edits share this mode's undo history.
 //
 // Remote changes and Y undo/redo (both dispatched by ySync) pass untouched.
 //
@@ -27,7 +29,7 @@
 // rolled back and converted into suggestions in one step. Remote changes that
 // arrive meanwhile come in Y offsets, so they are moved over the held text.
 
-import { Annotation, ChangeSet, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction, type ChangeSpec, type Extension, type Text, type TransactionSpec } from "@codemirror/state";
+import { Annotation, ChangeSet, EditorSelection, EditorState, Prec, StateEffect, StateField, Transaction, findClusterBreak, type ChangeSpec, type Extension, type Text, type TransactionSpec } from "@codemirror/state";
 import { EditorView, ViewPlugin, keymap, type ViewUpdate } from "@codemirror/view";
 import { ySyncAnnotation, ySyncFacet } from "y-codemirror.next";
 import { undoBoundaries } from "../undo-boundary";
@@ -36,8 +38,8 @@ import { actorAccountId, type Actor } from "../protocol/actor";
 import type { SuggestionRecord } from "../protocol/schema";
 import { relativeRange } from "../anchors";
 import { aiEditAnnotation, collabSuggestOnly } from "../bindings/codemirror";
-import { inlineReplacementEditing } from "./codemirror";
-import { buildSuggestion, listSuggestions, memoizedText, newSuggestionId, resolveSuggestion, suggestionsMap, type ResolvedSuggestion, type SuggestionsTarget } from "./model";
+import { inlineSuggestionEditing, lastWordStart, type InlineSuggestionEditing } from "./inline-editor";
+import { buildSuggestion, getSuggestion, listSuggestions, memoizedText, newSuggestionId, resolveSuggestion, suggestionsMap, type ResolvedSuggestion, type SuggestionsTarget } from "./model";
 
 /**
  * Let one transaction change content directly even in suggest mode (editors
@@ -78,6 +80,10 @@ export interface SuggestModeOptions {
    * (`collabSuggestOnly`), since the input never reaches the content.
    */
   forced?: boolean;
+  /** Which suggestions can be edited in place. Read when they are drawn and written; defaults to your own. */
+  canEdit?: (record: SuggestionRecord) => boolean;
+  /** Takes back someone else's insertion that was emptied in place. Defaults to removing it. */
+  drop?: (id: string) => void;
   makeId?: () => string;
   now?: () => number;
 }
@@ -98,32 +104,59 @@ export interface SuggestMode {
   destroy(): void;
 }
 
-function codeUnitsOfLastChar(text: string) {
-  const code = text.charCodeAt(text.length - 1);
-  return text.length > 1 && code >= 0xdc00 && code <= 0xdfff ? 2 : 1;
-}
+/** How much a Backspace takes from suggested text the caret stands after: a character, a word, or everything (null). */
+export type TrimUnit = "char" | "word" | null;
+
+type OwnRange = { id: string; start: number; end: number; replacement: string };
 
 /**
  * Plans the overlay operations for a transaction's changes, against the
  * suggestions `own` (the local user's pending, non-stale ones). Exported for
  * tests and for callers that want the same behaviour outside CodeMirror.
+ *
+ * Suggested text is drawn right after the text it replaces, before the caret
+ * at `end`: that is where typing continues it and Backspace trims it.
  */
 export function planSuggestOps(
   changes: readonly { from: number; to: number; insert: string }[],
   own: readonly ResolvedSuggestion[],
-  context: { actor: Actor; forward: boolean; ai: boolean; groupId?: string; preferId?: string | null },
+  context: { actor: Actor; forward: boolean; ai: boolean; groupId?: string; preferId?: string | null; trim?: TrimUnit },
 ): { ops: SuggestOp[]; cursor: number | null } {
   const ops: SuggestOp[] = [];
   // Suggestions as they will be after the planned ops, by id.
-  const live = new Map(own.map((item) => [item.record.id, { start: item.start, end: item.end, replacement: item.record.replacement }]));
+  const live = new Map<string, OwnRange>(own.map((item) => [item.record.id, { id: item.record.id, start: item.start, end: item.end, replacement: item.record.replacement }]));
   let cursor: number | null = null;
   // Several of your suggestions can touch one position (an insertion right
   // after a replacement, say); the one you edited last wins, then the newest.
   const owned = () => {
-    const list = [...live.entries()].map(([id, value]) => ({ id, ...value }));
+    const list = [...live.values()];
     const preferred = list.findIndex((item) => item.id === context.preferId);
     if (preferred >= 0) list.push(...list.splice(preferred, 1));
     return list;
+  };
+  const replace = (target: OwnRange, replacement: string) => {
+    live.set(target.id, { ...target, replacement });
+    ops.push({ kind: "replace", id: target.id, replacement });
+  };
+  /** Makes one suggestion of `touched`, the text from `from` to `to` and `insert`; false when there is nothing to merge. */
+  const merge = (touched: OwnRange[], from: number, to: number, insert: string): OwnRange | null => {
+    const keep = touched.filter((item) => item.start < item.end).at(-1) ?? touched.at(-1);
+    if (!keep) return null;
+    // Suggested text inside the changed text goes with it; text beside it stays on its side.
+    const ordered = [...touched].sort((a, b) => a.end - b.end || a.start - b.start);
+    // (Delete stands before the character it takes, so text drawn after that character is beside it.)
+    const beside = (item: OwnRange) => item.end > to || (context.forward && item.end === to);
+    const before = ordered.filter((item) => item.end <= from).map((item) => item.replacement).join("");
+    const after = ordered.filter(beside).map((item) => item.replacement).join("");
+    const merged = { id: keep.id, start: Math.min(from, ...touched.map((item) => item.start)), end: Math.max(to, ...touched.map((item) => item.end)), replacement: before + insert + after };
+    for (const item of touched) {
+      if (item.id === keep.id) continue;
+      live.delete(item.id);
+      ops.push({ kind: "discard", id: item.id });
+    }
+    live.set(merged.id, merged);
+    ops.push({ kind: "rerange", ...merged });
+    return merged;
   };
   for (const change of changes) {
     const { from, to, insert } = change;
@@ -133,56 +166,63 @@ export function planSuggestOps(
       continue;
     }
     if (from === to) {
-      // Typing at a point: continue your own suggestion that ends here.
-      const target = owned().filter((item) => item.end === from).at(-1);
-      if (target) {
-        target.replacement += insert;
-        live.set(target.id, target);
-        ops.push({ kind: "replace", id: target.id, replacement: target.replacement });
-      } else ops.push({ kind: "create", start: from, end: from, replacement: insert, actor: context.actor });
-      cursor = from;
+      // Typing at a point: continue your own suggestion that ends here, or the
+      // one whose struck-out text the caret is in (or before, when nothing
+      // replaces it yet: deleting a word and typing another is one change).
+      const target = owned().filter((item) => item.end === from).at(-1)
+        ?? owned().filter((item) => item.start < from && item.end > from).at(-1)
+        ?? owned().filter((item) => item.start === from && item.end > from && !item.replacement).at(-1);
+      if (target) replace(target, target.replacement + insert);
+      else ops.push({ kind: "create", start: from, end: from, replacement: insert, actor: context.actor });
+      cursor = target?.end ?? from;
       continue;
     }
     if (!insert) {
       // Backspace right after your own suggested text trims that text.
-      const trim = owned().filter((item) => item.end === to && item.replacement && to - from === 1 && !context.forward).at(-1);
+      const unit = context.trim !== undefined ? context.trim : to - from === 1 && !context.forward ? "char" : null;
+      const trim = unit && !context.forward ? owned().filter((item) => item.end === to && item.replacement).at(-1) : undefined;
       if (trim) {
-        trim.replacement = trim.replacement.slice(0, trim.replacement.length - codeUnitsOfLastChar(trim.replacement));
-        if (!trim.replacement && trim.start === trim.end) {
+        const left = trim.replacement.slice(0, unit === "word" ? lastWordStart(trim.replacement) : findClusterBreak(trim.replacement, trim.replacement.length, false));
+        if (!left && trim.start === trim.end) {
           live.delete(trim.id);
           ops.push({ kind: "discard", id: trim.id });
-        } else {
-          live.set(trim.id, trim);
-          ops.push({ kind: "replace", id: trim.id, replacement: trim.replacement });
-        }
+        } else replace(trim, left);
         cursor = to;
         continue;
       }
-      // Deleting next to (or over) your own suggestion grows it.
-      const candidates = owned().filter((item) => item.start <= to && item.end >= from);
-      const grow = candidates.filter((item) => item.start < item.end).at(-1) ?? candidates.at(-1);
-      if (grow) {
-        const start = Math.min(grow.start, from);
-        const end = Math.max(grow.end, to);
-        live.set(grow.id, { ...grow, start, end });
-        ops.push({ kind: "rerange", id: grow.id, start, end, replacement: grow.replacement });
-        cursor = from < grow.start ? start : end;
-        continue;
-      }
-      ops.push({ kind: "create", start: from, end: to, replacement: "", actor: context.actor });
-      cursor = context.forward ? to : from;
+      // Deleting next to (or over) your own suggestions grows them into one.
+      const touched = owned().filter((item) => item.start <= to && item.end >= from);
+      const grown = merge(touched, from, to, "");
+      if (!grown) ops.push({ kind: "create", start: from, end: to, replacement: "", actor: context.actor });
+      // Past struck-out text in the direction of the key, so holding it goes on;
+      // after your suggested text when that is what the caret now follows.
+      if (context.forward || touched.some((item) => item.end <= from && item.replacement)) cursor = grown?.end ?? to;
+      else cursor = grown?.start ?? from;
       continue;
     }
-    // Typing over a selection suggests replacing it.
+    // Typing over a selection suggests replacing it, and your own suggestions in it.
     const same = owned().find((item) => item.start === from && item.end === to);
-    if (same) {
-      same.replacement = insert;
-      live.set(same.id, same);
-      ops.push({ kind: "replace", id: same.id, replacement: insert });
-    } else ops.push({ kind: "create", start: from, end: to, replacement: insert, actor: context.actor });
-    cursor = to;
+    const over = same ? null : merge(owned().filter((item) => (item.start === item.end ? item.start > from && item.start <= to : item.start < to && item.end > from)), from, to, insert);
+    if (same) replace(same, insert);
+    else if (!over) ops.push({ kind: "create", start: from, end: to, replacement: insert, actor: context.actor });
+    cursor = over?.end ?? to;
   }
   return { ops, cursor: changes.length === 1 ? cursor : null };
+}
+
+/** What a deletion in the editor would have taken, had the suggested text before the caret been in the document. */
+function trimUnitOf(tr: Transaction): TrimUnit | undefined {
+  if (tr.isUserEvent("delete.selection") || tr.isUserEvent("delete.cut")) return null;
+  if (!tr.isUserEvent("delete.backward")) return undefined;
+  let unit: TrimUnit = "char";
+  tr.changes.iterChanges((from, to) => {
+    const deleted = tr.startState.sliceDoc(from, to);
+    // One character, or one step of indentation.
+    if (!deleted.trim() || findClusterBreak(deleted, 0) === deleted.length) return;
+    const wholeLine = tr.startState.doc.lineAt(to).from === from && /\S\s+\S/.test(deleted);
+    unit = wholeLine ? null : "word";
+  });
+  return unit;
 }
 
 function changeList(changes: ChangeSet): { from: number; to: number; insert: string }[] {
@@ -199,6 +239,7 @@ export function suggestMode(options: SuggestModeOptions): SuggestMode {
   const origin = { suggestMode: createdBy };
   const undoManager = new Y.UndoManager(map, { trackedOrigins: new Set([origin]) });
   const now = options.now ?? Date.now;
+  const canEdit = options.canEdit ?? ((record: SuggestionRecord) => record.createdBy === createdBy);
   // The suggestion this editor wrote last, preferred when typing continues.
   let lastTouched: string | null = null;
 
@@ -292,6 +333,7 @@ export function suggestMode(options: SuggestModeOptions): SuggestMode {
       ai: !!ai,
       groupId: ai?.runId,
       preferId: lastTouched,
+      trim: held ? undefined : trimUnitOf(tr),
     });
     const docLength = held ? held.base.length : start.doc.length;
     const selection = plan.cursor === null
@@ -319,7 +361,7 @@ export function suggestMode(options: SuggestModeOptions): SuggestMode {
           continue;
         }
         const record = map.get(op.id) as SuggestionRecord | undefined;
-        if (!record || record.createdBy !== createdBy || record.status !== "pending") continue;
+        if (!record || record.status !== "pending" || (record.createdBy !== createdBy && !canEdit(record))) continue;
         lastTouched = op.kind === "discard" ? null : op.id;
         if (op.kind === "discard") map.delete(op.id);
         else if (op.kind === "replace") map.set(op.id, { ...record, replacement: op.replacement, updatedAt: now() });
@@ -329,6 +371,31 @@ export function suggestMode(options: SuggestModeOptions): SuggestMode {
         }
       }
     }, origin);
+  };
+
+  // Edits of suggested text in place, in the same undo history as typing.
+  const inline: InlineSuggestionEditing = {
+    active,
+    canEdit,
+    replace(id, replacement) {
+      if (getSuggestion(map, id)?.replacement !== replacement) apply([{ kind: "replace", id, replacement }]);
+    },
+    discard(id) {
+      if (!options.drop || getSuggestion(map, id)?.createdBy === createdBy) { apply([{ kind: "discard", id }]); return; }
+      apply([{ kind: "replace", id, replacement: "" }]);
+      options.drop(id);
+    },
+    extendBack(id) {
+      const record = getSuggestion(map, id);
+      const item = record && resolveSuggestion(ytext, record);
+      if (!item?.start || item.isStale) return;
+      const before = ytext.toString().slice(Math.max(0, item.start - 64), item.start);
+      const start = item.start - (before.length - findClusterBreak(before, before.length, false));
+      apply([{ kind: "rerange", id, start, end: item.end, replacement: item.record.replacement }]);
+    },
+    undo: () => { undoManager.undo(); },
+    redo: () => { undoManager.redo(); },
+    stopCapturing: () => undoManager.stopCapturing(),
   };
 
   const flushNow = (view: EditorView) => {
@@ -373,7 +440,7 @@ export function suggestMode(options: SuggestModeOptions): SuggestMode {
       undoKeys,
       // A widget's edit (Visual mode) is its own undo step here too.
       undoBoundaries.of(() => undoManager.stopCapturing()),
-      inlineReplacementEditing.compute([enabledField, forcedField], (state) => active(state)),
+      inlineSuggestionEditing.of(inline),
       collabSuggestOnly.compute([forcedField], (state) => state.field(forcedField)),
       EditorView.editorAttributes.compute([enabledField, forcedField], (state) => (active(state) ? { class: "cm-collab-suggesting" } : ({} as Record<string, string>))),
     ],

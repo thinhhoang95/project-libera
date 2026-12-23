@@ -212,6 +212,8 @@ export interface FollowOptions {
   awareness: Awareness;
   ytext: Y.Text;
   clientId: number;
+  /** Where the view shows an offset of `ytext`, when it does not show that text itself. */
+  position?: (offset: number) => number;
   /** Called once when following stops (the user acted, the target left, or `stop()`). */
   onStop?: (reason: "stopped" | "user-action" | "target-left") => void;
 }
@@ -221,7 +223,7 @@ export interface FollowOptions {
  * the local selection. Following ends when the local user clicks, types or
  * scrolls with the keyboard, or when the followed user leaves.
  */
-export function startFollowing({ view, awareness, ytext, clientId, onStop }: FollowOptions): { stop: () => void } {
+export function startFollowing({ view, awareness, ytext, clientId, position = (offset) => offset, onStop }: FollowOptions): { stop: () => void } {
   let active = true;
   let last: number | null = null;
   const stop = (reason: "stopped" | "user-action" | "target-left") => {
@@ -234,7 +236,8 @@ export function startFollowing({ view, awareness, ytext, clientId, onStop }: Fol
   };
   const reveal = () => {
     if (!awareness.getStates().has(clientId)) { stop("target-left"); return; }
-    const head = followTarget(awareness, ytext, clientId);
+    const target = followTarget(awareness, ytext, clientId);
+    const head = target === null ? null : position(target);
     if (head === null || head === last || head > view.state.doc.length) return;
     last = head;
     // Deferred: awareness changes can arrive while the view is updating.

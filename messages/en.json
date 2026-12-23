@@ -915,6 +915,17 @@
         "reviewsWaiting": "Reviews waiting for you"
       },
       "suggestionsPanel": {
+        "display": {
+          "label": "How suggestions are shown",
+          "changes": "Show changes",
+          "changesHint": "Show the original text and the suggested edits together",
+          "edited": "Preview edited",
+          "editedHint": "Read and edit the file as if every open suggestion were accepted",
+          "editedNote": "Shown as if every open suggestion were accepted (stale ones are left out). Type as usual.",
+          "editedSuggest": "Make my edits suggestions",
+          "editedDirectNote": "Edits outside suggested text change the document itself.",
+          "editedSuggestNote": "Your edits become suggestions that others accept or reject."
+        },
         "title": "Suggestions",
         "status": {
           "accepting": "Accepting…",
@@ -938,7 +949,7 @@
         "targetRemoved": "The text it was made for was deleted.",
         "nowText": "Now: <q>{text}</q>",
         "emptyText": "(empty)",
-        "editYourSuggestion": "Edit your suggestion",
+        "editYourSuggestion": "Edit suggestion",
         "accept": "Accept",
         "reject": "Reject",
         "withdraw": "Withdraw",
@@ -3811,6 +3822,8 @@
           "suggestingOnTitle": "Typing makes suggestions. Click to edit directly.",
           "suggestingOffTitle": "Make your edits suggestions that others accept or reject.",
           "suggesting": "Suggesting",
+          "previewingEdited": "Edited view",
+          "previewingEditedTitle": "The file is shown with its suggestions accepted, and you can edit it. Click to show the changes again.",
           "fileDeleted": "This file was deleted. Your local text is kept here for recovery.",
           "exportText": "Export text",
           "updateRequired": "Update required"

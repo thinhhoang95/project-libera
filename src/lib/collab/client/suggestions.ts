@@ -27,7 +27,9 @@ import type { CreateSuggestionsRequest, CreateSuggestionsResponse, HostEvent, Su
 import { PROVENANCE_META_KEY } from "../bindings/codemirror";
 import {
   createSuggestion,
+  discardSuggestion,
   editSuggestionReplacement,
+  getSuggestion,
   groupKey,
   listSuggestions,
   newSuggestionId,
@@ -409,6 +411,12 @@ export class SuggestionsController {
     return !!role && !!this.localUserId && can(role, "suggest") && canWriteSubdoc(role, "annotations") && this.writable();
   }
 
+  /** Whether the local account may change this suggestion's text: its own (also what AI proposed for it), or anyone's as an editor. */
+  canEditSuggestion(record: SuggestionRecord): boolean {
+    if (record.status !== "pending" || this.pending.has(record.id)) return false;
+    return record.createdBy === this.localUserId ? this.canSuggest() : !!this.localUserId && this.canDecide();
+  }
+
   /** Commenters always suggest: their content is read-only, their suggestions are not. */
   isCommenter(): boolean {
     return this.role === "commenter";
@@ -426,6 +434,16 @@ export class SuggestionsController {
   userActor(): Extract<Actor, { kind: "user" }> | null {
     const userId = this.localUserId;
     return userId ? { kind: "user", userId } : null;
+  }
+
+  /** AI acting for the local account, or null while it is unknown. */
+  aiActor(hint: AiSuggestionHint): Extract<Actor, { kind: "ai" }> | null {
+    const userId = this.localUserId;
+    return userId ? { kind: "ai", onBehalfOf: userId, feature: hint.feature, ...(hint.model ? { model: hint.model } : {}), runId: hint.runId ?? newSuggestionId("run") } : null;
+  }
+
+  aiTitle(hint: AiSuggestionHint): string | undefined {
+    return hint.title ?? AI_TITLES[hint.feature];
   }
 
   private writable(): boolean {
@@ -542,7 +560,7 @@ export class SuggestionsController {
         canReject: canDecide && live && !pending,
         // The server lets an author withdraw only what is still stored as pending.
         canWithdraw: mine && canSuggest && items.every((item) => item.status === "pending") && !pending,
-        canEdit: mine && canSuggest && first.actor.kind === "user" && items.length === 1 && first.status === "pending" && !stale && !pending,
+        canEdit: items.length === 1 && !stale && this.canEditSuggestion(first),
         canRevert: canDecide && !pending && items.every((item) => item.status === "accepted" && this.acceptedHere.has(item.id)),
       });
     }
@@ -863,11 +881,24 @@ export class SuggestionsController {
     return results;
   }
 
-  /** Changes the proposed text of your own pending suggestion. */
+  /** Changes the proposed text of a pending suggestion (see `canEditSuggestion`). It stays its author's. */
   edit(id: string, replacement: string): OwnershipResult {
-    const me = this.localUserId;
-    if (!me) return { ok: false, reason: "not-owner" };
-    return editSuggestionReplacement(this.replica.annotations, id, me, replacement, this.now(), this.origin);
+    const me = this.localUserId, role = this.role;
+    if (!me || !role) return { ok: false, reason: "not-owner" };
+    return editSuggestionReplacement(this.replica.annotations, id, { accountId: me, role }, replacement, this.now(), this.origin);
+  }
+
+  /**
+   * A suggestion whose text was emptied, so it proposes nothing any more.
+   * Someone else's is rejected, which tells them; your own just goes.
+   */
+  drop(id: string): void {
+    const me = this.localUserId, role = this.role;
+    const record = getSuggestion(this.replica.annotations, id);
+    if (!me || !role || !record) return;
+    // Rejecting decides the whole group: one emptied part is taken out of it instead.
+    if (record.createdBy !== me && !record.groupId) this.decide([id], "reject");
+    else discardSuggestion(this.replica.annotations, id, { accountId: me, role }, this.origin);
   }
 
   private refuseCreate(): CreateSuggestionsResult | null {
@@ -902,7 +933,7 @@ export class SuggestionsController {
     if (!changes.length) return { ok: false, reason: "empty", message: "AI proposed no change.", ref: { key: "noChange" } };
     const me = this.localUserId!;
     const runId = hint.runId ?? newSuggestionId("run");
-    const actor: Actor = { kind: "ai", onBehalfOf: me, feature: hint.feature, ...(hint.model ? { model: hint.model } : {}), runId };
+    const actor = this.aiActor({ ...hint, runId })!;
     const provenance: Provenance = { source: "ai", feature: hint.feature, ...(hint.model ? { model: hint.model } : {}), runId };
     const ytext: Y.Text = this.replica.ytext;
     let created: ReturnType<typeof suggestionsFromSnapshotEdits> | null = null;
@@ -913,7 +944,7 @@ export class SuggestionsController {
         target: this.replica.annotations,
         actor,
         createdBy: me,
-        title: hint.title ?? AI_TITLES[hint.feature],
+        title: this.aiTitle(hint),
         ...(changes.length > 1 ? { groupId: runId } : {}),
         now: this.now(),
       });

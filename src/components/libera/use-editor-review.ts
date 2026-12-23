@@ -6,6 +6,7 @@ import { EditorView } from "@codemirror/view";
 import { closeHistory } from "@tiptap/pm/history";
 import type { Transaction } from "@tiptap/pm/state";
 import { TIPTAP_BRIDGE_META } from "@/lib/collab/bindings/tiptap-ytext";
+import { editedTextIn } from "@/lib/collab/client/edited-text";
 import { sourceRangeForTiptapTextSelection, tiptapReviewBlocks, tiptapReviewChanges, tiptapReviewKey, tiptapSelectionForSourceRange } from "@/lib/tiptap-review";
 import { tiptapChangesKey, type ChangeDecider, type TiptapChangesMeta } from "@/lib/tiptap-changes";
 import { installCodeMirrorReview, setCodeMirrorReviewLocked, setReviewHighlights } from "@/lib/codemirror-review";
@@ -19,6 +20,17 @@ function sourceCommentPoint(input: { getBoundingClientRect: () => DOMRect }) {
 }
 
 type Review = NonNullable<ReturnType<typeof useMarkdownReview>>;
+
+/**
+ * Comments are about the shared text. An editor that shows the edited file
+ * (its suggestions accepted) has offsets of its own; these go between the two.
+ */
+function reviewed(editor: object, range: { start: number; end: number }) {
+  return editedTextIn(editor)?.toShared(range) ?? range;
+}
+function shown(editor: object, range: { start: number; end: number }) {
+  return editedTextIn(editor)?.fromShared(range) ?? range;
+}
 
 /**
  * Escape in an editor leaves Review mode. A press that closes an open passage
@@ -112,11 +124,12 @@ export function useCodeMirrorReview(view: EditorView | null, apply: (text: strin
     if (!view || !register) return;
     installCodeMirrorReview(view);
     const root = view.contentDOM;
-    const range = () => { const { from, to } = view.state.selection.main; return { start: from, end: to }; };
+    const range = () => { const { from, to } = view.state.selection.main; return reviewed(view, { start: from, end: to }); };
     let claimed: Event | null = null;
     const composing = () => sourceTextarea ? view.compositionStarted : view.composing;
-    const unregister = register({ isComposing: composing, snapshot: () => { if (composing()) throw new Error(latest.current.t("finishComposingError")); return view.state.doc.toString(); }, apply: (text) => latest.current.apply(text),
-      selection: () => { const { from, to } = view.state.selection.main; return to > from ? { start: from, end: to } : null; }, focus: (target) => {
+    const unregister = register({ isComposing: composing, snapshot: () => { if (composing()) throw new Error(latest.current.t("finishComposingError")); return editedTextIn(view)?.sharedText() ?? view.state.doc.toString(); }, apply: (text) => latest.current.apply(text),
+      selection: () => { const { from, to } = view.state.selection.main; return to > from ? range() : null; }, focus: (source) => {
+      const target = shown(view, source);
       const length = view.state.doc.length;
       const anchor = Math.min(target.start, length), head = Math.min(target.end, length);
       view.dispatch({ selection: { anchor, head }, effects: EditorView.scrollIntoView(anchor, { y: "center" }) });
@@ -157,7 +170,7 @@ export function useCodeMirrorReview(view: EditorView | null, apply: (text: strin
     return watchViewport(view.dom, (top, bottom) => {
       const start = view.posAtCoords({ x: left(), y: top }, false);
       const end = view.posAtCoords({ x: left(), y: bottom }, false);
-      return { start, end: Math.max(start, end) };
+      return reviewed(view, { start, end: Math.max(start, end) });
     }, reportViewport);
   }, [view, sharedDoc, reportViewport]);
   useEffect(() => {
@@ -171,7 +184,7 @@ export function useCodeMirrorReview(view: EditorView | null, apply: (text: strin
       ...(r.shared ? [] : r.doc?.agentSuggestions?.filter((s) => s.status === "pending").flatMap((s) => s.edits) ?? []),
       ...(r.selection ? [r.selection.range] : []),
     ] : [];
-    view.dispatch({ effects: setReviewHighlights.of(ranges) });
+    view.dispatch({ effects: setReviewHighlights.of(ranges.map((range) => ({ ...range, ...shown(view, range) }))) });
   }, [view, r?.doc, r?.enabled, r?.selection, r?.shared]);
   return r;
 }
@@ -189,15 +202,16 @@ export function useTiptapReview(editor: Editor | null, lastValue: RefObject<stri
     if (!editor || !register) return;
     const root = editor.view.dom;
     let claimed: Event | null = null;
-    const unregister = register({ isComposing: () => editor.view.composing, snapshot: () => { if (editor.view.composing) throw new Error(tRef.current("finishComposingError")); return read(); }, apply: (text) => {
+    const unregister = register({ isComposing: () => editor.view.composing, snapshot: () => { if (editor.view.composing) throw new Error(tRef.current("finishComposingError")); return editedTextIn(editor)?.sharedText() ?? read(); }, apply: (text) => {
       editor.view.dispatch(closeHistory(editor.state.tr));
       replace(text);
       editor.view.dispatch(closeHistory(editor.state.tr));
     }, selection: () => {
       const { from, to } = editor.state.selection;
-      return to > from ? sourceRangeForTiptapTextSelection(editor, read(), from, to) : null;
+      const range = to > from ? sourceRangeForTiptapTextSelection(editor, read(), from, to) : null;
+      return range && reviewed(editor, range);
     }, focus: (range) => {
-      const target = tiptapSelectionForSourceRange(editor, read(), range);
+      const target = tiptapSelectionForSourceRange(editor, read(), shown(editor, range));
       if (!target) return;
       editor.commands.setTextSelection(target);
       editor.commands.scrollIntoView(); editor.view.focus();
@@ -209,7 +223,7 @@ export function useTiptapReview(editor: Editor | null, lastValue: RefObject<stri
       const range = sourceRangeForTiptapTextSelection(editor!, read(), from, to);
       // A selection of nothing but blank lines has no passage to comment on;
       // like an empty click in the source editor, it opens nothing.
-      if (range) review.select(range, x, y);
+      if (range) review.select(reviewed(editor!, range), x, y);
     }
     const mouse = (event: MouseEvent) => select(event.clientX, event.clientY);
     function key(event: KeyboardEvent) {
@@ -233,7 +247,12 @@ export function useTiptapReview(editor: Editor | null, lastValue: RefObject<stri
     root.addEventListener("mouseup", mouse); root.addEventListener("keydown", key, true); root.addEventListener("keydown", escape);
     return () => { unregister(); editor.off("update", changed); root.removeEventListener("mouseup", mouse); root.removeEventListener("keydown", key, true); root.removeEventListener("keydown", escape); };
   }, [editor, register, lastValue, read, replace]);
-  useEffect(() => { if (editor && editor.isEditable !== !r?.locked) editor.setEditable(!r?.locked, false); }, [editor, r?.locked]);
+  // Only a lock made here is lifted here: a shared note its reader may not edit stays read-only.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed || !r?.locked || !editor.isEditable) return;
+    editor.setEditable(false, false);
+    return () => { if (!editor.isDestroyed) editor.setEditable(true, false); };
+  }, [editor, r?.locked]);
   const sharedDoc = !!r?.shared;
   // Null unless a Comments rail follows this pane's document.
   const reportViewport = useReviewViewportReporter();
@@ -250,7 +269,7 @@ export function useTiptapReview(editor: Editor | null, lastValue: RefObject<stri
     return watchViewport(root, (top, bottom) => {
       const start = sourceAt(top);
       if (start === null) return null;
-      return { start, end: Math.max(start, sourceAt(bottom) ?? start) };
+      return reviewed(editor, { start, end: Math.max(start, sourceAt(bottom) ?? start) });
     }, reportViewport);
   }, [editor, sharedDoc, reportViewport, read]);
   useEffect(() => {
@@ -261,7 +280,7 @@ export function useTiptapReview(editor: Editor | null, lastValue: RefObject<stri
     const ranges = r?.enabled ? [
       ...(r.doc?.threads.filter((t) => t.anchor.state === "attached" && t.status === "open").map((t) => ({ ...t.anchor, kind: "comment" })) ?? []),
       ...(r.selection ? [{ ...r.selection.range, kind: "selection" }] : []),
-    ].flatMap((range) => { const mapped = tiptapSelectionForSourceRange(editor, source, range); return mapped ? [{ ...mapped, kind: range.kind }] : []; }) : [];
+    ].flatMap((range) => { const mapped = tiptapSelectionForSourceRange(editor, source, shown(editor, range)); return mapped ? [{ ...mapped, kind: range.kind }] : []; }) : [];
     // Pending agentic-review proposals are previewed inline as changes; their
     // decisions still go through the review so its undo/CAS state stays exact.
     // On a shared document they are overlay suggestions, drawn on their own

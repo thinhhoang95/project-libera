@@ -915,6 +915,17 @@
         "reviewsWaiting": "等待您处理的审阅"
       },
       "suggestionsPanel": {
+        "display": {
+          "label": "建议的显示方式",
+          "changes": "显示更改",
+          "changesHint": "同时显示原文和建议的修改",
+          "edited": "预览修改后",
+          "editedHint": "按所有未处理建议均已接受的样子阅读和编辑文件",
+          "editedNote": "显示效果等同于已接受所有待处理的建议（已过时的除外）。可照常输入。",
+          "editedSuggest": "将我的修改变为建议",
+          "editedDirectNote": "在建议文字之外的修改会直接更改文档本身。",
+          "editedSuggestNote": "您的修改会变为建议，由其他人接受或拒绝。"
+        },
         "title": "建议",
         "status": {
           "accepting": "正在接受…",
@@ -938,7 +949,7 @@
         "targetRemoved": "此建议所针对的文本已被删除。",
         "nowText": "当前：<q>{text}</q>",
         "emptyText": "（空）",
-        "editYourSuggestion": "编辑您的建议",
+        "editYourSuggestion": "编辑建议",
         "accept": "接受",
         "reject": "拒绝",
         "withdraw": "撤回",
@@ -3811,6 +3822,8 @@
           "suggestingOnTitle": "输入时会提出建议。点击即可直接编辑。",
           "suggestingOffTitle": "将您的修改变为建议，由其他人接受或拒绝。",
           "suggesting": "提出建议",
+          "previewingEdited": "正在预览修改后",
+          "previewingEditedTitle": "文件按建议已接受的样子显示，可以直接编辑。点击可重新显示更改。",
           "fileDeleted": "此文件已被删除。您的本地文本已保留在此处，以便恢复。",
           "exportText": "导出文本",
           "updateRequired": "需要更新"

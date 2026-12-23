@@ -8,7 +8,7 @@
 // show the status controls in the document status bar (SharedTabStatus) and
 // keep only the banners here.
 
-import { Lock, MessageSquarePlus } from "lucide-react";
+import { Eye, Lock, MessageSquarePlus, X } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslations } from "next-intl";
 import { AccessChangedBanner, CollabStatusPill, PresenceAvatars, RejectedEditBanner } from "@/components/libera/collab";
@@ -114,6 +114,18 @@ export function SharedTabStatus({ tabId, session, snapshot, notice, placement = 
           <Lock aria-hidden className="h-3.5 w-3.5" />
           {role === "commenter" ? t("commenterNote") : t("viewOnly")}
         </span>
+      ) : null}
+      {controls.display === "edited" ? (
+        <button
+          type="button"
+          className="libera-collab-edited-preview inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-muted px-2 py-0.5 text-xs font-medium"
+          title={t("previewingEditedTitle")}
+          onClick={() => controller.setDisplay("changes")}
+        >
+          <Eye aria-hidden className="h-3.5 w-3.5" />
+          {t("previewingEdited")}
+          <X aria-hidden className="h-3 w-3" />
+        </button>
       ) : null}
       {controls.canSuggest ? (
         <button

@@ -12,6 +12,11 @@
 // "Suggesting" toggle (plan M3.2): every view of a shared document renders
 // the overlay suggestions with Accept and Reject for editors, and runs
 // suggest mode, which a commenter's editor cannot leave.
+//
+// In the "edited" display of the Suggestions tab the editors bind to the
+// edited file instead: a text of its own that reads as the document would
+// with every open suggestion accepted, and that is typed in like any other
+// (suggestions/edited-text.ts). Editors are keyed on the display.
 
 import type { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -25,6 +30,8 @@ import { getSharedDocRegistry } from "../client/registry";
 import { collabExtension, type CollabBinding } from "./codemirror";
 import { refreshSuggestionPreview, suggestionPreview } from "../suggestions/codemirror";
 import { suggestMode, type SuggestMode } from "../suggestions/suggest-mode";
+import type { EditedText } from "../suggestions/edited-text";
+import { editedSuggester, editedTextIn, openEditedText, showEditedText } from "../client/edited-text";
 import { suggestionsFor, type SuggestionsController } from "../client/suggestions";
 import { sharedSuggester } from "../client/suggestions-ai";
 
@@ -45,6 +52,9 @@ export interface SharedCodeMirrorSource {
   create(): SharedCodeMirrorBinding;
 }
 
+/** "changes": originals struck through beside the proposals. "edited": the file as it would read with them accepted. */
+export type SuggestionDisplay = "changes" | "edited";
+
 type FollowState = { clientId: number; stop: () => void } | null;
 
 export interface SharedEditorSnapshot {
@@ -57,6 +67,8 @@ export interface SharedEditorSnapshot {
   suggestForced: boolean;
   /** Whether the local user may suggest at all (role, account known). */
   canSuggest: boolean;
+  /** Suggested changes, or the file as it would read with them accepted. */
+  display: SuggestionDisplay;
 }
 
 interface ViewEntry {
@@ -70,9 +82,11 @@ export class SharedEditorController {
   private lastFocused: EditorView | null = null;
   private quiet = false;
   private suggesting = false;
+  private opened: { text: EditedText; close: () => void } | null = null;
   private following: FollowState = null;
   private readonly listeners = new Set<() => void>();
-  private snapshot: SharedEditorSnapshot = { quiet: false, followingClientId: null, views: 0, suggesting: false, suggestForced: false, canSuggest: false };
+  private readonly displayListeners = new Set<(offset: (from: number) => number) => void>();
+  private snapshot: SharedEditorSnapshot = { quiet: false, followingClientId: null, views: 0, suggesting: false, suggestForced: false, canSuggest: false, display: "changes" };
   private readonly unsubscribe: () => void;
   private suggestions: SuggestionsController | null = null;
   private unsubscribeSuggestions: (() => void) | null = null;
@@ -121,7 +135,8 @@ export class SharedEditorController {
       views: this.views.size,
       suggesting: this.suggesting || forced,
       suggestForced: forced,
-      canSuggest: [...this.views.values()].some((entry) => entry.suggest) && (this.suggestions?.canSuggest() ?? false),
+      canSuggest: (!!this.opened || [...this.views.values()].some((entry) => entry.suggest)) && (this.suggestions?.canSuggest() ?? false),
+      display: this.display,
     };
     for (const listener of [...this.listeners]) listener();
   }
@@ -138,7 +153,7 @@ export class SharedEditorController {
     // Forced first: a commenter's read-only binding must already let input
     // reach suggest mode when it turns read-only.
     suggest?.setForced(view, this.suggestions?.isCommenter() ?? false);
-    binding.setReadOnly(view, this.readOnly);
+    binding.setReadOnly(view, this.refuses(view));
     setQuietMode(view, this.quiet);
     this.emit();
   }
@@ -149,12 +164,17 @@ export class SharedEditorController {
     this.emit();
   }
 
+  /** The edited file takes a commenter's typing too, as suggestions. */
+  private refuses(view: EditorView): boolean {
+    const edited = editedTextIn(view);
+    return edited ? !edited.canEdit() : this.readOnly;
+  }
+
   private applyReadOnly() {
-    const readOnly = this.readOnly;
     const forced = this.suggestions?.isCommenter() ?? false;
     const apply = (view: EditorView, entry: ViewEntry) => {
       entry.suggest?.setForced(view, forced);
-      entry.binding.setReadOnly(view, readOnly);
+      entry.binding.setReadOnly(view, this.refuses(view));
     };
     for (const [view, entry] of this.views) {
       // Deferred when an update is running (a hub message can arrive during a
@@ -169,6 +189,40 @@ export class SharedEditorController {
   setSuggesting(suggesting: boolean) {
     this.suggesting = suggesting;
     for (const [view, entry] of this.views) entry.suggest?.setEnabled(view, suggesting);
+    this.emit();
+  }
+
+  get display(): SuggestionDisplay { return this.opened ? "edited" : "changes"; }
+
+  /** The edited file, while editors show it. */
+  get edited(): EditedText | null { return this.opened?.text ?? null; }
+
+  /**
+   * Called before editors are replaced for another display, with where each
+   * offset of what they show now is in what they show next.
+   */
+  onDisplayChange = (listener: (offset: (from: number) => number) => void) => {
+    this.displayListeners.add(listener);
+    return () => { this.displayListeners.delete(listener); };
+  };
+
+  /** The display mode of the Suggestions tab. Editors created from now on bind to what it shows. */
+  setDisplay(display: SuggestionDisplay) {
+    if (this.display === display) return;
+    this.stopFollowing();
+    const leaving = this.opened;
+    if (!leaving) {
+      if (!this.suggestions) return;
+      this.opened = openEditedText(this.replica, this.suggestions, () => this.suggesting);
+    }
+    const text = this.opened!.text;
+    for (const listener of [...this.displayListeners]) {
+      listener((from) => (leaving ? text.toShared({ start: from, end: from }) : text.fromShared({ start: from, end: from })).start);
+    }
+    if (leaving) {
+      this.opened = null;
+      leaving.close();
+    }
     this.emit();
   }
 
@@ -188,6 +242,7 @@ export class SharedEditorController {
       awareness: this.replica.awareness,
       ytext: this.replica.ytext,
       clientId,
+      position: (offset) => editedTextIn(view)?.fromShared({ start: offset, end: offset }).start ?? offset,
       onStop: () => {
         if (this.following?.clientId === clientId) {
           this.following = null;
@@ -208,6 +263,8 @@ export class SharedEditorController {
 
   destroy() {
     this.stopFollowing();
+    this.opened?.close();
+    this.opened = null;
     this.unsubscribe();
     this.unsubscribeSuggestions?.();
     this.listeners.clear();
@@ -225,6 +282,37 @@ export function editorControllerFor(replica: CollabReplica): SharedEditorControl
   return controller;
 }
 
+/** An editor on the edited file: no overlays, presence or suggest mode, since the text itself holds the suggestions. */
+function editedBinding(text: EditedText, controller: SharedEditorController, suggestions: SuggestionsController, registry: SharedDocRegistry): SharedCodeMirrorBinding {
+  const release = text.retain();
+  const binding = collabExtension({ ytext: text.ytext, awareness: null, history: text, user: registry.localUser, readOnly: !text.canEdit() });
+  let detach: (() => void) | null = null;
+  return {
+    initialText: text.text(),
+    extension: [binding.extension, sharedSuggester.of(editedSuggester(text, suggestions)), quietMode(controller.isQuiet)],
+    attach(view) {
+      const change = minimalTextChange(view.state.doc.toString(), text.text());
+      if (change) view.dispatch({ changes: change, annotations: ySyncAnnotation.of(binding.origin) });
+      const hide = showEditedText(view, text);
+      controller.addView(view, binding);
+      const unregisterReveal = suggestions.registerRevealer((start, end) => {
+        if (!view.dom.isConnected) return false;
+        const shown = text.shownFor({ start, end });
+        view.dispatch({ selection: { anchor: shown.start, head: shown.end }, effects: EditorView.scrollIntoView(shown.start, { y: "center" }) });
+        view.focus();
+        return true;
+      });
+      detach = () => { unregisterReveal(); controller.removeView(view); hide(); };
+    },
+    destroy() {
+      detach?.();
+      detach = null;
+      binding.destroy();
+      release();
+    },
+  };
+}
+
 /**
  * The binding source for a session. Each `create()` makes one
  * y-codemirror.next binding on the session's Y.Text, sharing the session's
@@ -239,6 +327,9 @@ export function sharedCodeMirrorSource(session: SharedDocSession, registry: Shar
     generation: replica.getSnapshot().generation,
     create() {
       const controller = editorControllerFor(replica);
+      const suggestions = suggestionsFor(session, { registry });
+      controller.useSuggestions(suggestions);
+      if (controller.edited) return editedBinding(controller.edited, controller, suggestions, registry);
       const ytext = replica.ytext;
       const binding = collabExtension({
         ytext,
@@ -247,19 +338,16 @@ export function sharedCodeMirrorSource(session: SharedDocSession, registry: Shar
         user: registry.localUser,
         readOnly: false,
       });
-      const suggestions = suggestionsFor(session, { registry });
-      controller.useSuggestions(suggestions);
       const annotations = replica.annotations;
       const actor = suggestions.userActor();
       // Without a known account nothing can be attributed: the overlay still
       // shows, but typing cannot become suggestions.
-      const suggest = actor ? suggestMode({ ytext, annotations, actor, enabled: controller.isSuggesting, forced: suggestions.isCommenter() }) : null;
+      const suggest = actor ? suggestMode({ ytext, annotations, actor, enabled: controller.isSuggesting, forced: suggestions.isCommenter(), canEdit: (record) => suggestions.canEditSuggestion(record), drop: (id) => suggestions.drop(id) }) : null;
       const preview = suggestionPreview({
         ytext,
         annotations,
         author: suggestions.author,
         canDecide: () => suggestions.canDecide(),
-        localUserId: actor?.userId,
         onAccept: (group) => { suggestions.decide(group.ids, "accept"); },
         onReject: (group) => { suggestions.decide(group.ids, "reject"); },
         onReply: (group) => { suggestions.reply(group.groupId); },

@@ -128,6 +128,7 @@ import { latexDocumentTemplate } from "@/lib/latex/project";
 import type { AiFeature, Provenance } from "@/lib/collab/protocol/actor";
 import { useSharedTabs } from "@/lib/collab/bindings/react-shared-tabs";
 import { adoptPendingSharedDraft, applyTextToShared } from "@/lib/collab/client/apply-text";
+import { editedTextFor, rangeShown } from "@/lib/collab/client/edited-text";
 import { getSharedDocRegistry, type SharedDocSession } from "@/lib/collab/client/registry";
 import { isTabDirty, journalTab, mayTakeContentFromDisk, readTabDraft, type DraftWriteOptions } from "@/lib/collab/client/workspace";
 import { aiSuggestionNotice, suggestAiOnSharedTab } from "@/lib/collab/client/suggestions-ai";
@@ -1047,6 +1048,14 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     });
   }
 
+  /**
+   * The text the tab's editors show, which their offsets are in: the draft,
+   * or the edited file while a shared tab shows its suggestions accepted.
+   */
+  function getShownText(tab: OpenTab) {
+    return editedTextFor(sharedRegistry.sessionForTab(tab.id))?.text() ?? getTabDraft(tab);
+  }
+
   /** True while a tab's content belongs to a shared document (also while it opens). */
   function isSharedTab(tabId: string) {
     return sharedRegistry.isSharedTab(tabId);
@@ -1479,11 +1488,12 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
         const textarea = textareaRef.current;
+        const shown = textarea && rangeShown(editedTextFor(sharedRegistry.sessionForTab(file.path)), textarea.value, markdown, { start, end: end ?? start });
 
-        if (textarea && textarea.value === markdown) {
+        if (textarea && shown) {
           textarea.focus();
-          textarea.setSelectionRange(start, end ?? start);
-          scrollTextareaToOffset(textarea, start, { block: end === undefined ? "start" : "center" });
+          textarea.setSelectionRange(shown.start, shown.end);
+          scrollTextareaToOffset(textarea, shown.start, { block: end === undefined ? "start" : "center" });
           return;
         }
 
@@ -1615,7 +1625,9 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
   function getReviewDraft(tabId: string) {
     const tab = tabs.find((t) => t.id === tabId);
     if (!tab) throw new Error(tRef.current("reviewDocumentClosedError"));
-    return tabId === activeTabId && textareaRef.current ? textareaRef.current.value : getTabDraft(tab);
+    // Reviews and comments are about the shared text, not the edited file an editor may show.
+    const edited = editedTextFor(sharedRegistry.sessionForTab(tabId));
+    return tabId === activeTabId && textareaRef.current && !edited ? textareaRef.current.value : getTabDraft(tab);
   }
 
   function applyReviewDraft(tabId: string, before: string, after: string) {
@@ -2019,7 +2031,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
 
     const textarea = textareaRef.current;
     const scrollState = getMarkdownTextareaScrollState();
-    const draft = textarea?.value ?? getTabDraft(activeTab);
+    const draft = textarea?.value ?? getShownText(activeTab);
     let start = textarea?.selectionStart ?? draft.length;
     let end = textarea?.selectionEnd ?? draft.length;
     const selectedText = draft.slice(start, end) || placeholder;
@@ -2072,7 +2084,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
 
     const textarea = textareaRef.current;
     const scrollState = getMarkdownTextareaScrollState();
-    const draft = textarea?.value ?? getTabDraft(activeTab);
+    const draft = textarea?.value ?? getShownText(activeTab);
     const start = textarea?.selectionStart ?? draft.length;
     const end = textarea?.selectionEnd ?? draft.length;
     const result = shiftMarkdownListItems(draft, start, end, direction);
@@ -2142,7 +2154,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     }
     const textarea = textareaRef.current;
     const scrollState = getMarkdownTextareaScrollState();
-    const draft = textarea?.value ?? getTabDraft(activeTab);
+    const draft = textarea?.value ?? getShownText(activeTab);
     const position = findMarkdownBlockInsertionOffset(draft, textarea?.selectionEnd ?? draft.length);
     const insertion = insertMarkdownBlock(draft, position, marker);
     const replacement = insertion.value.slice(position, position + insertion.value.length - draft.length);
@@ -2161,7 +2173,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
       restoreMarkdownTextarea({ ...scrollState, selectionStart: caret, selectionEnd: caret });
       return true;
     }
-    setActiveDraft(insertion.value);
+    setActiveDraft(insertion.value, { base: draft });
     restoreMarkdownTextarea({ ...scrollState, selectionStart: caret, selectionEnd: caret });
     return true;
   }
@@ -2175,7 +2187,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
 
     const textarea = textareaRef.current;
     const scrollState = getMarkdownTextareaScrollState();
-    const draft = textarea?.value ?? getTabDraft(activeTab);
+    const draft = textarea?.value ?? getShownText(activeTab);
     const position = findMarkdownBlockInsertionOffset(draft, textarea?.selectionEnd ?? draft.length);
     const insertion = insertMarkdownBlock(draft, position, markdownTable(rows, columns));
     const replacement = insertion.value.slice(position, position + insertion.value.length - draft.length);
@@ -2201,7 +2213,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
       return;
     }
 
-    setActiveDraft(insertion.value);
+    setActiveDraft(insertion.value, { base: draft });
     restoreMarkdownTextarea({
       ...scrollState,
       selectionStart: nextSelectionStart,
@@ -2216,7 +2228,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
 
     const textarea = textareaRef.current;
     const scrollState = getMarkdownTextareaScrollState();
-    const draft = textarea?.value ?? getTabDraft(activeTab);
+    const draft = textarea?.value ?? getShownText(activeTab);
     const start = textarea?.selectionStart ?? draft.length;
     const end = textarea?.selectionEnd ?? draft.length;
     const selectedText = draft.slice(start, end) || "link";
@@ -2257,7 +2269,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
       return null;
     }
 
-    const markdown = getTabDraft(tab);
+    const markdown = getShownText(tab);
     const range = viewState?.markdown?.linkSelection;
 
     if (!isMarkdownSourceRange(range, markdown)) {
@@ -2336,7 +2348,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     const line =
       targetTab?.file.fileType === "markdown" &&
       typeof markdownSelectionStart === "number"
-        ? lineForOffset(getTabDraft(targetTab), markdownSelectionStart)
+        ? lineForOffset(getShownText(targetTab), markdownSelectionStart)
         : viewState.markdown?.line ?? (selection.file.fileType === "markdown" ? 1 : undefined);
 
     return {
@@ -2419,7 +2431,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
       .replace(/[\[\]\\]/g, "\\$&");
     const textarea = textareaRef.current;
     const scrollState = getMarkdownTextareaScrollState();
-    const draft = textarea?.value ?? getTabDraft(activeTab);
+    const draft = textarea?.value ?? getShownText(activeTab);
     const start = clampTextOffset(
       range?.start ?? textarea?.selectionStart ?? draft.length,
       draft.length,
@@ -2479,7 +2491,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     }
 
     const textarea = tabId === activeTabId ? textareaRef.current : null;
-    const targetDraft = getTabDraft(targetTab);
+    const targetDraft = getShownText(targetTab);
     const insertionState = createMarkdownImageInsertion(
       targetDraft,
       insertion,
@@ -2644,7 +2656,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     }
 
     const textarea = editor === "source" ? textareaRef.current : null;
-    const draft = getTabDraft(targetTab);
+    const draft = getShownText(targetTab);
     const selectionStart = textarea?.selectionStart ?? draft.length;
     const selectionEnd = textarea?.selectionEnd ?? draft.length;
     const scrollLeft = textarea?.scrollLeft ?? 0;
@@ -2731,7 +2743,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     const targetTab = tabsRef.current.find((tab) => tab.id === session.targetTabId);
     if (!targetTab) return undefined;
 
-    const draft = getTabDraft(targetTab);
+    const draft = getShownText(targetTab);
     const unchanged = snipDraftAtStartRef.current === null || snipDraftAtStartRef.current === draft;
     const position = unchanged ? Math.min(session.selectionEnd, draft.length) : draft.length;
     const insertion = insertMarkdownBlock(draft, position, markdown);
@@ -2771,7 +2783,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
       queueVisualInsertion(tab.id, markdown);
       return true;
     }
-    const draft = getTabDraft(tab);
+    const draft = getShownText(tab);
     const caret = tab.id === activeTabId && textareaRef.current ? textareaRef.current.selectionEnd : tab.viewState?.markdown?.selectionEnd ?? draft.length;
     const insertion = quoteBlockInsertion(draft, caret, markdown);
     const written = writeSharedDraft(tab.id, insertion.value, { provenance: PASTE, base: draft });
@@ -2924,7 +2936,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     }
 
     const tabId = activeTab.id;
-    const draft = getTabDraft(activeTab);
+    const draft = getShownText(activeTab);
     const selectedText = draft.slice(selection.start, selection.end);
     const scrollState = getMarkdownTextareaScrollState();
 
@@ -2987,7 +2999,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     }
 
     const tabId = activeTab.id;
-    const draft = getTabDraft(activeTab);
+    const draft = getShownText(activeTab);
     const selectedText = draft.slice(selection.start, selection.end);
     const scrollState = getMarkdownTextareaScrollState();
 
@@ -3057,7 +3069,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     }
 
     const tabId = activeTab.id;
-    const draft = getTabDraft(activeTab);
+    const draft = getShownText(activeTab);
     const position = findMarkdownBlockInsertionOffset(draft, offset);
     const scrollState = getMarkdownTextareaScrollState();
 
@@ -3122,7 +3134,7 @@ export function useLiberaWorkspace(initialAuthenticated: boolean) {
     }
 
     const tabId = activeTab.id;
-    const draft = getTabDraft(activeTab);
+    const draft = getShownText(activeTab);
     const imageMarkdown = draft.slice(image.start, image.end);
     const scrollState = getMarkdownTextareaScrollState();
 

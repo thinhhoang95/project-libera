@@ -294,14 +294,18 @@ test("decisions, accept-all, author-only actions, revert, offline replay and AI 
       assert.ok(revisions.some((revision) => revision.kind === "pre-accept-all"), "a checkpoint was taken first");
     });
 
-    await t.test("only the author withdraws or edits a suggestion", async () => {
+    await t.test("only the author withdraws a suggestion; the author or an editor edits it, and it stays the author's", async () => {
       const start = at(bobWin, "dog");
       const created = bobWin.controller.suggest(start, start + 3, "cat");
       assert.ok(created.ok);
       const id = created.ids[0];
       await until(() => seen(aliceWin, id), "Alice to see it");
       assert.deepEqual(aliceWin.controller.withdraw(id), [{ ok: false, reason: "not-owner" }]);
-      assert.equal(aliceWin.controller.edit(id, "cow").ok, false);
+      await until(() => seen(carolWin, id), "Carol to see it");
+      assert.equal(carolWin.controller.edit(id, "cow").ok, false, "a commenter edits only their own");
+      assert.equal(aliceWin.controller.edit(id, "cow").ok, true);
+      await until(() => getSuggestion(bobWin.session.replica.annotations, id)?.replacement === "cow", "Alice's edit to reach Bob through the server");
+      assert.equal(getSuggestion(bobWin.session.replica.annotations, id)?.createdBy, bob.userId);
       assert.equal(aliceWin.controller.group(id)?.canWithdraw, false);
       assert.equal(bobWin.controller.group(id)?.canWithdraw, true);
       assert.equal(bobWin.controller.edit(id, "fox").ok, true);
@@ -310,6 +314,7 @@ test("decisions, accept-all, author-only actions, revert, offline replay and AI 
       await until(() => status(aliceWin, id) === "withdrawn", "the withdrawal to reach Alice");
       const hub = bob.app.runtime.host.registry.get(docId);
       assert.deepEqual(hub?.getRejected() ?? [], [], "the server accepted the author's own changes");
+      assert.deepEqual(alice.app.runtime.host.registry.get(docId)?.getRejected() ?? [], [], "and the editor's");
       await until(async () => (await aliceWin.controller.loadHistory())?.find((info) => info.id === id)?.status === "withdrawn", "the server mirror to record it");
     });
 

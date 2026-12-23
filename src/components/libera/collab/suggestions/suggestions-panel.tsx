@@ -5,14 +5,17 @@
 // linked suggestions grouped and decided together. Editors accept and
 // reject (one at a time, or all with a checkpoint); authors withdraw or edit
 // their own; anyone who can comment replies (a comment thread on the
-// suggestion's range, linked to it). Arrow keys (or j and k) step
+// suggestion's range, linked to it). The display mode at the top switches the
+// document's editors between the suggested changes and the edited file. Arrow keys (or j and k) step
 // through the list and show each suggestion in the editor.
 
 import { useTranslations } from "next-intl";
-import { Bot, Check, ChevronDown, ChevronUp, Loader2, MessageSquare, Pencil, Undo2, X } from "lucide-react";
+import { Bot, Check, ChevronDown, ChevronUp, Eye, FileDiff, Loader2, MessageSquare, Pencil, Undo2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { editorControllerFor, type SuggestionDisplay } from "@/lib/collab/bindings/react-codemirror";
+import { useSharedEditorControls } from "@/lib/collab/bindings/react-suggestion-preview";
 import type { SharedDocSession } from "@/lib/collab/client/registry";
-import { AI_TITLE_KEYS, suggestionOutcomeText, suggestionResultText, type SuggestionGroupView, type SuggestionsController } from "@/lib/collab/client/suggestions";
+import { AI_TITLE_KEYS, suggestionsFor, suggestionOutcomeText, suggestionResultText, type SuggestionGroupView, type SuggestionsController } from "@/lib/collab/client/suggestions";
 import { ListFilterButton, ShowMoreButton, usePagedList } from "../../list-controls";
 import { MentionTextarea } from "../mentions/mention-textarea";
 import { useSuggestions } from "./use-suggestions";
@@ -166,6 +169,56 @@ function SuggestionCard({ group, controller, selected, onSelect, replying, proje
   );
 }
 
+const DISPLAYS: readonly SuggestionDisplay[] = ["changes", "edited"];
+
+/** How every editor of the document shows its suggestions: as changes, or as the edited file. */
+function DisplayMode({ session }: { session: SharedDocSession }) {
+  const t = useTranslations("collab.suggestions.suggestionsPanel.display");
+  const controls = useSharedEditorControls(session);
+  const display = controls?.display ?? "changes";
+  return (
+    <div className="border-b border-border px-3 py-2">
+      <div role="group" aria-label={t("label")} className="libera-suggestion-display grid grid-cols-2 gap-0.5 rounded-lg bg-muted p-0.5">
+        {DISPLAYS.map((mode) => (
+          <button
+            key={mode}
+            type="button"
+            aria-pressed={display === mode}
+            data-display={mode}
+            title={t(`${mode}Hint`)}
+            className="inline-flex min-h-7 min-w-0 items-center justify-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground hover:text-foreground aria-pressed:bg-card aria-pressed:text-foreground aria-pressed:shadow-sm"
+            onClick={() => {
+              const editors = editorControllerFor(session.replica);
+              editors.useSuggestions(suggestionsFor(session));
+              editors.setDisplay(mode);
+            }}
+          >
+            {mode === "changes" ? <FileDiff aria-hidden className="h-3.5 w-3.5 shrink-0" /> : <Eye aria-hidden className="h-3.5 w-3.5 shrink-0" />}
+            <span className="truncate">{t(mode)}</span>
+          </button>
+        ))}
+      </div>
+      {display === "edited" && controls ? (
+        <>
+          <p className="mt-1.5 text-xs text-muted-foreground" role="status">{t("editedNote")} {controls.suggesting ? t("editedSuggestNote") : t("editedDirectNote")}</p>
+          {controls.canSuggest ? (
+            <label className="mt-1.5 flex items-center gap-1.5 text-xs font-medium">
+              <input
+                type="checkbox"
+                data-suggest-edits
+                checked={controls.suggesting}
+                disabled={controls.suggestForced}
+                onChange={(event) => editorControllerFor(session.replica).setSuggesting(event.target.checked)}
+              />
+              {t("editedSuggest")}
+            </label>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 export function SuggestionsPanel({ session, initialFilter = "all" }: SuggestionsPanelProps) {
   const { controller, snapshot } = useSuggestions(session);
   const t = useTranslations("collab.suggestions.suggestionsPanel");
@@ -215,6 +268,7 @@ export function SuggestionsPanel({ session, initialFilter = "all" }: Suggestions
 
   return (
     <section className="libera-suggestions-panel flex min-h-0 flex-1 flex-col" aria-label={t("title")} data-doc={snapshot.docId}>
+      <DisplayMode session={session} />
       <div className="flex flex-wrap items-center gap-1 border-b border-border px-3 py-2">
         <ListFilterButton label={t("filter")} groups={[
           { label: t("filterStatus"), value: status, defaultValue: "all", onChange: (value) => setStatus(value as SuggestionStatusFilter), options: [

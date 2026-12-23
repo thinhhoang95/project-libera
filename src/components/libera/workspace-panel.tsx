@@ -58,9 +58,11 @@ import { followEmbedHeights } from "@/lib/embed-scroll-follow";
 import { readSourceScrollAnchor, restoreSourceScrollAnchor } from "@/lib/markdown-source-scroll";
 import type { RegisterEditorDraft } from "./use-tiptap-draft";
 import { TiptapMarkdownEditor } from "@/components/libera/tiptap-markdown-editor";
-import { sharedCodeMirrorSource } from "@/lib/collab/bindings/react-codemirror";
+import { editorControllerFor, sharedCodeMirrorSource } from "@/lib/collab/bindings/react-codemirror";
 import { SharedMarkdownSourceEditor } from "@/lib/collab/bindings/react-markdown-source";
 import { SharedTabChrome, SharedTabStatus } from "@/lib/collab/bindings/react-shared-chrome";
+import { useEditedPreviewText, useSharedEditorControls } from "@/lib/collab/bindings/react-suggestion-preview";
+import { editedTextFor } from "@/lib/collab/client/edited-text";
 import { useSharedTab } from "@/lib/collab/bindings/react-shared-tabs";
 import { sharedVisualSource } from "@/lib/collab/bindings/react-visual";
 import type { DraftWriteOptions } from "@/lib/collab/client/workspace";
@@ -830,8 +832,21 @@ function WorkspacePanelContent({
       .filter((file) => file.fileType === "audio" && file.path.slice(0, file.path.lastIndexOf("/")) === folder)
       .sort((first, second) => first.name.localeCompare(second.name, locale, { numeric: true, sensitivity: "base" }));
   }, [activeAudioFile, files, locale]);
+  // Shared tabs (plan M1.4): the editor binds the tab's replica, which lives
+  // in the registry; this panel holds it while it shows the tab.
+  const panelHolder = useId();
+  const sharedTab = useSharedTab(activeTabId, panelHolder);
+  const sharedSession = sharedTab.session;
+  const sharedAttached = !!sharedTab.snapshot?.attached;
+  const sharedGeneration = sharedTab.snapshot?.generation ?? 0;
+  // The editors and rendered previews follow the Suggestions tab's display: the
+  // shared text, or the text as it would be with the open suggestions accepted.
+  const sharedDisplay = useSharedEditorControls(sharedAttached ? sharedSession : null)?.display ?? "changes";
+  const editedPreviewText = useEditedPreviewText(sharedAttached ? sharedSession : null);
+  const shownDraft = editedPreviewText ?? activeTab?.draft ?? "";
+  const renderedMarkdownDraft = activeFileType === "markdown" && editedPreviewText !== null ? editedPreviewText : activeMarkdownDraft;
   const previewMarkdownDraft = useDebouncedPreviewContent(
-    activeMarkdownDraft,
+    renderedMarkdownDraft,
     activeTabId,
   );
   const [renderedPreview, setRenderedPreview] = useState<{ tabId: string | undefined; content: string } | null>(null);
@@ -839,11 +854,11 @@ function WorkspacePanelContent({
     setRenderedPreview({ tabId: activeTabId, content });
   }, [activeTabId]);
   const previewContentStale = markdownEditorMode === "source" && !activeMarkdownIsSlides
-    ? renderedPreview?.tabId !== activeTabId || renderedPreview?.content !== activeMarkdownDraft
-    : previewMarkdownDraft !== activeMarkdownDraft;
+    ? renderedPreview?.tabId !== activeTabId || renderedPreview?.content !== renderedMarkdownDraft
+    : previewMarkdownDraft !== renderedMarkdownDraft;
   const activeMarkdownSlidesDeck = useMemo(
-    () => (activeMarkdownIsSlides ? parseMarkdownSlides(activeMarkdownDraft) : undefined),
-    [activeMarkdownDraft, activeMarkdownIsSlides],
+    () => (activeMarkdownIsSlides ? parseMarkdownSlides(renderedMarkdownDraft) : undefined),
+    [renderedMarkdownDraft, activeMarkdownIsSlides],
   );
   const previewFullscreen =
     activeTab?.file.fileType === "markdown" &&
@@ -862,26 +877,19 @@ function WorkspacePanelContent({
     return (activeTabId && onRegisterEditorDraft?.(activeTabId, read)) || (() => {});
   }, [activeTabId, onRegisterEditorDraft]);
 
-  // Shared tabs (plan M1.4): the editor binds the tab's replica, which lives
-  // in the registry; this panel holds it while it shows the tab.
-  const panelHolder = useId();
-  const sharedTab = useSharedTab(activeTabId, panelHolder);
-  const sharedSession = sharedTab.session;
-  const sharedAttached = !!sharedTab.snapshot?.attached;
-  const sharedGeneration = sharedTab.snapshot?.generation ?? 0;
   const sharedPending = sharedTab.state.kind === "pending" || (sharedTab.state.kind === "shared" && !sharedAttached);
   const sharedCodeMirror = useMemo(
     () => (sharedSession && sharedAttached ? sharedCodeMirrorSource(sharedSession) : null),
     // A rebuilt content document needs a new source (and a remount, by key).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sharedSession, sharedAttached, sharedGeneration],
+    [sharedSession, sharedAttached, sharedGeneration, sharedDisplay],
   );
   const sharedVisual = useMemo(
     () => (sharedSession && sharedAttached ? sharedVisualSource(sharedSession) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sharedSession, sharedAttached, sharedGeneration],
+    [sharedSession, sharedAttached, sharedGeneration, sharedDisplay],
   );
-  const editorKey = sharedCodeMirror ? `${activeTabId}:shared:${sharedGeneration}` : activeTabId;
+  const editorKey = sharedCodeMirror ? `${activeTabId}:shared:${sharedGeneration}:${sharedDisplay}` : activeTabId;
 
   // Scroll positions reported once per frame wait here: storing each one would
   // re-render the whole workspace while scrolling. They are stored when the
@@ -981,8 +989,10 @@ function WorkspacePanelContent({
       frame = window.requestAnimationFrame(() => {
         const textarea = textareaRef.current;
         if (textarea) {
-          const start = Math.min(markdownReveal.start, textarea.value.length);
-          const end = Math.min(markdownReveal.end, textarea.value.length);
+          // Found in the shared text, which the edited file only stands for.
+          const shown = editedTextFor(sharedSession)?.fromShared(markdownReveal) ?? markdownReveal;
+          const start = Math.min(shown.start, textarea.value.length);
+          const end = Math.min(shown.end, textarea.value.length);
           textarea.focus({ preventScroll: true });
           textarea.setSelectionRange(start, end);
           scrollTextareaToOffset(textarea, start, { block: "center" });
@@ -991,7 +1001,7 @@ function WorkspacePanelContent({
       });
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [markdownReveal, markdownUsesSourceEditor, textareaRef, updateMarkdownViewState]);
+  }, [markdownReveal, markdownUsesSourceEditor, sharedSession, textareaRef, updateMarkdownViewState]);
 
   const updateLatexViewState = useCallback(
     (patch: LatexTabViewState) => {
@@ -1048,7 +1058,7 @@ function WorkspacePanelContent({
     [activeTabId, onSetViewState],
   );
 
-  const captureMarkdownViewState = useCallback(() => {
+  const captureMarkdownViewState = useCallback((offset: (from: number) => number = (from) => from) => {
     if (markdownEditorMode !== "source" || !sourceRestoredRef.current) return;
     const textarea = textareaRef.current;
     const preview = markdownPreviewRef.current;
@@ -1060,11 +1070,11 @@ function WorkspacePanelContent({
       ...pendingMarkdownViewportRef.current,
       ...(textarea?.isConnected ? {
         editorScrollLeft: textarea.scrollLeft, editorScrollTop: textarea.scrollTop,
-        editorScrollOffset: anchor?.offset, editorScrollPos: anchor?.pos,
-        ...(bounds ? { visibleFrom: bounds.visibleFrom, visibleTo: bounds.visibleTo } : {}),
-        selectionStart: textarea.selectionStart, selectionEnd: textarea.selectionEnd,
+        editorScrollOffset: anchor?.offset, editorScrollPos: anchor ? offset(anchor.pos) : undefined,
+        ...(bounds ? { visibleFrom: offset(bounds.visibleFrom), visibleTo: offset(bounds.visibleTo) } : {}),
+        selectionStart: offset(textarea.selectionStart), selectionEnd: offset(textarea.selectionEnd),
         linkSelection: textarea.selectionEnd > textarea.selectionStart
-          ? { start: textarea.selectionStart, end: textarea.selectionEnd }
+          ? { start: offset(textarea.selectionStart), end: offset(textarea.selectionEnd) }
           : undefined,
       } : {}),
       ...(preview?.isConnected && !pendingPreviewRestoreRef.current ? {
@@ -1073,6 +1083,8 @@ function WorkspacePanelContent({
     });
   }, [markdownEditorMode, textareaRef, updateMarkdownViewState]);
   useCanvasViewStateCapture(captureMarkdownViewState);
+  // Another display replaces the editor: its caret and scroll go to the same text there.
+  useLayoutEffect(() => (sharedSession ? editorControllerFor(sharedSession.replica).onDisplayChange(captureMarkdownViewState) : undefined), [sharedSession, captureMarkdownViewState]);
   useLayoutEffect(() => () => captureMarkdownViewState(), [captureMarkdownViewState, previewFullscreen, markdownSlidesPresenting]);
 
   useEffect(() => {
@@ -1508,6 +1520,7 @@ function WorkspacePanelContent({
     markdownSlidesPresenting,
     markdownEditorMode,
     previewFullscreen,
+    sharedDisplay,
     textareaRef,
   ]);
 
@@ -1605,7 +1618,7 @@ function WorkspacePanelContent({
   }
 
   function handleMarkdownSelectionChange(selection: { end: number; start: number }) {
-    const markdownDraft = textareaRef.current?.value ?? activeMarkdownDraft;
+    const markdownDraft = textareaRef.current?.value ?? renderedMarkdownDraft;
     setMarkdownSelectedText(selection.end > selection.start ? markdownDraft.slice(selection.start, selection.end) : "");
 
     updateMarkdownViewState({
@@ -1623,7 +1636,7 @@ function WorkspacePanelContent({
   /** A slide clicked in the preview: put the caret at the start of its body. */
   function handleSelectMarkdownSlide(slide: MarkdownSlide) {
     const textarea = textareaRef.current;
-    const markdownDraft = textarea?.value ?? activeMarkdownDraft;
+    const markdownDraft = textarea?.value ?? renderedMarkdownDraft;
     const offset = Math.max(0, Math.min(slide.bodyStart, markdownDraft.length));
 
     updateMarkdownViewState({
@@ -1778,7 +1791,7 @@ function WorkspacePanelContent({
     }
 
     const textarea = textareaRef.current;
-    const draft = textarea?.value ?? activeTab.draft;
+    const draft = textarea?.value ?? shownDraft;
     const scrollLeft = textarea?.scrollLeft ?? 0;
     const scrollTop = textarea?.scrollTop ?? 0;
     const selectionStart = textarea?.selectionStart ?? 0;
@@ -1833,7 +1846,7 @@ function WorkspacePanelContent({
     }
 
     const textarea = textareaRef.current;
-    const draft = textarea?.value ?? activeTab.draft;
+    const draft = textarea?.value ?? shownDraft;
     const scrollLeft = textarea?.scrollLeft ?? 0;
     const scrollTop = textarea?.scrollTop ?? 0;
     const selectionStart =
@@ -2052,7 +2065,7 @@ function WorkspacePanelContent({
           collab={sharedCodeMirror ?? undefined}
           fileName={activeTab.file.name}
           documentPath={activeTab.untitled ? undefined : activeTab.file.path}
-          value={activeTab.draft}
+          value={shownDraft}
           fontFamily={markdownEditorFontFamily}
           baseFontSizePx={markdownPreferences.baseFontSize}
           lineHeight={markdownPreferences.baseLineHeight}
@@ -2080,7 +2093,7 @@ function WorkspacePanelContent({
               mathMarkers={markdownPreferences}
               smartPaste={markdownPreferences.smartPaste}
                 untitled={activeTab.untitled} key={editorKey} documentPath={activeTab.file.path}
-              value={activeTab.draft} fontSizePx={markdownFontSizePx}
+              value={shownDraft} fontSizePx={markdownFontSizePx}
               fontFamily={wysiwygEditorFontFamily}
               lineHeight={markdownPreferences.baseLineHeight}
               markdownZoom={markdownZoom} onMarkdownZoomChange={handleMarkdownZoomChange}
@@ -2103,7 +2116,7 @@ function WorkspacePanelContent({
             untitled={activeTab.untitled}
             canStartScreenshotSnip={canStartScreenshotSnip}
             isSlideDeck={activeMarkdownIsSlides}
-            markdownContent={activeTab.draft}
+            markdownContent={shownDraft}
             readSelectionLinks={() => onReadMarkdownSelectionLinks?.(activeTab.file.path) ?? []}
             onEnumerateHeadings={enumerateActiveMarkdownHeadings}
             onNumberHeadings={numberActiveMarkdownHeadings}
@@ -2143,7 +2156,7 @@ function WorkspacePanelContent({
                   <MarkdownPreviewMetadata file={activeTab.file} />
                   <MarkdownRenderer
                     mathMarkers={markdownPreferences}
-                    content={activeTab.draft}
+                    content={renderedMarkdownDraft}
                     baseFontSize={markdownPreferences.baseFontSize}
                     baseLineHeight={markdownPreferences.baseLineHeight}
                     documentPath={activeTab.file.path}
@@ -2298,7 +2311,7 @@ function WorkspacePanelContent({
               </div>
             </div>
           )}
-          <MarkdownStatusBar key={activeTab.id} content={activeTab.draft} selectedText={markdownSelectedText} trailing={<MarkdownDisplayZoom compact markdownBaseFontSize={markdownPreferences.baseFontSize} markdownZoom={markdownZoom} onMarkdownZoomChange={handleMarkdownZoomChange} />} collab={sharedStatus} />
+          <MarkdownStatusBar key={activeTab.id} content={shownDraft} selectedText={markdownSelectedText} trailing={<MarkdownDisplayZoom compact markdownBaseFontSize={markdownPreferences.baseFontSize} markdownZoom={markdownZoom} onMarkdownZoomChange={handleMarkdownZoomChange} />} collab={sharedStatus} />
           {markdownSlidesPresenting && activeMarkdownSlidesDeck ? (
             <MarkdownSlidesPresenter
               baseLineHeight={markdownPreferences.baseLineHeight}

@@ -15,11 +15,12 @@ import { EditorView } from "@codemirror/view";
 import { Editor } from "@tiptap/core";
 import { setLocalUser } from "../../src/lib/collab/awareness";
 import { bypassSuggestMode } from "../../src/lib/collab/suggestions/suggest-mode";
-import { createSuggestion, listSuggestions, resolveSuggestion } from "../../src/lib/collab/suggestions/model";
+import { createSuggestion, listSuggestions, resolveSuggestion, previewAcceptedText } from "../../src/lib/collab/suggestions/model";
 import { previewSuggestions } from "../../src/lib/collab/suggestions/codemirror";
 import { editorControllerFor, sharedCodeMirrorSource } from "../../src/lib/collab/bindings/react-codemirror";
 import { sharedVisualSource } from "../../src/lib/collab/bindings/react-visual";
 import { applyTextToShared } from "../../src/lib/collab/client/apply-text";
+import { editedTextIn } from "../../src/lib/collab/client/edited-text";
 import { suggestionsFor } from "../../src/lib/collab/client/suggestions";
 import { suggestAiOnSharedTab } from "../../src/lib/collab/client/suggestions-ai";
 import { createMarkdownExtensions } from "../../src/lib/tiptap-markdown";
@@ -131,7 +132,7 @@ test("a commenter sees no decide buttons and is forced into suggest mode: typing
     assert.equal(tab.harness.hub.getText(), text, "nothing reached the hub's content");
     assert.equal(view.state.doc.toString(), text);
     const mine = listSuggestions(tab.session.replica.annotations, { createdBy: "ada" });
-    assert.deepEqual(mine.map((record) => [record.baseQuote, record.replacement, record.actor.kind]).sort(), [["", " and more", "user"], ["Shared", "", "user"], ["", "X", "user"]].sort());
+    assert.deepEqual(mine.map((record) => [record.baseQuote, record.replacement, record.actor.kind]).sort(), [["", " and more", "user"], ["Shared", "X", "user"]].sort(), "deleting a word and typing there is one replacement");
     assert.equal(applyTextToShared({ id: "Shared/note.md" }, "Overwritten", { source: "ai", feature: "rewrite" }, { registry: tab.registry }).applied, false, "programmatic writes are refused");
   } finally {
     mounted.destroy();
@@ -238,6 +239,304 @@ test("overlays render in Visual on their own preview channel, with author labels
       editor.destroy();
       tab.close();
     }
+  }
+});
+
+test("Visual: a suggestion is edited where it is shown, by its author or an editor", async () => {
+  const text = "The quick brown fox.\n\nAnother paragraph.\n";
+  const tab = await sharedTab({ text });
+  const replica = tab.session.replica;
+  const editor = new Editor({ extensions: [...createMarkdownExtensions("Shared/note.md"), TiptapCollabHistory, TiptapChanges.configure({ documentPath: "Shared/note.md" })], content: "", contentType: "markdown" });
+  document.body.append(editor.view.dom);
+  const handle = sharedVisualSource(tab.session).attach(editor);
+  try {
+    const quick = text.indexOf("quick"), another = text.indexOf("Another");
+    createSuggestion(replica.annotations, { ytext: replica.ytext, start: quick, end: quick + 5, replacement: "slow", actor: { kind: "user", userId: "ada" }, id: "sg-own-visual" });
+    createSuggestion(replica.annotations, { ytext: replica.ytext, start: another, end: another + 7, replacement: "One more", actor: bobUser, id: "sg-bob-visual" });
+    const editable = () => [...editor.view.dom.querySelectorAll<HTMLElement>(".libera-change-editable")];
+    await waitFor(() => editor.view.dom.querySelectorAll(".libera-change-inserted").length === 2, 3000, "both suggestions");
+    assert.deepEqual(editable().map((element) => element.textContent), ["slow", "One more"], "an editor may change anyone's");
+
+    editable()[0].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    const field = editor.view.dom.querySelector<HTMLElement>(".libera-change-field")!;
+    assert.equal(field.textContent, "slow");
+    field.textContent = "slower";
+    field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    const own = () => listSuggestions(replica.annotations).find((record) => record.id === "sg-own-visual");
+    assert.equal(own()?.replacement, "slower");
+    await flush(200);
+    assert.ok(field.isConnected, "saving does not close the field");
+    field.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await waitFor(() => editable()[0]?.textContent === "slower", 3000, "the new text rendered");
+
+    // Someone else's suggestion takes the edit and stays theirs.
+    editable()[1].dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    const theirs = editor.view.dom.querySelector<HTMLElement>(".libera-change-field")!;
+    theirs.textContent = "Yet another";
+    theirs.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    const bobs = listSuggestions(replica.annotations).find((record) => record.id === "sg-bob-visual");
+    assert.deepEqual([bobs?.replacement, bobs?.createdBy], ["Yet another", "bob"]);
+    assert.equal(replica.text(), text, "content is untouched");
+  } finally {
+    handle.destroy();
+    editor.destroy();
+    tab.close();
+  }
+});
+
+test("Visual: each drawn piece of a suggestion is edited by itself, and text drawn with it by a suggestion of one's own", async () => {
+  const text = "The quick brown fox jumps over the lazy dog.\n\n- one\n- second point\n\nEnd.\n";
+  const tab = await sharedTab({ text });
+  const { replica } = tab.session;
+  const editor = new Editor({ extensions: [...createMarkdownExtensions("Shared/note.md"), TiptapCollabHistory, TiptapChanges.configure({ documentPath: "Shared/note.md" })], content: "", contentType: "markdown" });
+  document.body.append(editor.view.dom);
+  const handle = sharedVisualSource(tab.session).attach(editor);
+  const put = (id: string, find: string, replacement: string, groupId?: string) => createSuggestion(replica.annotations, { ytext: replica.ytext, start: text.indexOf(find), end: text.indexOf(find) + find.length, replacement, actor: bobUser, id, groupId });
+  const widget = (shown: string) => [...editor.view.dom.querySelectorAll<HTMLElement>(".libera-change-editable")].find((element) => element.textContent?.trim() === shown);
+  const type = async (shown: string, source: string, next: string) => {
+    await waitFor(() => !!widget(shown), 3000, `"${shown}" drawn`);
+    widget(shown)!.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    const field = editor.view.dom.querySelector<HTMLElement>(".libera-change-field")!;
+    assert.equal(field?.textContent, source);
+    field.textContent = next;
+    field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    field.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  };
+  const all = () => Object.fromEntries(listSuggestions(replica.annotations).map((record) => [record.id.startsWith("sg-bob") ? record.id : "own", [record.createdBy, record.baseQuote, record.replacement]]));
+  try {
+    put("sg-bob-list", "- second point\n", "- second point, longer\n- three\n");
+    put("sg-bob-a", "quick", "really **slow**", "run");
+    // Only the middle of a word is the suggestion's: the whole word is drawn as proposed.
+    put("sg-bob-b", "az", "on", "run");
+    await type(", longer", ", longer", ", much longer");
+    await type("three", "three", "3");
+    assert.deepEqual(all()["sg-bob-list"], ["bob", "- second point\n", "- second point, much longer\n- 3\n"]);
+    await type("really slow", "really **slow**", "really **sluggish**");
+    assert.deepEqual(all()["sg-bob-a"], ["bob", "quick", "really **sluggish**"]);
+    await type("lony", "lony", "loony");
+    assert.deepEqual(all()["sg-bob-b"], ["bob", "az", "oon"]);
+    assert.equal(Object.keys(all()).length, 3, "no suggestion of one's own was needed");
+    await flush(200); // jsdom cannot find the redrawn element under the pointer, as a browser does
+    await type("loony", "loony", "loonies");
+    assert.equal(replica.text(), text, "content is untouched");
+    assert.equal(previewAcceptedText(replica.ytext, replica.annotations).text, "The really **sluggish** brown fox jumps over the loonies dog.\n\n- one\n- second point, much longer\n- 3\n\nEnd.\n");
+    assert.deepEqual(all()["sg-bob-b"][0], "bob");
+  } finally {
+    handle.destroy();
+    editor.destroy();
+    tab.close();
+  }
+});
+
+test("Visual: the comment review leaves a note its reader may not edit read-only", async () => {
+  const { useTiptapReview } = await import("../../src/components/libera/use-editor-review");
+  const editor = new Editor({ extensions: createMarkdownExtensions("Shared/note.md"), content: "Text", contentType: "markdown", editable: false });
+  document.body.append(editor.view.dom);
+  const lastValue = { current: "Text" };
+  const Probe = () => { useTiptapReview(editor, lastValue, () => "Text", () => {}); return null; };
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  await act(async () => { root.render(createElement(Probe)); });
+  assert.equal(editor.isEditable, false);
+  await act(async () => { root.unmount(); });
+  assert.equal(editor.isEditable, false);
+  editor.destroy();
+});
+
+/** The Suggestions tab's display buttons for a session. */
+async function displayButtons(session: Parameters<typeof sharedVisualSource>[0]) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const { SuggestionsPanel } = await import("../../src/components/libera/collab/suggestions");
+  await act(async () => root.render(createElement(SuggestionsPanel, { session })));
+  const button = (display: string) => host.querySelector<HTMLButtonElement>(`[data-display="${display}"]`)!;
+  return {
+    button,
+    show: (display: "changes" | "edited") => act(async () => { button(display).click(); }),
+    async close() { await act(async () => root.unmount()); host.remove(); },
+  };
+}
+
+test("Source: the edited preview is typed in like any text, by an editor and a commenter, and never changes the shared text while suggesting", async () => {
+  const text = "The quick brown fox.\nSecond line.\n";
+  for (const role of ["editor", "commenter"] as const) {
+    const tab = await sharedTab({ text, role });
+    const { replica } = tab.session;
+    const remote = tab.harness.replica();
+    const buttons = await displayButtons(tab.session);
+    let mounted = mountCodeMirror(tab.session, tab.registry);
+    try {
+      await remote.whenAttached();
+      createSuggestion(remote.annotations, { ytext: remote.ytext, start: 4, end: 9, replacement: "slow", actor: bobUser, id: "sg-bob-edit" });
+      await waitFor(() => listSuggestions(replica.annotations).length === 1, 3000, "Bob's suggestion");
+      mounted.destroy();
+      const controls = editorControllerFor(replica);
+      if (role === "editor") controls.setSuggesting(true);
+      await buttons.show("edited");
+      assert.equal(buttons.button("edited").getAttribute("aria-pressed"), "true");
+      mounted = mountCodeMirror(tab.session, tab.registry);
+      const view = mounted.view;
+      assert.equal(view.state.doc.toString(), "The slow brown fox.\nSecond line.\n");
+      assert.equal(view.contentDOM.querySelectorAll("[class*=cm-collab-suggestion]").length, 0, "plain text: no originals, authors or buttons");
+      assert.deepEqual([view.state.readOnly, controls.getSnapshot().canSuggest, controls.getSnapshot().suggesting], [false, true, true]);
+
+      view.dispatch({ changes: { from: 14, insert: " red" }, selection: { anchor: 18 }, userEvent: "input.type" });
+      const mine = () => listSuggestions(replica.annotations).filter((record) => record.createdBy === "ada");
+      assert.deepEqual(mine().map((record) => [record.baseQuote, record.replacement]), [["", " red"]]);
+      // Inside Bob's word: an editor changes it, a commenter's edit comes back out.
+      view.dispatch({ changes: { from: 7, insert: "ooo" }, userEvent: "input.type" });
+      await flush();
+      const bobs = listSuggestions(replica.annotations).find((record) => record.id === "sg-bob-edit")!;
+      assert.deepEqual([bobs.replacement, bobs.createdBy], [role === "editor" ? "sloooow" : "slow", "bob"]);
+      const shown = role === "editor" ? "The sloooow brown red fox." : "The slow brown red fox.";
+      assert.equal(view.state.doc.line(1).text, shown);
+      assert.equal(replica.text(), text, "content is untouched");
+
+      // A collaborator's edit arrives in it.
+      remote.ytext.insert(remote.ytext.length - 1, " End.");
+      await waitFor(() => view.state.doc.line(2).text === "Second line. End.", 3000, "the collaborator's edit");
+      assert.equal(view.state.doc.line(1).text, shown);
+
+      // Undo takes back this window's edits only.
+      const undo = () => view.contentDOM.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "z", code: "KeyZ", ctrlKey: true, bubbles: true, cancelable: true }));
+      for (let step = 0; step < 4; step++) undo();
+      assert.equal(view.state.doc.toString(), "The slow brown fox.\nSecond line. End.\n");
+      assert.deepEqual(mine(), []);
+
+      // Image insertion, review results: they go where the user is typing.
+      const shownText = view.state.doc.toString();
+      const applied = applyTextToShared({ id: "Shared/note.md" }, shownText.replace("fox", "wolf"), { source: "paste" }, { base: shownText, registry: tab.registry });
+      assert.equal(applied.applied, true);
+      assert.equal(view.state.doc.line(1).text, "The slow brown wolf.");
+      assert.deepEqual(mine().map((record) => [record.baseQuote, record.replacement]), [["fox", "wolf"]]);
+      assert.equal(replica.text(), "The quick brown fox.\nSecond line. End.\n");
+
+      mounted.destroy();
+      await buttons.show("changes");
+      mounted = mountCodeMirror(tab.session, tab.registry);
+      await waitFor(() => previewSuggestions(mounted.view.state).length === 2, 3000, "both as changes again");
+      assert.equal(mounted.view.state.doc.toString(), replica.text());
+    } finally {
+      await buttons.close();
+      mounted.destroy();
+      tab.close();
+    }
+  }
+});
+
+test("Source: AI results in the edited preview are AI suggestions in its offsets, and Suggesting off edits the text itself", async () => {
+  const text = "one two three\n";
+  const tab = await sharedTab({ text });
+  const { replica } = tab.session;
+  createSuggestion(replica.annotations, { ytext: replica.ytext, start: 0, end: 3, replacement: "number one", actor: bobUser, id: "sg-bob-first" });
+  const buttons = await displayButtons(tab.session);
+  await buttons.show("edited");
+  const mounted = mountCodeMirror(tab.session, tab.registry);
+  try {
+    const { view } = mounted, shown = "number one two three\n";
+    assert.equal(view.state.doc.toString(), shown);
+    const result = suggestAiOnSharedTab(tab.registry, "Shared/note.md", shown, { start: 11, end: 14, before: "two", after: "2" }, "rewrite");
+    assert.equal(result?.ok, true);
+    assert.equal(view.state.doc.toString(), "number one 2 three\n");
+    const ai = listSuggestions(replica.annotations).find((record) => record.actor.kind === "ai")!;
+    assert.deepEqual([ai.baseQuote, ai.replacement, ai.createdBy], ["two", "2", "ada"]);
+
+    view.dispatch({ changes: { from: 18, insert: " four" }, userEvent: "input.type" });
+    assert.equal(replica.text(), "one two three four\n");
+    assert.equal(listSuggestions(replica.annotations).length, 2);
+    assert.equal(view.state.doc.toString(), "number one 2 three four\n");
+  } finally {
+    await buttons.close();
+    mounted.destroy();
+    tab.close();
+  }
+});
+
+test("Source: emptying someone else's insertion in the edited preview rejects it, and a comment there is anchored in the shared text", async () => {
+  const text = "one two three\n";
+  const api = recordingApi();
+  const tab = await sharedTab({ text, api });
+  const { replica } = tab.session;
+  createSuggestion(replica.annotations, { ytext: replica.ytext, start: 3, end: 3, replacement: " and", actor: bobUser, id: "sg-bob-ins" });
+  const buttons = await displayButtons(tab.session);
+  editorControllerFor(replica).setSuggesting(true);
+  await buttons.show("edited");
+  const mounted = mountCodeMirror(tab.session, tab.registry);
+  try {
+    const { view } = mounted;
+    assert.equal(view.state.doc.toString(), "one and two three\n");
+    const edited = editedTextIn(view)!;
+    assert.deepEqual(edited.toShared({ start: 8, end: 11 }), { start: 4, end: 7 });
+    assert.equal(suggestionsFor(tab.session).reveal("sg-bob-ins"), true);
+    assert.deepEqual([view.state.selection.main.from, view.state.selection.main.to], [3, 7], "the list shows the suggestion's text");
+
+    view.dispatch({ changes: { from: 3, to: 7 }, userEvent: "delete.backward" });
+    await waitFor(() => api.decisions.length === 1, 2000, "the rejection");
+    assert.deepEqual(api.decisions[0].decisions, [{ suggestionId: "sg-bob-ins", decision: "reject" }]);
+    assert.equal(view.state.doc.toString(), text);
+    assert.equal(replica.text(), text);
+  } finally {
+    await buttons.close();
+    mounted.destroy();
+    tab.close();
+  }
+});
+
+test("the edited preview says where typing goes and switches Suggesting", async () => {
+  for (const role of ["editor", "commenter"] as const) {
+    const tab = await sharedTab({ text: "one two\n", role });
+    const buttons = await displayButtons(tab.session);
+    try {
+      const controls = editorControllerFor(tab.session.replica);
+      const box = () => document.querySelector<HTMLInputElement>("input[data-suggest-edits]");
+      const note = () => document.querySelector(".libera-suggestion-display + [role=status]")?.textContent ?? "";
+      assert.equal(box(), null, "only the preview needs it");
+      await buttons.show("edited");
+      assert.deepEqual([box()?.checked, box()?.disabled], role === "editor" ? [false, false] : [true, true]);
+      if (role === "editor") {
+        assert.match(note(), /change the document itself/);
+        await act(async () => { box()!.click(); });
+        assert.equal(controls.getSnapshot().suggesting, true);
+      }
+      assert.match(note(), /become suggestions/);
+    } finally {
+      await buttons.close();
+      tab.close();
+    }
+  }
+});
+
+test("Visual: the edited preview is typed in like any note, with undo", async () => {
+  const text = "The quick brown fox.\n\nAnother paragraph.\n";
+  const tab = await sharedTab({ text, role: "commenter" });
+  const { replica } = tab.session;
+  createSuggestion(replica.annotations, { ytext: replica.ytext, start: 4, end: 9, replacement: "**slow**", actor: { kind: "user", userId: "ada" }, id: "sg-ada-bold" });
+  const buttons = await displayButtons(tab.session);
+  await buttons.show("edited");
+  const editor = new Editor({ extensions: [...createMarkdownExtensions("Shared/note.md"), TiptapCollabHistory, TiptapChanges.configure({ documentPath: "Shared/note.md" })], content: "", contentType: "markdown" });
+  document.body.append(editor.view.dom);
+  const handle = sharedVisualSource(tab.session).attach(editor);
+  try {
+    assert.equal(editor.state.doc.textContent, "The slow brown fox.Another paragraph.");
+    assert.equal(editor.view.dom.querySelector("strong")?.textContent, "slow");
+    assert.equal(editor.isEditable, true, "a commenter may type here: it becomes suggestions");
+    editor.commands.insertContentAt(editor.state.doc.child(0).nodeSize - 1, " Again.");
+    handle.bridge.flush();
+    editor.commands.insertContentAt(9, "er");
+    handle.bridge.flush();
+    assert.equal(editor.getMarkdown().trim(), "The **slower** brown fox. Again.\n\nAnother paragraph.");
+    assert.equal(replica.text(), text, "content is untouched");
+    assert.deepEqual(listSuggestions(replica.annotations).map((record) => [record.baseQuote, record.replacement]).sort(), [["", " Again."], ["quick", "**slower**"]]);
+    assert.deepEqual(handle.bridge.verify(), []);
+    while (editor.can().undo()) editor.commands.undo();
+    assert.equal(editor.state.doc.textContent, "The slow brown fox.Another paragraph.");
+    assert.deepEqual(listSuggestions(replica.annotations).map((record) => record.replacement), ["**slow**"]);
+  } finally {
+    await buttons.close();
+    handle.destroy();
+    editor.destroy();
+    tab.close();
   }
 });
 
@@ -438,12 +737,14 @@ test("the Suggestions panel lists, filters, groups, steps with the keyboard and 
     assert.deepEqual(cards().map((card) => card.querySelector('[data-testid="suggestion-author"]')?.textContent), ["Ada", "Bob", "AI · on behalf of Bob"]);
     assert.match(cards()[2].textContent ?? "", /2 linked changes/);
 
-    // Author-only actions: Withdraw and Edit on Ada's own suggestion only.
-    assert.ok(cards()[0].querySelector('[data-action="withdraw"]') && cards()[0].querySelector('[data-action="edit"]'));
-    assert.equal(cards()[1].querySelector('[data-action="withdraw"]'), null);
-    assert.equal(cards()[1].querySelector('[data-action="edit"]'), null);
+    // Withdraw on Ada's own suggestion only; an editor may also edit Bob's, but not a linked pair as one.
+    const offers = (action: string) => cards().map((card) => !!card.querySelector(`[data-action="${action}"]`));
+    assert.deepEqual(offers("withdraw"), [true, false, false]);
+    assert.deepEqual(offers("edit"), [true, true, false]);
     assert.deepEqual(controller.withdraw("sg-panel-bob-1"), [{ ok: false, reason: "not-owner" }], "the model refuses others' suggestions too");
-    assert.equal(controller.edit("sg-panel-bob-1", "Hacked.").ok, false);
+    assert.equal(controller.edit("sg-panel-bob-1", "Two!").ok, true);
+    const edited = listSuggestions(tab.session.replica.annotations).find((record) => record.id === "sg-panel-bob-1");
+    assert.deepEqual([edited?.replacement, edited?.createdBy], ["Two!", "bob"], "it stays Bob's");
 
     // Filters: AI only, then Bob (his own and his AI's).
     const chooseAuthor = async (label: string) => {
@@ -493,7 +794,7 @@ test("the Suggestions panel lists, filters, groups, steps with the keyboard and 
 
     // Edit my suggestion, then withdraw it.
     await act(async () => { cards()[0].querySelector<HTMLButtonElement>('[data-action="edit"]')!.click(); });
-    const box = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit your suggestion"]')!;
+    const box = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit suggestion"]')!;
     await typeInto(box, "Una.");
     await act(async () => { box.form!.requestSubmit(); });
     await settle(10);

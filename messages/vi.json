@@ -915,6 +915,17 @@
         "reviewsWaiting": "Rà soát đang chờ bạn"
       },
       "suggestionsPanel": {
+        "display": {
+          "label": "Cách hiển thị đề xuất",
+          "changes": "Hiện thay đổi",
+          "changesHint": "Hiện cả văn bản gốc và các chỉnh sửa được đề xuất",
+          "edited": "Xem bản đã sửa",
+          "editedHint": "Đọc và sửa tệp như thể mọi đề xuất đang mở đã được chấp nhận",
+          "editedNote": "Hiển thị như thể mọi đề xuất đang mở đã được chấp nhận (bỏ qua đề xuất đã lỗi thời). Cứ gõ như bình thường.",
+          "editedSuggest": "Biến chỉnh sửa của tôi thành đề xuất",
+          "editedDirectNote": "Chỉnh sửa ngoài phần văn bản đề xuất sẽ thay đổi chính tài liệu.",
+          "editedSuggestNote": "Chỉnh sửa của bạn trở thành đề xuất để người khác chấp nhận hoặc từ chối."
+        },
         "title": "Đề xuất",
         "status": {
           "accepting": "Đang chấp nhận…",
@@ -938,7 +949,7 @@
         "targetRemoved": "Văn bản mà đề xuất này dành cho đã bị xóa.",
         "nowText": "Hiện tại: <q>{text}</q>",
         "emptyText": "(trống)",
-        "editYourSuggestion": "Chỉnh sửa đề xuất của bạn",
+        "editYourSuggestion": "Sửa đề xuất",
         "accept": "Chấp nhận",
         "reject": "Từ chối",
         "withdraw": "Rút lại",
@@ -3811,6 +3822,8 @@
           "suggestingOnTitle": "Gõ sẽ tạo đề xuất. Nhấp để chỉnh sửa trực tiếp.",
           "suggestingOffTitle": "Biến chỉnh sửa của bạn thành đề xuất để người khác chấp nhận hoặc từ chối.",
           "suggesting": "Đề xuất",
+          "previewingEdited": "Đang xem bản đã sửa",
+          "previewingEditedTitle": "Tệp được hiển thị với các đề xuất đã chấp nhận và bạn có thể sửa trực tiếp. Nhấp để hiện lại các thay đổi.",
           "fileDeleted": "Tệp này đã bị xóa. Văn bản cục bộ của bạn được giữ lại ở đây để khôi phục.",
           "exportText": "Xuất văn bản",
           "updateRequired": "Cần cập nhật"

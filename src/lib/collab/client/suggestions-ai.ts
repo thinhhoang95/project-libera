@@ -17,7 +17,8 @@ import { Facet } from "@codemirror/state";
 import type { AiFeature } from "../protocol/actor";
 import type { SnapshotEdit } from "../suggestions/model";
 import type { SharedDocRegistry } from "./registry";
-import { suggestionsFor, type AiSuggestionHint, type CreateSuggestionsResult } from "./suggestions";
+import { suggesterFor } from "./edited-text";
+import type { AiSuggestionHint, CreateSuggestionsResult } from "./suggestions";
 
 export interface SharedSuggester {
   canSuggest(): boolean;
@@ -31,11 +32,11 @@ export const sharedSuggester = Facet.define<SharedSuggester, SharedSuggester | n
 /**
  * The Source-mode AI routes on a tab: null when the tab is not (yet) a
  * shared document, so the caller takes its regular draft path. `edit` is in
- * offsets of `base`, the draft the AI was given.
+ * offsets of `base`, the text the AI was given: what the tab's editors show.
  */
 export function suggestAiOnSharedTab(registry: SharedDocRegistry, tabId: string, base: string, edit: SnapshotEdit, feature: AiFeature): CreateSuggestionsResult | null {
   const session = registry.sessionForTab(tabId);
-  return session ? suggestionsFor(session).suggestAi(base, [edit], { feature }) : null;
+  return session ? suggesterFor(session).suggestAi(base, [edit], { feature }) : null;
 }
 
 /** What to tell the user after an AI suggestion was (or was not) created; null when nothing needs saying. */

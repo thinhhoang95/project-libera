@@ -102,13 +102,17 @@ export function applyTextToYText(ytext: Y.Text, nextText: string, provenance: Pr
 export function applyTextToSession(session: SharedDocSession, nextText: string, provenance: Provenance, base?: string): ApplySharedResult {
   const { replica } = session;
   if (!replica.getSnapshot().attached) return { applied: false, reason: "not-ready" };
-  if (!replica.canEditContent()) return { applied: false, reason: "read-only" };
   // Its own undo step in whichever editor undoes it: Undo removes exactly
   // this feature's result, not the typing just before or after it (M1.11).
   const scope = undoScopeFor(session);
+  if (!(scope.canEdit?.() ?? replica.canEditContent())) return { applied: false, reason: "read-only" };
   scope.flush?.();
   scope.undoManager.stopCapturing();
-  const edits = applyTextToYText(replica.ytext, nextText, provenance, { base, origin: scope.origin });
+  const edits = applyTextToYText(scope.ytext ?? replica.ytext, nextText, provenance, {
+    // A text without a base was derived from the shared one, not from the edited file the editors show.
+    base: base ?? (scope.ytext ? replica.ytext.toString() : undefined),
+    origin: scope.origin,
+  });
   scope.undoManager.stopCapturing();
   return edits.length ? { applied: true, edits } : { applied: false, reason: "unchanged" };
 }

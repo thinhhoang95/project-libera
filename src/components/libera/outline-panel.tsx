@@ -25,6 +25,8 @@ import { scrollTextareaToOffset } from "@/lib/textarea-position";
 import { MARKDOWN_OUTLINE_NAVIGATE_EVENT, type MarkdownOutlineNavigateDetail } from "@/lib/markdown-outline-navigation";
 import type { MathMarkerSettings } from "@/lib/math-markers";
 import type { LiberaFileNode } from "@/lib/types";
+import { editedTextFor } from "@/lib/collab/client/edited-text";
+import { getSharedDocRegistry } from "@/lib/collab/client/registry";
 import { useLiveMarkdownLine } from "./live-reading-position";
 
 type OutlinePanelProps = {
@@ -622,9 +624,12 @@ function MarkdownOutline({
         return;
       }
 
+      // The outline is of the shared text; its editor may show the edited file.
+      const edited = editedTextFor(getSharedDocRegistry().sessionForTab(activeTab.id));
+      const offset = edited?.fromShared({ start: heading.offset, end: heading.offset }).start ?? heading.offset;
       textarea.focus();
-      textarea.setSelectionRange(heading.offset, heading.offset);
-      scrollTextareaToOffset(textarea, heading.offset, { block: "start" });
+      textarea.setSelectionRange(offset, offset);
+      scrollTextareaToOffset(textarea, offset, { block: "start" });
     });
   }
 

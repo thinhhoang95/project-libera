@@ -8,6 +8,20 @@ import { ySyncFacet } from "y-codemirror.next";
  * CodeMirror's local history, the shared tab's Y.UndoManager, and suggest
  * mode's undo manager for its annotations. */
 
+/**
+ * The undo history an editor binding uses: its Y.UndoManager, or the edited
+ * file's (suggestions/edited-text.ts), which undoes more than the text shown
+ * and returns the offset the caret belongs at.
+ */
+export interface TextHistory {
+  readonly undoStack: readonly unknown[];
+  undo(): unknown;
+  redo(): unknown;
+  canUndo(): boolean;
+  canRedo(): boolean;
+  stopCapturing(): void;
+}
+
 /** Other undo managers that must not merge across a widget edit (suggest mode's). */
 export const undoBoundaries = Facet.define<() => void>();
 

@@ -8,6 +8,8 @@ import { collabExtension, dispatchAiEdit } from "../../src/lib/collab/bindings/c
 import { nextSuggestion, previewGroups, previewSuggestions, previousSuggestion, suggestionPreview, type SuggestionGroupRef } from "../../src/lib/collab/suggestions/codemirror";
 import { createSuggestion, getSuggestion, listSuggestions, resolveSuggestion } from "../../src/lib/collab/suggestions/model";
 import { planSuggestOps, suggestMode } from "../../src/lib/collab/suggestions/suggest-mode";
+import { lastWordStart } from "../../src/lib/collab/suggestions/inline-editor";
+import { changedRange, editedPart, openVisualSuggestionEdit, sourceOffsetOfRendered } from "../../src/lib/collab/suggestions/visual-inline-edit";
 import type { Actor, SuggestionRecord } from "../../src/lib/collab/protocol";
 
 const alice: Extract<Actor, { kind: "user" }> = { kind: "user", userId: "alice" };
@@ -122,7 +124,7 @@ test("suggest mode turns typing into overlay suggestions and leaves content unto
   let ids = 0;
   const suggest = suggestMode({ ytext, annotations, actor: alice, enabled: true, makeId: () => `m${++ids}`, now: () => 100 });
   cleanup.push(() => { binding.destroy(); suggest.destroy(); });
-  const view = mount(ytext, [binding.extension, suggest.extension, suggestionPreview({ ytext, annotations, author, localUserId: "alice" })]);
+  const view = mount(ytext, [binding.extension, suggest.extension, suggestionPreview({ ytext, annotations, author })]);
   const type = (from: number, text: string, to = from) => view.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: "input.type" });
   const records = () => listSuggestions(annotations).map((record) => [record.id, record.baseQuote, record.replacement, record.status]);
 
@@ -161,8 +163,9 @@ test("suggest mode turns typing into overlay suggestions and leaves content unto
 
   // Your own pending replacement is editable in place.
   await flush();
-  const widget = [...view.contentDOM.querySelectorAll<HTMLElement>(".cm-collab-suggestion-inserted")].find((element) => element.textContent === "Je")!;
-  assert.equal(widget.contentEditable, "true");
+  const widget = [...view.contentDOM.querySelectorAll<HTMLElement>(".cm-collab-suggestion-text")].find((element) => element.textContent === "Je")!;
+  assert.ok(widget.hasAttribute("contenteditable"));
+  assert.equal(widget.closest<HTMLElement>(".cm-collab-suggestion-inserted")?.contentEditable, "false", "an editing host of its own, not part of the editor's");
   widget.textContent = "Jello";
   widget.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
   assert.equal(getSuggestion(annotations, "m3")?.replacement, "Jello");
@@ -188,7 +191,7 @@ test("a commenter's editor is always in suggest mode and never extends someone e
   createSuggestion(annotations, { ytext, start: 6, end: 6, replacement: " fine", actor: bob, id: "bob-1" });
   const suggest = suggestMode({ ytext, annotations, actor: alice, forced: true, makeId: () => "alice-1" });
   cleanup.push(() => suggest.destroy());
-  const view = mount(ytext, [suggest.extension, suggestionPreview({ ytext, annotations, author, localUserId: "alice" })]);
+  const view = mount(ytext, [suggest.extension, suggestionPreview({ ytext, annotations, author })]);
   suggest.setEnabled(view, false);
   assert.equal(suggest.isEnabled(view.state), true);
   view.dispatch({ changes: { from: 6, insert: " nice" }, userEvent: "input.type" });
@@ -196,8 +199,8 @@ test("a commenter's editor is always in suggest mode and never extends someone e
   assert.equal(getSuggestion(annotations, "bob-1")?.replacement, " fine");
   assert.deepEqual([getSuggestion(annotations, "alice-1")?.replacement, getSuggestion(annotations, "alice-1")?.createdBy], [" nice", "alice"]);
   assert.ok(view.dom.classList.contains("cm-collab-suggesting"));
-  const bobWidget = [...view.contentDOM.querySelectorAll<HTMLElement>(".cm-collab-suggestion-inserted")].find((element) => element.textContent === " fine");
-  assert.equal(bobWidget?.contentEditable, "false", "only the author may edit a suggestion in place");
+  const bobWidget = [...view.contentDOM.querySelectorAll<HTMLElement>(".cm-collab-suggestion-text")].find((element) => element.textContent === " fine")!;
+  assert.equal(bobWidget.hasAttribute("contenteditable"), false, "only the author may edit a suggestion in place");
 });
 
 test("planSuggestOps handles forward deletes and discards emptied insertions", () => {
@@ -209,4 +212,114 @@ test("planSuggestOps handles forward deletes and discards emptied insertions", (
   assert.deepEqual(forward, { ops: [{ kind: "rerange", id: "p", start: 2, end: 3, replacement: "X" }], cursor: 3 });
   const fresh = planSuggestOps([{ from: 4, to: 5, insert: "" }], [], { actor: alice, forward: true, ai: false });
   assert.deepEqual(fresh.cursor, 5);
+});
+
+test("planSuggestOps keeps one suggestion for one edit", () => {
+  const { ytext, annotations } = setup("one two three four");
+  const own = (start: number, end: number, replacement: string, id: string) => resolveSuggestion(ytext, createSuggestion(annotations, { ytext, start, end, replacement, actor: alice, id }));
+  const plan = (change: { from: number; to: number; insert: string }, items: ReturnType<typeof own>[], more: { forward?: boolean; trim?: "char" | "word" | null } = {}) => planSuggestOps([change], items, { actor: alice, forward: false, ai: false, ...more });
+
+  // Deleting a word and typing another replaces it.
+  const deleted = own(4, 7, "", "del");
+  assert.deepEqual(plan({ from: 4, to: 4, insert: "2" }, [deleted]).ops, [{ kind: "replace", id: "del", replacement: "2" }]);
+  // Backspace by word takes the last word of the suggested text, not all of it.
+  const words = own(14, 14, "big blue ", "words");
+  assert.deepEqual(plan({ from: 8, to: 14, insert: "" }, [words], { trim: "word" }).ops, [{ kind: "replace", id: "words", replacement: "big blue ".slice(0, lastWordStart("big blue ")) }]);
+  // Typing over a selection takes your suggestions inside it into the new one.
+  const merged = plan({ from: 3, to: 15, insert: "!" }, [deleted, words]).ops;
+  assert.equal(merged.filter((op) => op.kind === "discard").length, 1);
+  assert.deepEqual(merged.at(-1), { kind: "rerange", id: "del", start: 3, end: 15, replacement: "!" });
+});
+
+test("your suggested text is edited in its own field: typing, a new line, undo, and emptying it", async () => {
+  const { ytext, annotations } = setup("The cat sat.\nEnd.\n");
+  createSuggestion(annotations, { ytext, start: 4, end: 7, replacement: "dog", actor: alice, id: "own" });
+  createSuggestion(annotations, { ytext, start: 11, end: 11, replacement: " down", actor: alice, id: "ins" });
+  const suggest = suggestMode({ ytext, annotations, actor: alice, enabled: true });
+  cleanup.push(() => suggest.destroy());
+  const view = mount(ytext, [suggest.extension, suggestionPreview({ ytext, annotations, author })]);
+  const field = (id: string) => view.contentDOM.querySelector<HTMLElement>(`[data-suggestion-id="${id}"] .cm-collab-suggestion-text, .cm-collab-suggestion-text[data-suggestion-id="${id}"]`)!;
+  const input = (element: HTMLElement, text: string) => {
+    element.textContent = text;
+    element.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  };
+  const caret = (element: HTMLElement, offset: number) => {
+    element.focus();
+    document.getSelection()!.collapse(element.firstChild, offset);
+  };
+
+  const own = field("own");
+  caret(own, 1);
+  input(own, "doog");
+  assert.equal(getSuggestion(annotations, "own")?.replacement, "doog");
+  await flush();
+  assert.equal(field("own"), own, "the field is kept while it is edited, so the caret is too");
+
+  caret(own, 2);
+  own.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(getSuggestion(annotations, "own")?.replacement, "do\nog");
+  suggest.undoManager.undo();
+  await flush();
+  assert.notEqual(getSuggestion(annotations, "own")?.replacement, "do\nog");
+  assert.equal(field("own").textContent, getSuggestion(annotations, "own")?.replacement, "undo shows in the field");
+
+  // Emptied, a replacement still deletes its text; an insertion is no suggestion any more.
+  input(field("own"), "");
+  assert.equal(getSuggestion(annotations, "own")?.replacement, "");
+  input(field("ins"), "");
+  assert.equal(getSuggestion(annotations, "ins"), null);
+  assert.equal(ytext.toString(), "The cat sat.\nEnd.\n", "content is untouched");
+  assert.equal(view.state.doc.toString(), ytext.toString());
+});
+
+test("sourceOffsetOfRendered finds the clicked character in the Markdown", () => {
+  assert.equal(sourceOffsetOfRendered("slow red", "slow red", 3), 3);
+  assert.equal(sourceOffsetOfRendered("- third item, longer\n- fourth item", "fourth item", 2), 25);
+  assert.equal(sourceOffsetOfRendered("a **bold** word", "a bold word", 4), 6);
+  assert.equal(sourceOffsetOfRendered("abc", "", 0), 0);
+});
+
+test("an edit of a drawn passage goes to the suggestion it is in, or to none", () => {
+  const parts = [{ text: "a ", editable: false }, { text: "new", editable: true }, { text: " and ", editable: false }, { text: "old", editable: true }];
+  assert.deepEqual(editedPart(parts, "a newer and old"), { index: 1, text: "newer" });
+  assert.deepEqual(editedPart(parts, "a  new and old"), { index: 1, text: " new" }, "a repeated character counts as the suggestion's where it can");
+  assert.deepEqual(editedPart(parts, "a new and "), { index: 3, text: "" });
+  assert.equal(editedPart(parts, "the new and old"), null);
+  assert.equal(editedPart(parts, "a net old"), null);
+  assert.deepEqual(changedRange("aab", "aaab"), { from: 2, to: 2, insert: "a" });
+  assert.deepEqual(changedRange("aab", "aaab", true), { from: 0, to: 0, insert: "a" });
+});
+
+test("a line of proposed text is edited inside the element that shows it; several lines get a box", () => {
+  const item = document.createElement("li");
+  item.innerHTML = "<p>fourth item</p>";
+  document.body.append(item);
+  const open = (text: string) => openVisualSuggestionEdit({ widget: item, widgets: [item], event: new dom.window.MouseEvent("click") as unknown as MouseEvent, text, onInput: () => {}, onClose: () => {} });
+  open("fourth item");
+  const field = item.querySelector<HTMLElement>("p > [role=textbox]")!;
+  field.textContent = "last item";
+  field.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  assert.equal(item.innerHTML, "<p>last item</p>", "it reads as typed until it is drawn again");
+  open("- one\n- two");
+  assert.equal(item.querySelector("textarea")?.value, "- one\n- two");
+  item.remove();
+});
+
+test("the Visual field saves as you type and gives the rendered text back when it closes", () => {
+  const paragraph = document.createElement("p");
+  const widget = document.createElement("span");
+  const other = document.createElement("span");
+  widget.innerHTML = "a <strong>bold</strong> word";
+  paragraph.append(widget, other);
+  document.body.append(paragraph);
+  const saved: string[] = [], closed: string[] = [];
+  const isOpen = openVisualSuggestionEdit({ widget, widgets: [widget, other], event: new dom.window.MouseEvent("mousedown") as unknown as MouseEvent, text: "a **bold** word", onInput: (text) => saved.push(text), onClose: (text) => closed.push(text) });
+  const field = widget.querySelector<HTMLElement>("[role=textbox]")!;
+  assert.deepEqual([field.textContent, document.activeElement === field, other.hidden, isOpen()], ["a **bold** word", true, true, true]);
+  field.textContent = "a **bolder** word";
+  field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  field.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  assert.deepEqual([saved, closed, isOpen(), other.hidden], [["a **bolder** word"], ["a **bolder** word"], false, false]);
+  assert.equal(widget.innerHTML, "a <strong>bold</strong> word");
+  paragraph.remove();
 });
