@@ -46,6 +46,28 @@ test("the registry keeps one replica per document across the tab and two panels"
   }
 });
 
+test("closing the last tab while the host is replaced keeps what was typed until the new one has it", async () => {
+  const harness = createHarness({ text: "shared text" });
+  try {
+    const { registry, ports, emit } = harness.registry();
+    await registry.bindTab("Shared/note.md", "Shared/note.md");
+    const { replica } = registry.sessionForTab("Shared/note.md")!;
+    await replica.whenAttached();
+    emit({ t: "host-down", generation: 1 });
+    replica.ytext.insert(0, "Typed meanwhile: ");
+    registry.releaseTab("Shared/note.md");
+    assert.equal(replica.isDestroyed, false);
+    assert.equal(replica.awareness.getLocalState(), null, "the tab is closed for everyone else");
+    emit({ t: "host-ready", generation: 2 });
+    await waitFor(() => harness.hub.getText() === "Typed meanwhile: shared text", 3000, "the edit at the new host");
+    await waitFor(() => replica.isDestroyed, 3000, "then it closes");
+    assert.equal(registry.session("d1"), null);
+    assert.equal(ports.at(-1)!.closed, true);
+  } finally {
+    harness.close();
+  }
+});
+
 test("resolution is cached, including 'not shared', until host events invalidate it", async () => {
   const harness = createHarness();
   try {

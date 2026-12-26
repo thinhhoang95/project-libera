@@ -11,6 +11,8 @@
 import type { Editor } from "@tiptap/core";
 import { Fragment, type Node as ProseMirrorNode, type Schema } from "@tiptap/pm/model";
 import { reviewBlocks } from "../../markdown-review";
+import { citationFrontMatterEnd } from "../../references/citation-syntax";
+import { FRONT_MATTER_NODE_NAME } from "../../tiptap-front-matter";
 
 export type TileKind = "gap" | "block" | "dirty";
 
@@ -149,7 +151,13 @@ export function repairEditorDocument(editor: Editor) {
   editor.view.dispatch(editor.state.tr.replaceWith(0, doc.content.size, repaired.content).setMeta("addToHistory", false).setMeta("preventUpdate", true));
 }
 
+/** Metadata right after the opening line, which a note that starts with a rule does not have. */
+const FRONT_MATTER_START = /^---[ \t]*\r?\n(?:#[^\n]*\n)*[\w"'-][^\n:]*:/;
+
 function parseBlocks(text: string, offset: number): SourceBlock[] {
+  // YAML front matter at the start of a note is one block of its own (tiptap-front-matter.ts), which remark does not know.
+  const matter = offset === 0 && FRONT_MATTER_START.test(text) ? citationFrontMatterEnd(text) : 0;
+  if (matter) return [{ start: 0, end: matter, type: FRONT_MATTER_NODE_NAME }, ...parseBlocks(text.slice(matter), matter)];
   return reviewBlocks(text).map((block) => ({ start: block.start + offset, end: block.end + offset, type: block.type }));
 }
 
@@ -269,6 +277,7 @@ export function nodeMatchesBlock(node: ProseMirrorNode, type: string, text: stri
     case "blockMath": return type === "math" || type === "paragraph";
     case "footnoteDefinition": return type === "footnoteDefinition";
     case "image": return type === "paragraph";
+    case FRONT_MATTER_NODE_NAME: return type === FRONT_MATTER_NODE_NAME;
     default: return true;
   }
 }

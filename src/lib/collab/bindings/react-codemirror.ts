@@ -17,6 +17,10 @@
 // edited file instead: a text of its own that reads as the document would
 // with every open suggestion accepted, and that is typed in like any other
 // (suggestions/edited-text.ts). Editors are keyed on the display.
+//
+// The Visual editor cannot take typing into suggestions the document does not
+// hold, so while suggesting it binds to that text too, and marks in it what is
+// suggested (react-visual.ts). The display stays "changes".
 
 import type { Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -31,7 +35,7 @@ import { collabExtension, type CollabBinding } from "./codemirror";
 import { refreshSuggestionPreview, suggestionPreview } from "../suggestions/codemirror";
 import { suggestMode, type SuggestMode } from "../suggestions/suggest-mode";
 import type { EditedText } from "../suggestions/edited-text";
-import { editedSuggester, editedTextIn, openEditedText, showEditedText } from "../client/edited-text";
+import { createEditedText, editedSuggester, editedTextIn, openEditedText, showEditedText } from "../client/edited-text";
 import { suggestionsFor, type SuggestionsController } from "../client/suggestions";
 import { sharedSuggester } from "../client/suggestions-ai";
 
@@ -71,6 +75,13 @@ export interface SharedEditorSnapshot {
   display: SuggestionDisplay;
 }
 
+/** What the controls ask of a Visual editor. */
+export interface VisualEditorState {
+  composing(): boolean;
+  /** Calls `then` once what is being composed is in the text, or the editor closes. */
+  afterComposing(then: () => void): void;
+}
+
 interface ViewEntry {
   binding: CollabBinding;
   suggest: SuggestMode | null;
@@ -83,6 +94,12 @@ export class SharedEditorController {
   private quiet = false;
   private suggesting = false;
   private opened: { text: EditedText; close: () => void } | null = null;
+  /** The edited file Visual editors show while suggesting, and how many do. */
+  private visual: { text: EditedText; close: () => void; holders: number } | null = null;
+  /** The same text, kept while none does: it has the undo history of what was suggested in them. */
+  private visualText: EditedText | null = null;
+  private readonly visuals = new Set<VisualEditorState>();
+  private displayWaits = false;
   private following: FollowState = null;
   private readonly listeners = new Set<() => void>();
   private readonly displayListeners = new Set<(offset: (from: number) => number) => void>();
@@ -135,7 +152,7 @@ export class SharedEditorController {
       views: this.views.size,
       suggesting: this.suggesting || forced,
       suggestForced: forced,
-      canSuggest: (!!this.opened || [...this.views.values()].some((entry) => entry.suggest)) && (this.suggestions?.canSuggest() ?? false),
+      canSuggest: (!!this.opened || (this.visuals.size > 0 && !!this.suggestions?.userActor()) || [...this.views.values()].some((entry) => entry.suggest)) && (this.suggestions?.canSuggest() ?? false),
       display: this.display,
     };
     for (const listener of [...this.listeners]) listener();
@@ -194,8 +211,52 @@ export class SharedEditorController {
 
   get display(): SuggestionDisplay { return this.opened ? "edited" : "changes"; }
 
-  /** The edited file, while editors show it. */
+  /** The edited file, while the display is "edited". */
   get edited(): EditedText | null { return this.opened?.text ?? null; }
+
+  /** The edited file, while any editor shows it: also a Visual editor that is suggesting. */
+  get shown(): EditedText | null { return this.edited ?? this.visual?.text ?? null; }
+
+  /** Whether typing in a Visual editor makes suggestions, for which it shows the edited file with the changes marked. */
+  get suggestsInVisual(): boolean {
+    const { suggestions } = this;
+    return !this.opened && !!suggestions && (this.suggesting || suggestions.isCommenter()) && suggestions.canSuggest() && !!suggestions.userActor();
+  }
+
+  /** Counts a Visual editor of the document, which has the "Suggesting" toggle too, until the returned function is called. */
+  addVisual(state: VisualEditorState): () => void {
+    this.visuals.add(state);
+    this.emit();
+    return () => { this.visuals.delete(state); this.emit(); };
+  }
+
+  /** The edited file for a Visual editor that is suggesting. Whatever is typed in it is a suggestion. */
+  openVisualText(): { text: EditedText; close: () => void } {
+    const suggesting = () => true;
+    const kept = (this.visualText ??= createEditedText(this.replica, this.suggestions!, suggesting));
+    if (!this.visual) {
+      kept.resume();
+      // Released when it closes; the controls keep theirs.
+      kept.retain();
+      this.visual = { ...openEditedText(this.replica, this.suggestions!, suggesting, kept), holders: 0 };
+    }
+    const { visual } = this;
+    visual.holders++;
+    let held = true;
+    this.emit();
+    return {
+      text: visual.text,
+      close: () => {
+        if (!held) return;
+        held = false;
+        if (--visual.holders) return;
+        if (this.visual === visual) this.visual = null;
+        visual.close();
+        visual.text.pause();
+        this.emit();
+      },
+    };
+  }
 
   /**
    * Called before editors are replaced for another display, with where each
@@ -209,6 +270,14 @@ export class SharedEditorController {
   /** The display mode of the Suggestions tab. Editors created from now on bind to what it shows. */
   setDisplay(display: SuggestionDisplay) {
     if (this.display === display) return;
+    // The editors are replaced: one in which a word is being composed keeps it first.
+    const composing = [...this.visuals].find((visual) => visual.composing());
+    if (composing) {
+      if (this.displayWaits) return;
+      this.displayWaits = true;
+      composing.afterComposing(() => { this.displayWaits = false; this.setDisplay(display); });
+      return;
+    }
     this.stopFollowing();
     const leaving = this.opened;
     if (!leaving) {
@@ -265,6 +334,8 @@ export class SharedEditorController {
     this.stopFollowing();
     this.opened?.close();
     this.opened = null;
+    this.visualText?.release();
+    this.visualText = null;
     this.unsubscribe();
     this.unsubscribeSuggestions?.();
     this.listeners.clear();

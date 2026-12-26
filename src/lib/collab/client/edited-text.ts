@@ -1,6 +1,7 @@
 // The edited file of a shared document in this window: the text its editors
 // bind to while the Suggestions tab shows the document as it would read with
-// the open suggestions accepted (suggestions/edited-text.ts). It belongs to
+// the open suggestions accepted, and its Visual editor while suggesting
+// (suggestions/edited-text.ts). It belongs to
 // the document's editor controls, so it outlives a tab switch like the
 // replica does, with its undo history.
 
@@ -17,6 +18,9 @@ const open = new WeakMap<CollabReplica, EditedText>();
 export function editedTextFor(session: { replica: CollabReplica } | null | undefined): EditedText | null {
   return (session && open.get(session.replica)) ?? null;
 }
+
+/** Dispatched on an open editor's element when it was given another text to show, whose offsets differ. */
+export const SHOWN_TEXT_EVENT = "libera-shown-text";
 
 const shownIn = new WeakMap<object, EditedText>();
 
@@ -51,19 +55,20 @@ export function createEditedText(replica: CollabReplica, suggestions: Suggestion
     canSuggest: () => suggestions.canSuggest(),
     editsContent: () => replica.canEditContent() && !suggesting() && !suggestions.isCommenter(),
     drop: (id) => suggestions.drop(id),
+    refused: (text) => replica.keepRefused(text),
     onRebuild: (listener) => replica.onRebuild((subdoc) => { if (subdoc === "content" || subdoc === "annotations") listener(); }),
   });
 }
 
-/** Starts the edited file; `close` ends it once the last editor on it is gone. */
-export function openEditedText(replica: CollabReplica, suggestions: SuggestionsController, suggesting: () => boolean): { text: EditedText; close: () => void } {
-  const text = createEditedText(replica, suggestions, suggesting);
+/** Starts showing the edited file (one made before, or a new one); `close` releases it, and it ends once the last editor on it is gone. */
+export function openEditedText(replica: CollabReplica, suggestions: SuggestionsController, suggesting: () => boolean, text = createEditedText(replica, suggestions, suggesting)): { text: EditedText; close: () => void } {
   open.set(replica, text);
   const removeScope = addUndoScope(replica, editedScope(text));
   return {
     text,
     close() {
       removeScope();
+      // The one opened before it (another display's editors not gone yet) is not brought back: it is about to close.
       if (open.get(replica) === text) open.delete(replica);
       text.release();
     },

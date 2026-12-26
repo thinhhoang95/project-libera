@@ -113,6 +113,25 @@ function mergeHunks(hunks: Hunk[]): Hunk[] {
   return merged;
 }
 
+/**
+ * The same insertion or deletion as near to `near` as it can be: among equal
+ * characters ("aa" of which one went) a diff cannot tell which one was meant.
+ */
+export function slideOp(text: string, op: TextOp, near: number): TextOp {
+  if (op.from < op.to && op.insert) return op;
+  let { from, to, insert } = op;
+  if (from < to) {
+    while (from > near && text[from - 1] === text[to - 1]) { from--; to--; }
+    while (from < near && to < text.length && text[from] === text[to]) { from++; to++; }
+  } else {
+    while (from > near && insert && text[from - 1] === insert[insert.length - 1]) { insert = text[from - 1] + insert.slice(0, -1); from--; }
+    while (from < near && insert && text[from] === insert[0]) { insert = insert.slice(1) + insert[0]; from++; }
+    to = from;
+  }
+  // Never between the halves of a surrogate pair.
+  return isLow(text.charCodeAt(from)) || isLow(text.charCodeAt(to)) || isLow(insert.charCodeAt(0)) ? op : { from, to, insert };
+}
+
 /** Applies sorted, non-overlapping operations given in `text`'s coordinates. */
 export function applyTextOps(text: string, ops: readonly TextOp[]): string {
   let result = "";

@@ -12,7 +12,8 @@ import { Editor } from "@tiptap/core";
 import { createMarkdownExtensions } from "../../src/lib/tiptap-markdown";
 import { relativePositionToSourceOffset } from "../../src/lib/collab/bindings/tiptap-cursors";
 import type { Provenance } from "../../src/lib/collab/protocol/actor";
-import { assertConverged, createEditor, dom, modKey, posOf, select, serializedMarkdown, settle, setupTrio, type } from "./tiptap-bridge-harness.test";
+import { FRONT_MATTER_NODE_NAME } from "../../src/lib/tiptap-front-matter";
+import { assertConverged, createEditor, createVisualParticipant, dom, modKey, posOf, select, serializedMarkdown, settle, setupTrio, type } from "./tiptap-bridge-harness.test";
 
 /** Tiptap's own serialization of `source`, so fixtures start canonical. */
 function canonical(source: string) {
@@ -515,4 +516,43 @@ test("a note that is not shared gets the same repair when it opens: a caret next
     repairEditorDocument(editor);
     assert.equal(editor.state.doc, before);
   } finally { editor.destroy(); }
+});
+
+test("with `exact`, an edit goes where it was made and the rest of the block keeps its style", () => {
+  const run = (source: string, edit: (editor: Editor) => void) => {
+    const doc = new Y.Doc();
+    doc.getText("source").insert(0, source);
+    const { editor, bridge, ytext, errors } = createVisualParticipant(doc, { exact: true }, { emptyEditor: true });
+    try {
+      let ops: unknown[] = [];
+      ytext.observe((event) => { ops = event.delta; });
+      edit(editor);
+      bridge.flush();
+      assert.deepEqual([bridge.verify(), errors], [[], []]);
+      return { text: ytext.toString(), ops };
+    } finally { bridge.destroy(); editor.destroy(); }
+  };
+  // The second of three equal letters.
+  assert.deepEqual(run("baaa end\n", (editor) => editor.view.dispatch(editor.state.tr.delete(3, 4))).ops, [{ retain: 2 }, { delete: 1 }]);
+  assert.deepEqual(run("baaa end\n", (editor) => editor.view.dispatch(editor.state.tr.insertText("a", 3))).ops, [{ retain: 2 }, { insert: "a" }]);
+  // `*` bullets and `_` emphasis are not the serializer's own.
+  const styled = run("* one\n* two _words_\n\nAfter.\n", (editor) => { select(editor, posOf(editor, "one", 3)); type(editor, "!"); });
+  assert.equal(styled.text, "* one!\n* two _words_\n\nAfter.\n");
+});
+
+test("front matter is one block of a shared note, and typing below leaves it alone", () => {
+  const source = "---\ntitle: Example\ntags: [a, b]\n---\n\nBody.\n";
+  const doc = new Y.Doc();
+  doc.getText("source").insert(0, source);
+  const { editor, bridge, ytext } = createVisualParticipant(doc, {}, { emptyEditor: true });
+  try {
+    assert.deepEqual([editor.state.doc.childCount, editor.state.doc.child(0).type.name, editor.state.doc.child(1).textContent], [2, FRONT_MATTER_NODE_NAME, "Body."]);
+    select(editor, posOf(editor, "Body.", 5));
+    type(editor, " More.");
+    bridge.flush();
+    assert.equal(ytext.toString(), source.replace("Body.", "Body. More."));
+    assert.deepEqual(bridge.verify(), []);
+  } finally { bridge.destroy(); editor.destroy(); }
+  // A rule at the start of a note is still a rule.
+  assert.equal(sourceBlocks("---\n\nText\n\n---\n")[0].type, "thematicBreak");
 });

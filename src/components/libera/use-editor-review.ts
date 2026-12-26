@@ -1,12 +1,12 @@
 "use client";
-import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useTranslations } from "next-intl";
 import type { Editor } from "@tiptap/core";
 import { EditorView } from "@codemirror/view";
 import { closeHistory } from "@tiptap/pm/history";
 import type { Transaction } from "@tiptap/pm/state";
 import { TIPTAP_BRIDGE_META } from "@/lib/collab/bindings/tiptap-ytext";
-import { editedTextIn } from "@/lib/collab/client/edited-text";
+import { SHOWN_TEXT_EVENT, editedTextIn } from "@/lib/collab/client/edited-text";
 import { sourceRangeForTiptapTextSelection, tiptapReviewBlocks, tiptapReviewChanges, tiptapReviewKey, tiptapSelectionForSourceRange } from "@/lib/tiptap-review";
 import { tiptapChangesKey, type ChangeDecider, type TiptapChangesMeta } from "@/lib/tiptap-changes";
 import { installCodeMirrorReview, setCodeMirrorReviewLocked, setReviewHighlights } from "@/lib/codemirror-review";
@@ -272,6 +272,15 @@ export function useTiptapReview(editor: Editor | null, lastValue: RefObject<stri
       return reviewed(editor, { start, end: Math.max(start, sourceAt(bottom) ?? start) });
     }, reportViewport);
   }, [editor, sharedDoc, reportViewport, read]);
+  // Turning Suggesting on or off gives the editor another text: the highlights are placed again.
+  const [shownText, setShownText] = useState(0);
+  useEffect(() => {
+    if (!editor || !sharedDoc) return;
+    const root = editor.view.dom;
+    const changed = () => setShownText((count) => count + 1);
+    root.addEventListener(SHOWN_TEXT_EVENT, changed);
+    return () => root.removeEventListener(SHOWN_TEXT_EVENT, changed);
+  }, [editor, sharedDoc]);
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     // A shared tab's Visual editor is built from the shared text, which the
@@ -280,7 +289,13 @@ export function useTiptapReview(editor: Editor | null, lastValue: RefObject<stri
     const ranges = r?.enabled ? [
       ...(r.doc?.threads.filter((t) => t.anchor.state === "attached" && t.status === "open").map((t) => ({ ...t.anchor, kind: "comment" })) ?? []),
       ...(r.selection ? [{ ...r.selection.range, kind: "selection" }] : []),
-    ].flatMap((range) => { const mapped = tiptapSelectionForSourceRange(editor, source, shown(editor, range)); return mapped ? [{ ...mapped, kind: range.kind }] : []; }) : [];
+    ].flatMap((range) => {
+      const place = shown(editor, range);
+      // A suggestion takes the commented text away here: there is nothing to highlight.
+      if (place.start === place.end && range.start < range.end) return [];
+      const mapped = tiptapSelectionForSourceRange(editor, source, place);
+      return mapped ? [{ ...mapped, kind: range.kind }] : [];
+    }) : [];
     // Pending agentic-review proposals are previewed inline as changes; their
     // decisions still go through the review so its undo/CAS state stays exact.
     // On a shared document they are overlay suggestions, drawn on their own
@@ -308,5 +323,5 @@ export function useTiptapReview(editor: Editor | null, lastValue: RefObject<stri
     if (empty && idleEditor.current === editor && drawn?.decide && !drawn.changes.some((change) => change.mode === "preview" && change.channel === undefined) && !highlighted?.find().length) return;
     idleEditor.current = empty ? editor : null;
     editor.view.dispatch(editor.state.tr.setMeta(tiptapReviewKey, ranges).setMeta(tiptapChangesKey, { type: "preview", changes, decide } satisfies TiptapChangesMeta));
-  }, [editor, r?.doc, r?.enabled, r?.selection, lastValue, sharedDoc, read, t]);
+  }, [editor, r?.doc, r?.enabled, r?.selection, lastValue, sharedDoc, shownText, read, t]);
 }

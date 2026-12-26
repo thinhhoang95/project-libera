@@ -19,7 +19,7 @@ export const TiptapReview = Extension.create({
     }, props: { decorations: (state) => tiptapReviewKey.getState(state) } })];
   },
 });
-type ReviewBlockMapping = { start: number; end: number; from: number; to: number };
+export type ReviewBlockMapping = { start: number; end: number; from: number; to: number };
 const reviewMappingCache = new WeakMap<Editor, { doc: ProseMirrorNode; source: string; blocks: ReviewBlockMapping[] }>();
 
 // One mapping per immutable document/source pair, shared by all comments and
@@ -30,6 +30,12 @@ export function tiptapReviewBlocks(editor: Editor, source: string) {
   const blocks = mapReviewBlocks(editor, source) ?? mapLiveBlocks(editor, source);
   reviewMappingCache.set(editor, { doc: editor.state.doc, source, blocks });
   return blocks;
+}
+
+/** Gives the mapping of an editor bound to `source` block by block (a shared note), which knows it without parsing the note again. */
+export function adoptReviewBlocks(editor: Editor, source: string, blocks: ReviewBlockMapping[]) {
+  const cached = reviewMappingCache.get(editor);
+  if (cached?.doc !== editor.state.doc || cached.source !== source) reviewMappingCache.set(editor, { doc: editor.state.doc, source, blocks });
 }
 
 // Markdown parsed into the blocks the editor holds for it: a figure and the
@@ -340,9 +346,11 @@ function hunkPieces(source: string, region: ReviewRange, edits: readonly Proposa
 /**
  * Previews for a document with no text yet (a shared file the agent added
  * empty, its content suggested): there is no block to re-parse, so each
- * suggestion is shown as one block replacing the whole blank document.
+ * suggestion is shown as one block replacing the whole blank document. With
+ * `applied` the document is blank because all of it was deleted: what it said
+ * is drawn above.
  */
-function blankDocumentChanges(editor: Editor, source: string, suggestions: ReviewProposal[], parse: (text: string) => Fragment): TrackedChange[] {
+function blankDocumentChanges(editor: Editor, source: string, suggestions: ReviewProposal[], parse: (text: string) => Fragment, applied: boolean): TrackedChange[] {
   const changes: TrackedChange[] = [];
   const size = editor.state.doc.content.size;
   for (const suggestion of suggestions) {
@@ -352,6 +360,13 @@ function blankDocumentChanges(editor: Editor, source: string, suggestions: Revie
     let next: Fragment;
     try { next = parse(proposed); } catch { continue; }
     if (!next.childCount) continue;
+    if (applied) {
+      changes.push({
+        id: `${suggestion.id}:0:${hashText(JSON.stringify(next.toJSON()))}`, group: suggestion.id, source: "review", label: suggestion.label,
+        mode: "applied", block: true, from: 0, to: 0, other: next, showActions: true,
+      });
+      continue;
+    }
     changes.push({
       id: `${suggestion.id}:0:${hashText(JSON.stringify(next.toJSON()))}`, group: suggestion.id, source: "review", label: suggestion.label,
       mode: "preview", block: true, from: 0, to: size, other: next, showActions: true, ...editSources(edits),
@@ -364,19 +379,30 @@ function blankDocumentChanges(editor: Editor, source: string, suggestions: Revie
 /** Preview pending review suggestions as inline changes without editing the
  * document: each edited run of blocks is re-parsed with its replacement and
  * diffed against the live nodes. Suggestions that cannot be mapped exactly are
- * left to the review panel rather than shown in the wrong place. */
-export function tiptapReviewChanges(editor: Editor, source: string, suggestions: ReviewProposal[]): TrackedChange[] {
+ * left to the review panel rather than shown in the wrong place.
+ *
+ * With `applied`, the document already reads as proposed, and each suggestion's
+ * edits turn it back: the changes mark what is in the document and show the
+ * original beside it. */
+export function tiptapReviewChanges(editor: Editor, source: string, suggestions: ReviewProposal[], { applied = false }: { applied?: boolean } = {}): TrackedChange[] {
   if (!suggestions.length) return [];
   const markdown = editor.markdown;
   const blocks = markdown ? tiptapReviewBlocks(editor, source) : [];
   if (!markdown) return [];
   const parse = (text: string) => parseEditorBlocks(editor, text);
-  if (!blocks.length) return source.trim() ? [] : blankDocumentChanges(editor, source, suggestions, parse);
+  if (!blocks.length) return source.trim() ? [] : blankDocumentChanges(editor, source, suggestions, parse, applied);
   const nodes = (fragment: Fragment) => { const list: ProseMirrorNode[] = []; fragment.forEach((node) => list.push(node)); return list; };
   const changes: TrackedChange[] = [];
   for (const suggestion of suggestions) {
+    // A paragraph split in two adds only the blank line between them, which is in no block: it is marked where the first one ends.
+    const splits = applied ? suggestion.edits.filter((edit) => !edit.after && edit.before.includes("\n") && !edit.before.trim()) : [];
+    const breaks: number[] = [];
+    for (const split of splits) {
+      const above = blocks.findLast((block) => block.end <= split.start);
+      if (above) breaks.push(editor.state.doc.nodeAt(above.from)?.isTextblock ? above.to - 1 : above.to);
+    }
     const regions: { first: number; last: number; start: number; end: number; edits: ProposalEdit[] }[] = [];
-    const edits = [...suggestion.edits].sort((a, b) => a.start - b.start);
+    const edits = suggestion.edits.filter((edit) => !splits.includes(edit)).sort((a, b) => a.start - b.start);
     if (edits.some((edit) => !blocks.some((block) => block.start < edit.end && block.end > edit.start))) continue;
     for (const edit of edits) {
       const first = blocks.findIndex((block) => block.start < edit.end && block.end > edit.start);
@@ -399,15 +425,29 @@ export function tiptapReviewChanges(editor: Editor, source: string, suggestions:
         const pieces = hunkPieces(source, region, region.edits, proposed, parsed);
         // Refine only when the live nodes are exactly what the source parses to;
         // otherwise show the whole run as replaced, which is still accurate.
-        hunks.push(...(Fragment.fromArray(live).eq(parse(original))
+        // Text being typed often differs in a trailing space, so what is already
+        // in the document is refined all the same.
+        hunks.push(...(applied || Fragment.fromArray(live).eq(parse(original))
           ? diffNodes(live, from, next, 0)
           : [{ a: { from, to }, b: { from: 0, to: 0 }, aContent: Fragment.fromArray(live), bContent: Fragment.fromArray(next), block: true }]
         ).map((hunk) => ({ ...hunk, ...editSources(region.edits), ...pieces(hunk) })));
       }
     } catch { continue; }
+    if (applied) for (let index = hunks.length - 1; index >= 0; index--) {
+      // Blank lines around an original have nothing to show.
+      const { a, bContent, block } = hunks[index];
+      const original = block ? nodes(bContent) : [];
+      const first = original.findIndex((node) => !isBlankBlock(node)), last = original.findLastIndex((node) => !isBlankBlock(node));
+      if (block) hunks[index].bContent = Fragment.fromArray(first < 0 ? [] : original.slice(first, last + 1));
+      if (a.from === a.to && !hunks[index].bContent.size) hunks.splice(index, 1);
+    }
     hunks.forEach((hunk, index) => changes.push({
       id: `${suggestion.id}:${index}:${hashText(JSON.stringify(hunk.bContent.toJSON()))}`, group: suggestion.id, source: "review", label: suggestion.label,
-      mode: "preview", block: hunk.block, from: hunk.a.from, to: hunk.a.to, other: hunk.bContent, showActions: index === hunks.length - 1, ...(hunk.sources ? { sources: hunk.sources } : {}), ...(hunk.pieces ? { pieces: hunk.pieces } : {}),
+      mode: applied ? "applied" : "preview", block: hunk.block, from: hunk.a.from, to: hunk.a.to, other: hunk.bContent, showActions: index === hunks.length - 1 && !breaks.length, ...(hunk.sources ? { sources: hunk.sources } : {}), ...(hunk.pieces ? { pieces: hunk.pieces } : {}),
+    }));
+    breaks.forEach((at, index) => changes.push({
+      id: `${suggestion.id}:break:${index}`, group: suggestion.id, source: "review", label: suggestion.label || "¶",
+      mode: "applied", block: false, from: at, to: at, other: Fragment.empty, showActions: index === breaks.length - 1,
     }));
   }
   return changes;

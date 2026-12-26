@@ -21,19 +21,34 @@ export interface TiptapSuggestionOptions {
   author: (record: SuggestionRecord) => { name: string; color: string };
   /** Label shown next to the author; defaults to the suggestion's title. */
   label?: (record: SuggestionRecord) => string;
+  /** The document already reads as suggested: `resolved` turns it back (see `shownSuggestionsToTrackedChanges`). */
+  applied?: boolean;
 }
 
 /**
  * The source-offset edit for a resolved suggestion. Insertions are widened
- * by one neighbouring character so they fall inside a source block (an
- * insertion exactly at a block boundary belongs to no block).
+ * by a neighbouring character so they fall inside a source block (an
+ * insertion exactly at a block boundary belongs to no block, and neither do
+ * the line breaks between blocks).
  */
 export function suggestionEdit(source: string, item: ResolvedSuggestion): ReviewEdit | null {
   const { start, end, record } = item;
   if (end > source.length || source.slice(start, end) !== record.baseQuote) return null;
   if (start < end) return { start, end, before: record.baseQuote, after: record.replacement };
-  if (start > 0) return { start: start - 1, end, before: source[start - 1], after: source[start - 1] + record.replacement };
-  if (source.length) return { start, end: start + 1, before: source[start], after: record.replacement + source[start] };
+  const breaks = (character: string | undefined) => character === undefined || character === "\n" || character === "\r";
+  let from = start, to = end;
+  if (!breaks(source[start - 1])) from--;
+  else if (!breaks(source[end])) to++;
+  else {
+    while (from > 0 && breaks(source[from - 1])) from--;
+    if (from > 0) from--;
+    else {
+      from = start;
+      while (to < source.length && breaks(source[to])) to++;
+      if (to < source.length) to++;
+    }
+  }
+  if (from < to) return { start: from, end: to, before: source.slice(from, to), after: source.slice(from, start) + record.replacement + source.slice(start, to) };
   // An empty document (a file just added with its content suggested) has no block to widen into;
   // tiptapReviewChanges previews a blank document as one region.
   return { start: 0, end: 0, before: "", after: record.replacement };
@@ -52,7 +67,7 @@ export function overlaySuggestionsToTrackedChanges(editor: Editor, source: strin
     if (group.isStale) continue;
     const edits = group.suggestions.flatMap((item) => {
       const edit = suggestionEdit(source, item);
-      return edit ? [{ ...edit, source: item.record.id, offset: item.start - edit.start, length: item.record.replacement.length }] : [];
+      return edit ? [options.applied ? edit : { ...edit, source: item.record.id, offset: item.start - edit.start, length: item.record.replacement.length }] : [];
     });
     if (edits.length < group.suggestions.length) continue;
     const sorted = edits.sort((a, b) => a.start - b.start);
@@ -67,10 +82,24 @@ export function overlaySuggestionsToTrackedChanges(editor: Editor, source: strin
     proposals.push({ id: group.id, label: options.label?.(first) ?? first.title ?? "", edits: sorted });
   }
   if (!proposals.length) return [];
-  return tiptapReviewChanges(editor, source, proposals).map((change) => {
+  return tiptapReviewChanges(editor, source, proposals, { applied: options.applied }).map((change) => {
     const info = meta.get(change.group);
     return info ? { ...change, author: info.author, createdAt: info.createdAt } : change;
   });
+}
+
+/**
+ * The same for an editor whose document reads as if the suggestions were
+ * accepted: what they add is marked in the document, what they take away is
+ * drawn beside it. `shown` says where each suggestion's text is in `source`,
+ * the Markdown the editor shows.
+ */
+export function shownSuggestionsToTrackedChanges(editor: Editor, source: string, shown: readonly { record: SuggestionRecord; start: number; end: number }[], options: TiptapSuggestionOptions): TrackedChange[] {
+  const reverse = shown.map(({ record, start, end }): ResolvedSuggestion => ({
+    record: { ...record, baseQuote: record.replacement, replacement: record.baseQuote },
+    start, end, currentText: record.replacement, isStale: false, isInsertion: !record.replacement,
+  }));
+  return overlaySuggestionsToTrackedChanges(editor, source, reverse, { ...options, applied: true });
 }
 
 /** Convenience: resolve the annotations doc's suggestions and build the preview. */

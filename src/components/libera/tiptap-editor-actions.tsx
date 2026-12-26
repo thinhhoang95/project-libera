@@ -54,12 +54,14 @@ type Popup = EditorRange & {
 type AiAction = "format" | "rewrite" | "write" | "image";
 const menuItemClass = "flex w-full items-center gap-2 rounded px-2.5 py-2 text-left text-sm font-medium text-foreground hover:bg-muted focus-visible:bg-muted disabled:cursor-not-allowed disabled:opacity-50";
 
-export function TiptapEditorActions({ editor, documentPath, onError, onPaste, shared }: {
+export function TiptapEditorActions({ editor, documentPath, onError, onPaste, beginPaste, shared }: {
   editor: Editor;
   documentPath: string;
   onError: (message: string) => void;
   /** Paste or Paste with Peer Heading Level from the right-click menu. */
   onPaste?: (range: EditorRange, clipboard: ClipboardText, mode: MenuPasteMode) => void;
+  /** Called before the clipboard is read; returns what makes the edit then (see `SharedVisualHandle.later`). */
+  beginPaste?: () => ((edit: (moved: boolean) => void) => void) | null;
   /**
    * Shared tab: AI results become AI suggestions on the overlay instead of
    * applied changes (plan M3.4), and "Suggest edit" proposes a replacement
@@ -203,12 +205,21 @@ export function TiptapEditorActions({ editor, documentPath, onError, onPaste, sh
 
   async function paste(mode: MenuPasteMode) {
     if (!popup || !onPaste) return;
-    const range = { from: popup.from, to: popup.to };
+    // The clipboard can take a moment (a permission prompt): the note may change meanwhile.
+    const tracked = trackTiptapRange(editor, { from: popup.from, to: popup.to });
+    const insert = beginPaste?.() ?? ((edit: (moved: boolean) => void) => edit(false));
     setPopup(null);
-    const clipboard = await readClipboardText();
-    if (editor.isDestroyed) return;
-    onPaste(range, clipboard, mode);
-    editor.commands.focus();
+    try {
+      const clipboard = await readClipboardText();
+      if (editor.isDestroyed) return;
+      insert((moved) => {
+        const { from, to } = tracked.range;
+        onPaste(moved || !tracked.isValid() ? { from: to, to } : { from, to }, clipboard, mode);
+      });
+      editor.commands.focus();
+    } finally {
+      tracked.dispose();
+    }
   }
 
   async function runAi(action: AiAction) {

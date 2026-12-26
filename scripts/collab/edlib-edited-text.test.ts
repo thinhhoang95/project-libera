@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Y from "yjs";
 import { EditedText, type EditedTextSource } from "../../src/lib/collab/suggestions/edited-text";
-import { createSuggestion, getSuggestion, listSuggestions, previewAcceptedText, resolveSuggestion } from "../../src/lib/collab/suggestions/model";
+import { createSuggestion, getSuggestion, listSuggestions, previewAcceptedText, resolveSuggestion, suggestionsMap } from "../../src/lib/collab/suggestions/model";
+import { mergeConcurrentEdits } from "../../src/lib/collab/suggestions/concurrent-edits";
 import type { Actor, SuggestionRecord } from "../../src/lib/collab/protocol";
 
 const alice: Extract<Actor, { kind: "user" }> = { kind: "user", userId: "alice" };
@@ -18,15 +19,16 @@ function setup(text: string, options: { suggesting?: boolean; editor?: boolean }
   const content = new Y.Doc(), annotations = new Y.Doc();
   const ytext = content.getText("source");
   ytext.insert(0, text);
-  const state = { suggesting: options.suggesting ?? true, editor: options.editor ?? true, dropped: [] as string[] };
+  const state = { suggesting: options.suggesting ?? true, editor: options.editor ?? true, reads: false, dropped: [] as string[], refused: [] as string[] };
   const add = (start: number, end: number, replacement: string, actor: Actor = bob, id?: string) => createSuggestion(annotations, { ytext, start, end, replacement, actor, id });
   const open = () => {
     const source: EditedTextSource = {
       content: () => ytext, annotations: () => annotations, actor: () => alice,
-      canSuggest: () => true,
+      canSuggest: () => !state.reads,
       canEditSuggestion: (record) => record.status === "pending" && (state.editor || record.createdBy === "alice"),
       editsContent: () => state.editor && !state.suggesting,
       drop: (id) => { state.dropped.push(id); },
+      refused: (text) => { state.refused.push(text); },
       onRebuild: () => () => {},
     };
     const edited = new EditedText(source);
@@ -94,17 +96,62 @@ test("replacing a passage hides the suggestions of others inside it, and undo br
   assert.equal(edited.text(), "alx delta\n");
 });
 
-test("a commenter cannot change someone else's text: it comes back", async () => {
-  const { add, open, records } = setup("one two\n", { editor: false });
+test("a commenter's edit of someone else's suggested text is a suggestion of their own over it", async () => {
+  const { annotations, add, open, records } = setup("one two\n", { editor: false });
   add(4, 7, "TWO", bob, "bob");
   const { edited, type } = open();
   type(5, "x");
+  type(6, "y");
   await tick();
-  assert.equal(edited.text(), "one TWO\n");
+  assert.equal(edited.text(), "one TxyWO\n");
   type(0, "Say: ");
   await tick();
-  assert.equal(edited.text(), "Say: one TWO\n");
-  assert.deepEqual(records().map((record) => record[1]).sort(), ["Say: ", "TWO"]);
+  assert.equal(edited.text(), "Say: one TxyWO\n");
+  assert.equal(getSuggestion(annotations, "bob")?.replacement, "TWO", "Bob's stays as it was");
+  assert.deepEqual(records().filter((record) => record[2] === "alice").map((record) => record[1]).sort(), [" TxyWO", "Say: "]);
+});
+
+test("what may be edited follows a role that changed since the text was read, and text that cannot be recorded is handed back", async () => {
+  const { annotations, state, add, open } = setup("one two\n");
+  add(4, 7, "TWO", bob, "bob");
+  const { edited, type } = open();
+  assert.equal(edited.text(), "one TWO\n");
+  state.editor = false;
+  type(5, "x");
+  assert.equal(getSuggestion(annotations, "bob")?.replacement, "TWO", "no longer an editor: Bob's suggestion is not theirs to change");
+  assert.deepEqual(state.refused, []);
+  state.reads = true;
+  type(0, "Lost words");
+  await tick();
+  assert.deepEqual(state.refused, ["Lost words"]);
+  assert.equal(edited.text(), "one TxWO\n");
+});
+
+test("two people typing in one suggestion at the same moment both keep what they typed", async () => {
+  const docs = [new Y.Doc(), new Y.Doc()];
+  const text = new Y.Doc().getText("source");
+  text.insert(0, "one two\n");
+  createSuggestion(docs[0], { ytext: text, start: 4, end: 7, replacement: "the second", actor: bob, id: "bob" });
+  Y.applyUpdate(docs[1], Y.encodeStateAsUpdate(docs[0]));
+  const write = (doc: Y.Doc, replacement: string) => { const map = suggestionsMap(doc); map.set("bob", { ...map.get("bob")!, replacement }); };
+  const stops = docs.map((doc) => mergeConcurrentEdits(suggestionsMap(doc), (_id, _theirs, merged) => write(doc, merged)));
+  const sync = async () => {
+    for (let round = 0; round < 3; round++) {
+      const updates = docs.map((doc) => Y.encodeStateAsUpdate(doc));
+      Y.applyUpdate(docs[0], updates[1]);
+      Y.applyUpdate(docs[1], updates[0]);
+      await tick();
+    }
+  };
+  for (const text of ["the 2second", "the 22second"]) write(docs[0], text);
+  for (const text of ["the second!", "the second!!"]) write(docs[1], text);
+  await sync();
+  assert.deepEqual(docs.map((doc) => getSuggestion(doc, "bob")?.replacement), ["the 22second!!", "the 22second!!"]);
+  // Edits made one after the other replace each other as usual.
+  write(docs[1], "short");
+  await sync();
+  assert.deepEqual(docs.map((doc) => getSuggestion(doc, "bob")?.replacement), ["short", "short"]);
+  for (const stop of stops) stop();
 });
 
 test("with Suggesting off, typing edits the shared text and suggestions keep their place", async () => {

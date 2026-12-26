@@ -334,6 +334,9 @@ export class SharedDocRegistry {
     let entry = this.entries.get(resolved.docId);
     if (!entry) entry = this.openEntry(resolved);
     entry.holders.add(holder);
+    // One kept only to hand over its last edits is shown to others again.
+    const presence = entry.session?.replica.awareness;
+    if (presence && presence.getLocalState() === null) { presence.setLocalState({}); setLocalUser(presence, this.user); }
     const docId = resolved.docId;
     let released = false;
     const current = entry;
@@ -411,7 +414,25 @@ export class SharedDocRegistry {
     if (!entry) return;
     entry.holders.delete(holder);
     if (entry.holders.size) return;
-    this.entries.delete(docId);
+    const replica = entry.session?.replica;
+    if (replica?.awaitsHost && replica.hasUnconfirmedWork()) {
+      // The host is being replaced: what was typed since stays until the new one has it.
+      replica.awareness.setLocalState(null);
+      const stop = replica.subscribe(() => {
+        if (entry.holders.size) { stop(); return; }
+        if (replica.hasUnconfirmedWork()) return;
+        stop();
+        this.closeEntry(entry);
+      });
+      this.emit();
+      return;
+    }
+    this.closeEntry(entry);
+  }
+
+  private closeEntry(entry: DocEntry) {
+    if (this.entries.get(entry.docId) !== entry) return;
+    this.entries.delete(entry.docId);
     for (const unsubscribe of entry.unsubscribe) unsubscribe();
     if (entry.session) {
       entry.session.undoManager.destroy();
@@ -630,6 +651,12 @@ export function addUndoScope(replica: CollabReplica, scope: UndoScope): () => vo
     const index = list?.indexOf(scope) ?? -1;
     if (list && index >= 0) list.splice(index, 1);
   };
+}
+
+/** Sends what is still being typed in the document's editors to the host. */
+export function flushEditors(replica: CollabReplica): void {
+  for (const scope of [...undoScopes.get(replica) ?? []]) scope.flush?.();
+  replica.flush();
 }
 
 /** The scope a programmatic edit on `session` is recorded in right now (the latest Visual editor, else the session). */

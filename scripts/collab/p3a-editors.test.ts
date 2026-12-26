@@ -14,6 +14,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { Editor } from "@tiptap/core";
 import { setLocalUser } from "../../src/lib/collab/awareness";
+import { publishAwarenessCursor } from "../../src/lib/collab/bindings/tiptap-cursors";
 import { bypassSuggestMode } from "../../src/lib/collab/suggestions/suggest-mode";
 import { createSuggestion, listSuggestions, resolveSuggestion, previewAcceptedText } from "../../src/lib/collab/suggestions/model";
 import { previewSuggestions } from "../../src/lib/collab/suggestions/codemirror";
@@ -224,7 +225,8 @@ test("overlays render in Visual on their own preview channel, with author labels
       editor.view.dispatch(editor.state.tr.setMeta(tiptapChangesKey, { type: "preview", changes: [] }));
       await waitFor(() => (tiptapChangesKey.getState(editor.state)?.changes ?? []).filter((change) => change.channel === SUGGESTIONS_CHANNEL).length >= 2, 3000, "suggestion previews in Visual");
       await waitFor(() => [...editor.view.dom.querySelectorAll(".libera-change-author")].map((element) => element.textContent).join("|") === "Bob|AI · on behalf of Bob", 3000, "author labels");
-      assert.equal(editor.getMarkdown().includes("slow"), false, "previews do not change the document");
+      // A commenter is always suggesting, so there the document holds the suggested text.
+      assert.equal(editor.getMarkdown().includes("slow"), role === "commenter", "previews do not change the document");
       const buttons = editor.view.dom.querySelectorAll('.libera-change-actions button[data-decision="accept"]').length;
       if (role === "editor") {
         assert.equal(buttons, 2);
@@ -384,12 +386,12 @@ test("Source: the edited preview is typed in like any text, by an editor and a c
       view.dispatch({ changes: { from: 14, insert: " red" }, selection: { anchor: 18 }, userEvent: "input.type" });
       const mine = () => listSuggestions(replica.annotations).filter((record) => record.createdBy === "ada");
       assert.deepEqual(mine().map((record) => [record.baseQuote, record.replacement]), [["", " red"]]);
-      // Inside Bob's word: an editor changes it, a commenter's edit comes back out.
+      // Inside Bob's word: an editor changes it, a commenter suggests their own over it.
       view.dispatch({ changes: { from: 7, insert: "ooo" }, userEvent: "input.type" });
       await flush();
       const bobs = listSuggestions(replica.annotations).find((record) => record.id === "sg-bob-edit")!;
       assert.deepEqual([bobs.replacement, bobs.createdBy], [role === "editor" ? "sloooow" : "slow", "bob"]);
-      const shown = role === "editor" ? "The sloooow brown red fox." : "The slow brown red fox.";
+      const shown = "The sloooow brown red fox.";
       assert.equal(view.state.doc.line(1).text, shown);
       assert.equal(replica.text(), text, "content is untouched");
 
@@ -536,6 +538,231 @@ test("Visual: the edited preview is typed in like any note, with undo", async ()
     await buttons.close();
     handle.destroy();
     editor.destroy();
+    tab.close();
+  }
+});
+
+/** A Visual editor on a shared note, for one test. */
+async function visualTab(text: string, run: (context: { tab: Awaited<ReturnType<typeof sharedTab>>; editor: Editor; handle: ReturnType<ReturnType<typeof sharedVisualSource>["attach"]>; controls: ReturnType<typeof editorControllerFor> }) => Promise<void>) {
+  const tab = await sharedTab({ text });
+  const editor = visualEditor();
+  const handle = sharedVisualSource(tab.session).attach(editor);
+  try {
+    await run({ tab, editor, handle, controls: editorControllerFor(tab.session.replica) });
+  } finally {
+    handle.destroy();
+    editor.destroy();
+    tab.close();
+  }
+}
+
+test("Visual: Undo reaches back over a change of Suggesting, on both sides of it", async () => {
+  await visualTab("One two.\n", async ({ tab, editor, handle, controls }) => {
+    const { replica } = tab.session;
+    editor.view.dispatch(editor.state.tr.insertText("Direct ", 1));
+    handle.bridge.flush();
+    controls.setSuggesting(true);
+    await flush();
+    editor.view.dispatch(editor.state.tr.insertText("Suggested ", 1));
+    handle.bridge.flush();
+    assert.equal(proposals(tab.session).length, 1);
+    controls.setSuggesting(false);
+    await flush();
+    editor.commands.undo();
+    assert.equal(replica.text(), "One two.\n", "the direct edit from before");
+    assert.equal(proposals(tab.session).length, 1);
+    controls.setSuggesting(true);
+    await flush();
+    editor.commands.undo();
+    assert.deepEqual(proposals(tab.session), [], "the suggestion from before");
+    editor.view.dispatch(editor.state.tr.insertText("Again ", 1));
+    handle.bridge.flush();
+    assert.deepEqual(proposals(tab.session), [["ada", "", "Again "]], "and typing goes on being suggested");
+  });
+});
+
+test("Visual: an insertion begun while suggesting stays a suggestion when it ends after the toggle", async () => {
+  await visualTab("One two.\n", async ({ tab, editor, handle, controls }) => {
+    controls.setSuggesting(true);
+    await flush();
+    const insert = handle.later();
+    controls.setSuggesting(false);
+    await flush();
+    const moves: boolean[] = [];
+    insert((moved) => { moves.push(moved); editor.view.dispatch(editor.state.tr.insertText("Late ", 1)); });
+    assert.deepEqual(moves, [true]);
+    assert.equal(tab.session.replica.text(), "One two.\n");
+    assert.deepEqual(proposals(tab.session), [["ada", "", "Late "]]);
+    assert.equal(editor.state.doc.textContent, "One two.", "and the note shows its own text again");
+    // Begun with Suggesting off, it is an ordinary edit.
+    handle.later()((moved) => { moves.push(moved); editor.view.dispatch(editor.state.tr.insertText("Now ", 1)); });
+    assert.deepEqual(moves, [true, false]);
+    assert.equal(tab.session.replica.text(), "Now One two.\n");
+  });
+});
+
+test("Visual: bold is one decision, and a split paragraph and a deleted note are drawn", async () => {
+  await visualTab("One two three.\n", async ({ tab, editor, handle, controls }) => {
+    const records = () => listSuggestions(tab.session.replica.annotations, { status: "pending" });
+    controls.setSuggesting(true);
+    await flush();
+    editor.chain().setTextSelection({ from: 5, to: 8 }).toggleBold().run();
+    handle.bridge.flush();
+    assert.equal(handle.text(), "One **two** three.\n");
+    assert.equal(new Set(records().map((record) => record.groupId ?? record.id)).size, 1, "both markers together");
+    editor.commands.undo();
+    assert.deepEqual(records(), []);
+
+    editor.chain().setTextSelection(8).splitBlock().run();
+    handle.bridge.flush();
+    await waitFor(() => editor.view.dom.querySelectorAll('button[data-decision="accept"]').length === 1, 3000, "the split paragraph marked");
+    editor.commands.undo();
+    assert.deepEqual(records(), []);
+
+    editor.commands.clearContent(true);
+    handle.bridge.flush();
+    await waitFor(() => drawn(editor, "deleted").join().includes("One two three."), 3000, "the deleted note drawn");
+    assert.equal(tab.session.replica.text(), "One two three.\n");
+  });
+});
+
+function visualEditor() {
+  const editor = new Editor({ extensions: [...createMarkdownExtensions("Shared/note.md"), TiptapCollabHistory, TiptapChanges.configure({ documentPath: "Shared/note.md" })], content: "", contentType: "markdown" });
+  document.body.append(editor.view.dom);
+  return editor;
+}
+const drawn = (editor: Editor, kind: "inserted" | "deleted") => [...editor.view.dom.querySelectorAll<HTMLElement>(`.libera-change-${kind}, .libera-change-${kind}-block`)].map((element) => element.textContent);
+const shownChanges = (editor: Editor) => (tiptapChangesKey.getState(editor.state)?.changes ?? []).filter((change) => change.channel === SUGGESTIONS_CHANNEL);
+const proposals = (session: { replica: { annotations: Parameters<typeof listSuggestions>[0] } }) => listSuggestions(session.replica.annotations, { status: "pending" }).map((record) => [record.createdBy, record.baseQuote, record.replacement]);
+
+test("Visual: Suggesting turns typing in the note into marked suggestions, and back, without losing the caret", async () => {
+  const text = "The quick brown fox.\n\nAnother paragraph.\n\nLast one.\n";
+  const api = recordingApi();
+  const tab = await sharedTab({ text, api });
+  const { replica } = tab.session;
+  const controls = editorControllerFor(replica);
+  const editor = visualEditor();
+  const handle = sharedVisualSource(tab.session).attach(editor);
+  try {
+    createSuggestion(replica.annotations, { ytext: replica.ytext, start: 4, end: 9, replacement: "slow", actor: bobUser, id: "sg-bob-slow" });
+    assert.deepEqual([controls.getSnapshot().canSuggest, controls.getSnapshot().suggesting], [true, false], "the toggle is offered in Visual");
+    await waitFor(() => shownChanges(editor).length === 1, 3000, "the preview");
+    const paragraph = editor.state.doc.child(0).nodeSize;
+    editor.commands.setTextSelection(paragraph + 8);
+    controls.setSuggesting(true);
+    await flush();
+    assert.equal(editor.state.doc.textContent, "The slow brown fox.Another paragraph.Last one.", "suggested text is text of the document");
+    assert.equal(editor.state.doc.textBetween(editor.state.selection.head, editor.state.selection.head + 9), " paragrap", "the caret is where it was");
+    assert.deepEqual([drawn(editor, "inserted"), drawn(editor, "deleted")], [["slow"], ["quick"]], "marked at once, the original beside it");
+    assert.equal(controls.display, "changes");
+    assert.equal(controls.shown, editedTextIn(editor));
+
+    // Typed text joins the marks as it is typed, and is one suggestion.
+    const end = editor.state.doc.child(0).nodeSize - 1;
+    for (const [index, character] of [..." Again"].entries()) editor.view.dispatch(editor.state.tr.insertText(character, end + index));
+    handle.bridge.flush();
+    await waitFor(() => drawn(editor, "inserted").includes(" Again"), 3000, "the typed text marked");
+    editor.view.dispatch(editor.state.tr.insertText("!", end + 6));
+    assert.ok(drawn(editor, "inserted").includes(" Again!"), "marked before the next redraw");
+    handle.bridge.flush();
+    // Suggested text of someone else is edited like the rest and stays theirs.
+    editor.view.dispatch(editor.state.tr.insertText("o", 8));
+    handle.bridge.flush();
+    // A deleted word is struck through beside the place it had.
+    const last = editor.state.doc.textContent.length - "one.".length;
+    assert.ok(last > 0);
+    const from = editor.state.doc.content.size - 1 - "one.".length;
+    editor.view.dispatch(editor.state.tr.delete(from - 1, from + 3));
+    handle.bridge.flush();
+    await waitFor(() => drawn(editor, "deleted").some((value) => value?.includes("one")), 3000, "the deleted word");
+    assert.deepEqual(proposals(tab.session), [["bob", "quick", "sloow"], ["ada", "", " Again!"], ["ada", " one", ""]]);
+    assert.equal(replica.text(), text, "the shared text is untouched");
+    assert.deepEqual(handle.bridge.verify(), []);
+
+    // Decisions go to the server as whole suggestions; the document is not changed here.
+    const before = editor.getMarkdown();
+    await act(async () => { editor.view.dom.querySelector<HTMLButtonElement>('.libera-change-actions button[data-decision="reject"]')!.click(); });
+    await waitFor(() => api.decisions.length === 1, 2000, "the decision");
+    assert.deepEqual(api.decisions[0].decisions, [{ suggestionId: "sg-bob-slow", decision: "reject" }]);
+    assert.equal(editor.getMarkdown(), before);
+
+    // Undo takes back suggestions, never what the note says.
+    editor.commands.undo();
+    assert.equal(proposals(tab.session).some(([, quote]) => quote === " one"), false);
+
+    controls.setSuggesting(false);
+    await flush();
+    assert.equal(editor.state.doc.textContent, "The quick brown fox.Another paragraph.Last one.");
+    assert.equal(controls.shown, null);
+    assert.ok(shownChanges(editor).every((change) => change.mode === "preview"));
+    editor.view.dispatch(editor.state.tr.insertText("Now ", 1));
+    handle.bridge.flush();
+    assert.ok(replica.text().startsWith("Now The quick"), "with Suggesting off, typing edits the note");
+  } finally {
+    handle.destroy();
+    editor.destroy();
+    tab.close();
+  }
+});
+
+test("Visual: a commenter types suggestions, whole paragraphs included, and others' cursors stay in place", async () => {
+  const text = "First paragraph.\n\nSecond paragraph.\n\nThird paragraph.\n";
+  const tab = await sharedTab({ text, role: "commenter" });
+  const remote = tab.harness.replica();
+  const { replica } = tab.session;
+  const editor = visualEditor();
+  const handle = sharedVisualSource(tab.session).attach(editor);
+  try {
+    await remote.whenAttached();
+    assert.equal(editor.isEditable, true);
+    assert.deepEqual([editorControllerFor(replica).getSnapshot().suggestForced, editorControllerFor(replica).getSnapshot().canSuggest], [true, true]);
+    // A new paragraph after the first, and the second one deleted.
+    const first = editor.state.doc.child(0).nodeSize;
+    editor.view.dispatch(editor.state.tr.insert(first, editor.schema.nodes.paragraph.create(null, editor.schema.text("Brand new."))));
+    handle.bridge.flush();
+    await waitFor(() => drawn(editor, "inserted").join() === "Brand new.", 3000, "the new paragraph marked");
+    assert.deepEqual(drawn(editor, "deleted"), [], "nothing was taken away");
+    const second = first + editor.state.doc.child(1).nodeSize;
+    editor.view.dispatch(editor.state.tr.delete(second, second + editor.state.doc.child(2).nodeSize));
+    handle.bridge.flush();
+    await waitFor(() => drawn(editor, "deleted").join() === "Second paragraph.", 3000, "the deleted paragraph drawn");
+    assert.equal(editor.view.dom.querySelectorAll('button[data-decision="accept"]').length, 0, "a commenter does not decide");
+    assert.equal(replica.text(), text);
+    assert.equal(previewAcceptedText(replica.ytext, replica.annotations).text.replace(/\n+/g, "|"), "First paragraph.|Brand new.|Third paragraph.|");
+
+    // A collaborator's caret, in the shared text, is drawn at the same words here.
+    setLocalUser(remote.awareness, BOB);
+    publishAwarenessCursor(remote.awareness, remote.ytext, text.indexOf("Third"), text.indexOf("Third"));
+    await waitFor(() => !!editor.view.dom.querySelector(".libera-collab-caret"), 3000, "the caret");
+    assert.equal(editor.view.dom.querySelector(".libera-collab-caret")!.parentElement!.textContent, "Third paragraph.");
+    // A collaborator's edit comes in around the suggestions.
+    remote.ytext.insert(text.indexOf("Third"), "The ");
+    await waitFor(() => editor.state.doc.textContent.endsWith("The Third paragraph."), 3000, "the remote edit");
+  } finally {
+    handle.destroy();
+    editor.destroy();
+    tab.close();
+  }
+});
+
+test("a plain text file has the same Suggesting toggle, in-place editing and edited preview", async () => {
+  const text = "alpha = 1\nbeta = 2\n";
+  const tab = await sharedTab({ text, kind: "text", path: "Shared/data.txt" });
+  const { replica } = tab.session;
+  const controls = editorControllerFor(replica);
+  let mounted = mountCodeMirror(tab.session, tab.registry);
+  try {
+    assert.equal(controls.getSnapshot().canSuggest, true);
+    controls.setSuggesting(true);
+    await act(async () => { mounted.view.dispatch({ changes: { from: 8, to: 9, insert: "10" }, userEvent: "input.type" }); });
+    assert.deepEqual(proposals(tab.session), [["ada", "1", "10"]]);
+    await act(async () => { mounted.destroy(); controls.setDisplay("edited"); mounted = mountCodeMirror(tab.session, tab.registry); });
+    assert.equal(mounted.view.state.doc.toString(), "alpha = 10\nbeta = 2\n");
+    await act(async () => { mounted.view.dispatch({ changes: { from: 10, insert: "0" }, userEvent: "input.type" }); });
+    assert.deepEqual(proposals(tab.session), [["ada", "1", "100"]]);
+    assert.equal(replica.text(), text);
+  } finally {
+    mounted.destroy();
     tab.close();
   }
 });

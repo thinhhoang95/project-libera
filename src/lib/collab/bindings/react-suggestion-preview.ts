@@ -1,7 +1,8 @@
 "use client";
 
 // What a shared document's editors show, for the React side: their controls,
-// and the edited file while the Suggestions tab shows that.
+// and the edited file while they show that: in the Suggestions tab's "edited"
+// display, and in Visual while suggesting.
 
 import { useSyncExternalStore } from "react";
 import type { SharedDocSession } from "../client/registry";
@@ -61,8 +62,9 @@ function mirrorOf(text: EditedText): Mirror {
 
 /** The edited file while the document's editors show it, otherwise null. */
 export function useEditedPreviewText(session: SharedDocSession | null): string | null {
-  const previewing = useSharedEditorControls(session)?.display === "edited";
-  const text = session && previewing ? editorControllerFor(session.replica).edited : null;
+  // Read for its updates: the controls change whenever what the editors show does.
+  const controls = useSharedEditorControls(session);
+  const text = session && controls ? editorControllerFor(session.replica).shown : null;
   const mirror = text ? mirrorOf(text) : null;
   return useSyncExternalStore<string | null>(mirror?.subscribe ?? noopSubscribe, mirror?.getSnapshot ?? nothing, nothing);
 }

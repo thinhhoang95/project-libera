@@ -141,6 +141,8 @@ function smartPasteClipboard(editor: Editor, range: { from: number; to: number }
   return Boolean(text?.trim()) && smartPasteTiptapMarkdown(editor, range, text!, mode);
 }
 
+/** An insertion under way: where it goes, and what makes it once it is ready (see `SharedVisualHandle.later`). */
+type Upload = { pos: number; controller: AbortController; insert: (edit: (moved: boolean) => void) => void };
 type MathDraft = { latex: string; display: boolean; from: number; to: number; existing: boolean };
 const buttonClass = "rounded-md p-2 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40 aria-pressed:bg-muted aria-pressed:text-foreground";
 const selectClass = "rounded-md border border-border bg-card px-2 py-1.5 text-xs";
@@ -322,7 +324,7 @@ export function TiptapMarkdownEditor({ files = [], notebook, isFolder, mathMarke
     lastLinkSelectionRef.current = key;
     onViewStateChangeRef.current?.({ linkSelection: range ?? undefined });
   }, []);
-  const uploads = useRef(new Set<{ pos: number; controller: AbortController }>());
+  const uploads = useRef(new Set<Upload>());
   // The bound bridge on a shared tab (set once the editor exists).
   const sharedRef = useRef<SharedVisualHandle | null>(null);
   const shared = !!collab;
@@ -870,9 +872,10 @@ export function TiptapMarkdownEditor({ files = [], notebook, isFolder, mathMarke
    * the transaction mapping (`onTransaction`) from the start, so edits made
    * while a folder is read or files are sent move it.
    */
-  async function withUpload(pos: number, run: (upload: { pos: number; controller: AbortController }) => Promise<void>) {
+  async function withUpload(pos: number, run: (upload: Upload) => Promise<void>) {
     if (!editor || editor.isDestroyed) return;
-    const upload = { pos, controller: new AbortController() };
+    // On a shared tab an insertion begun while suggesting stays a suggestion.
+    const upload: Upload = { pos, controller: new AbortController(), insert: sharedRef.current?.later() ?? ((edit) => edit(false)) };
     uploads.current.add(upload);
     setUploadCount((count) => count + 1);
     try {
@@ -910,7 +913,7 @@ export function TiptapMarkdownEditor({ files = [], notebook, isFolder, mathMarke
    * to the note's assets and embeds the page where it was dropped
    * (lib/html-embeds.ts).
    */
-  async function insertHtmlEmbed(dropped: DroppedFile[], upload: { pos: number; controller: AbortController }) {
+  async function insertHtmlEmbed(dropped: DroppedFile[], upload: Upload) {
     if (!editor || editor.isDestroyed) return;
     if (untitled) { setError(t("saveNoteToEmbedHtml")); return; }
     setError("");
@@ -926,15 +929,18 @@ export function TiptapMarkdownEditor({ files = [], notebook, isFolder, mathMarke
       // The position is mapped through edits made while the upload is pending.
       // A page sits between blocks: dropped in a paragraph it goes before or
       // after it (whichever end is nearer), and it takes an empty one's place.
-      const clamped = Math.max(0, Math.min(upload.pos, editor.state.doc.content.size));
-      const $pos = editor.state.doc.resolve(clamped);
-      let at: number | { from: number; to: number } = clamped;
-      if ($pos.depth > 0 && $pos.parent.isTextblock) {
-        if (!$pos.parent.content.size) at = { from: $pos.before(), to: $pos.after() };
-        else at = $pos.parentOffset * 2 < $pos.parent.content.size ? $pos.before() : $pos.after();
-      }
-      markPaste();
-      const inserted = editor.chain().insertContentAt(at, { type: "image", attrs: { src: payload.assetPath, alt: payload.alt } }).run();
+      let inserted = false;
+      upload.insert(() => {
+        const clamped = Math.max(0, Math.min(upload.pos, editor.state.doc.content.size));
+        const $pos = editor.state.doc.resolve(clamped);
+        let at: number | { from: number; to: number } = clamped;
+        if ($pos.depth > 0 && $pos.parent.isTextblock) {
+          if (!$pos.parent.content.size) at = { from: $pos.before(), to: $pos.after() };
+          else at = $pos.parentOffset * 2 < $pos.parent.content.size ? $pos.before() : $pos.after();
+        }
+        markPaste();
+        inserted = editor.chain().insertContentAt(at, { type: "image", attrs: { src: payload.assetPath, alt: payload.alt } }).run();
+      });
       // The page is in the note's assets by now; say so, so it is not uploaded again blind.
       if (!inserted) setError(t("couldNotPlaceEmbed"));
     } catch (cause) {
@@ -968,11 +974,14 @@ export function TiptapMarkdownEditor({ files = [], notebook, isFolder, mathMarke
           signal: upload.controller.signal,
         });
         if (editor.isDestroyed || upload.controller.signal.aborted) return;
-        const size = editor.state.doc.content.size;
-        const from = Math.max(0, Math.min(upload.pos, size));
-        const to = Math.min(size, from + (range.to - range.from));
-        markPaste();
-        if (!replaceTiptapRangeWithMarkdown(editor, { from, to }, rewriteMarkdownImageSources(text, copied))) setError(t("couldNotPlaceEmbed"));
+        upload.insert((moved) => {
+          const size = editor.state.doc.content.size;
+          const from = Math.max(0, Math.min(upload.pos, size));
+          // The selection it replaces is not certain any more once the editor showed another text.
+          const to = moved ? from : Math.min(size, from + (range.to - range.from));
+          markPaste();
+          if (!replaceTiptapRangeWithMarkdown(editor, { from, to }, rewriteMarkdownImageSources(text, copied))) setError(t("couldNotPlaceEmbed"));
+        });
       } catch (cause) {
         if (!upload.controller.signal.aborted) setError(embedErrorText(cause, t("couldNotEmbedHtml")));
       }
@@ -983,7 +992,7 @@ export function TiptapMarkdownEditor({ files = [], notebook, isFolder, mathMarke
     return withUpload(pos, (upload) => insertImages(files, upload));
   }
 
-  async function insertImages(files: File[], upload:{ pos: number; controller: AbortController }) {
+  async function insertImages(files: File[], upload: Upload) {
     if (!editor || editor.isDestroyed) return;
     const images = files.filter(isImage);
     if (!images.length) { setError(t("chooseImageFormats")); return; }
@@ -1003,8 +1012,10 @@ export function TiptapMarkdownEditor({ files = [], notebook, isFolder, mathMarke
           : await apiRequest<MarkdownImageAssetPayload>("/api/markdown-assets", { method: "POST", body: formData, signal: upload.controller.signal });
         if (editor.isDestroyed || upload.controller.signal.aborted) return;
         // The position is mapped through edits made while the upload is pending.
-        markPaste();
-        editor.chain().insertContentAt(upload.pos, { type: "image", attrs: { src: payload.assetPath, alt: file.name.replace(/\.[^.]+$/, "") } }).run();
+        upload.insert(() => {
+          markPaste();
+          editor.chain().insertContentAt(upload.pos, { type: "image", attrs: { src: payload.assetPath, alt: file.name.replace(/\.[^.]+$/, "") } }).run();
+        });
       }
     } catch (cause) {
       if (!upload.controller.signal.aborted) setError(cause instanceof Error ? cause.message : t("couldNotInsertImage"));
@@ -1322,7 +1333,7 @@ export function TiptapMarkdownEditor({ files = [], notebook, isFolder, mathMarke
           <option value="">{t("lineSpacing")}</option>
           {[1, 1.15, 1.5, 1.75, 2, 2.5, 3].map((spacing) => <option key={spacing} value={spacing}>{t("lineSpacingValue", { spacing })}</option>)}
         </select>
-        <TiptapEditorActions editor={editor} documentPath={documentPath} onError={setError} onPaste={pasteFromMenu} shared={collab ? sharedSuggestions : undefined} />
+        <TiptapEditorActions editor={editor} documentPath={documentPath} onError={setError} onPaste={pasteFromMenu} beginPaste={() => sharedRef.current?.later() ?? null} shared={collab ? sharedSuggestions : undefined} />
         {[
           { title: t("bold"), icon: Bold, active: state.bold, run: () => editor.chain().focus().toggleBold().run() },
           { title: t("italic"), icon: Italic, active: state.italic, run: () => editor.chain().focus().toggleItalic().run() },

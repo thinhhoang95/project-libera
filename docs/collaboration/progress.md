@@ -28,7 +28,6 @@ What is left needs a person or a production environment (👤 items below):
 - the private beta
 
 Known limitations still open:
-- Free-typing suggest mode in Visual (Visual has "Suggest edit" on a selection instead)
 - Follow mode only in CodeMirror editors
 - Files the agent adds to a shared notebook appear empty, with their content as a suggestion; adding the file itself is not a suggestion (no manifest suggestions), and rejecting the content leaves an empty file. Undo's untouched check runs on this computer's host, so an edit from another computer still in transit is not seen
 - Deleting or pruning images in shared notebooks still returns 409
@@ -194,7 +193,7 @@ The spikes are carried out as the first, tested slice of the matching milestone,
 - ☑ Server: annotation authorship enforced for every role (new records in the sender's name, no re-attribution, suggestion actor = creator) (`server/test/sync-authorship.test.ts`)
 - ☑ Client library: overlay model, stale detection, groups, snapshot-edit mapping, CodeMirror preview and suggest mode, Tiptap preview with authors; hard cases 1, 2, 4 and 7 at model level (`scripts/collab/edlib-*.test.ts`)
 - ☑ M3.1 Overlay suggestions rendered in every shared editor with author colours and AI labels; Suggestions panel (filters, groups, stepping, accept/reject all, withdraw/edit own, undo acceptance)
-- ◐ M3.2 Suggest mode in CodeMirror (toggle; forced for commenters; IME held until compositionend); "Suggest edit" in Visual; editing your own suggestion. Not done: free typing in suggest mode in Visual
+- ☑ M3.2 Suggest mode in CodeMirror and in Visual (toggle; forced for commenters; IME held until compositionend; Visual binds the edited file and marks the suggestions in it, `p3a-editors.test.ts`); "Suggest edit" in Visual; editing your own suggestion
 - ☑ M3.3 Decisions through the server (exactly once), accept-all with checkpoint, revert, offline decisions queued and replayed
 - ☑ M3.4 AI as suggester: rewrite/write/format/image (3a); agentic review proposals as AI groups with stale mapping, revision withdraw and server decisions (`p3b-agentic-review.test.ts`); agent Edit/Write as suggestions, undo withdraws, Read Only / Suggest in opened files / Suggest in notebook, commenters suggest (`p3b-agent.test.ts`, `ai-shared-writes.test.ts`, `ai-host-e2e.test.ts`); `ai-cannot-decide` (server)
 - ☑ M3.5 Review requests (whole doc or anchored selection, AI review first), Reviews tab, revision-bound approvals, outdated detection, offline decisions, checkpoint mode, notifications open the review (`p3b-reviews.test.ts`)

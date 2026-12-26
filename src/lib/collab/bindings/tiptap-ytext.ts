@@ -30,7 +30,7 @@ import {
 import type { TextHistory } from "../undo-boundary";
 import { createRemoteCursorPlugin, publishAwarenessCursor, relativePositionToSourceOffset, type RemoteCursorSource } from "./tiptap-cursors";
 import { collabHistoryFallbackPlugins, collabHistoryTarget, setCollabHistoryTarget } from "./tiptap-history";
-import { applyTextOps, deltaToOps, diffText, mapOffset, rebaseOps, type TextDelta, type TextOp } from "./tiptap-text-diff";
+import { applyTextOps, deltaToOps, diffText, mapOffset, rebaseOps, slideOp, type TextDelta, type TextOp } from "./tiptap-text-diff";
 
 /** Transaction meta set on every ProseMirror transaction the bridge dispatches. */
 export const TIPTAP_BRIDGE_META = "liberaCollabBridge";
@@ -68,6 +68,11 @@ export interface TiptapYTextBridgeOptions {
   ytext: Y.Text;
   /** Presence: publishes the local cursor and renders remote ones. */
   awareness?: Awareness | null;
+  /**
+   * The text cursors are published in, when `ytext` only stands for it (the
+   * edited file of a shared note), and how offsets go between the two.
+   */
+  presence?: { ytext(): Y.Text; toPresence(offset: number): number; fromPresence(offset: number): number };
   /** Render remote carets (default true when `awareness` is given). */
   renderRemoteCursors?: boolean;
   /** Publish the local cursor only while the editor has focus, like y-codemirror.next (default true). */
@@ -78,6 +83,15 @@ export interface TiptapYTextBridgeOptions {
   captureTimeout?: number;
   /** Undo through this history instead of the bridge's own manager (the edited file's own). */
   history?: TextHistory;
+  /** Undo through this manager of `ytext`, which outlives the bridge. */
+  undoManager?: Y.UndoManager;
+  /**
+   * Send exactly what the user changed: at the place it was changed, where
+   * repeated characters leave that open, and without rewriting the rest of a
+   * block in the serializer's own style. For a text in which every difference
+   * is somebody's suggestion.
+   */
+  exact?: boolean;
   /**
    * Start in the D1 fallback: a live, read-only rendered view. The reason is a code, not text for the user: the
    * bridge sets READ_ONLY_DESYNC when it could not stay in step, and whoever shows a notice words it
@@ -130,6 +144,8 @@ export interface TiptapYTextBridge {
   readonly readOnlyReason: string | null;
   /** True when ProseMirror, the block map and Y.Text are all in step. */
   isSynced(): boolean;
+  /** Where each source block is in the document, or null while they are not in step. */
+  blocks(): { start: number; end: number; from: number; to: number }[] | null;
   /** The awareness the bridge publishes the local cursor to, if any. */
   readonly awareness: Awareness | null;
   /**
@@ -230,7 +246,8 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
     this.flushDelay = options.flushDelay ?? TIPTAP_BRIDGE_FLUSH_MS;
     this.awareness = options.awareness as Awareness;
     this.originClass = class extends TiptapBridgeOrigin {};
-    this.undoManager = new Y.UndoManager(ytext, { trackedOrigins: new Set(options.history ? [] : [this.originClass]), captureTimeout: options.captureTimeout ?? 500 });
+    this.undoManager = options.undoManager ?? new Y.UndoManager(ytext, { trackedOrigins: new Set(), captureTimeout: options.captureTimeout ?? 500 });
+    if (!options.history) this.undoManager.addTrackedOrigin(this.originClass);
 
     this.rebuild();
     ytext.observe(this.onYEvent);
@@ -248,7 +265,7 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
     const plugins = [];
     // Without TiptapCollabHistory in the extensions, register the equivalent keymap.
     if (!editor.extensionManager.extensions.some((extension) => extension.name === "liberaCollabHistory")) plugins.push(...collabHistoryFallbackPlugins(editor));
-    if (options.awareness && options.renderRemoteCursors !== false) plugins.push(createRemoteCursorPlugin(this));
+    if (options.awareness && options.renderRemoteCursors !== false) plugins.push(createRemoteCursorPlugin(this.cursorSource()));
     for (const plugin of plugins) {
       // In front, so the undo keymap runs before Tiptap's history keymap.
       editor.registerPlugin(plugin, (added, existing) => [added, ...existing]);
@@ -314,6 +331,32 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
     return !this.destroyed && !this.hasDirty && this.queue.length === 0 && !this.editor.isDestroyed && this.editor.state.doc === this.baseDoc;
   }
 
+  blocks() {
+    if (!this.isSynced()) return null;
+    const blocks: { start: number; end: number; from: number; to: number }[] = [];
+    let node = 0, from = 0;
+    for (const tile of this.tiles) {
+      let to = from;
+      for (const last = node + tile.count; node < last; node++) to += this.baseDoc.child(node).nodeSize;
+      if (tile.kind === "block" && to > from) blocks.push({ start: tile.start, end: tileEnd(tile), from, to });
+      from = to;
+    }
+    return blocks;
+  }
+
+  /** Remote cursors come in offsets of the text presence is about. */
+  private cursorSource(): RemoteCursorSource {
+    const { presence } = this.options;
+    if (!presence) return this;
+    return {
+      get ytext() { return presence.ytext(); },
+      awareness: this.awareness,
+      sourceOffsetToPos: (offset) => this.sourceOffsetToPos(presence.fromPresence(offset)),
+      isSynced: () => this.isSynced(),
+      subscribe: (listener) => this.subscribe(listener),
+    };
+  }
+
   subscribe(listener: () => void) {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -328,7 +371,11 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
 
   posToSourceOffset(pos: number): number {
     const doc = this.editor.state.doc;
-    const base = doc === this.baseDoc ? pos : this.pendingMapping.invert().map(pos, -1);
+    return this.baseOffset(doc === this.baseDoc ? pos : this.pendingMapping.invert().map(pos, -1));
+  }
+
+  /** Y.Text offset for a position of `baseDoc`. */
+  private baseOffset(base: number): number {
     const $pos = this.baseDoc.resolve(Math.max(0, Math.min(base, this.baseDoc.content.size)));
     let node = $pos.index(0);
     // Between two top-level nodes: the end of the one before.
@@ -416,7 +463,8 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
     this.undoManager.off("stack-item-added", this.onStackItemStored);
     this.undoManager.off("stack-item-updated", this.onStackItemStored);
     this.undoManager.off("stack-item-popped", this.onStackItemPopped);
-    this.undoManager.destroy();
+    if (this.options.undoManager) this.undoManager.removeTrackedOrigin(this.originClass);
+    else this.undoManager.destroy();
     if (collabHistoryTarget(this.editor) === this) setCollabHistoryTarget(this.editor, null);
     if (!this.editor.isDestroyed) {
       this.editor.view.dom.removeEventListener("compositionend", this.onCompositionEnd);
@@ -522,6 +570,7 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
     if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; this.timerDelay = Infinity; }
     this.syncing = true;
     let changed = false;
+    const { baseDoc } = this;
     try {
       do {
         this.again = false;
@@ -535,7 +584,7 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
       return;
     }
     this.syncing = false;
-    if (changed) this.listeners.forEach((listener) => listener());
+    if (changed || this.baseDoc !== baseDoc) this.listeners.forEach((listener) => listener());
     this.publishCursor();
   }
 
@@ -563,7 +612,9 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
     if (!awareness || this.destroyed || !this.isSynced()) return;
     if (this.options.cursorRequiresFocus !== false && !this.editor.view.hasFocus()) return;
     const { anchor, head } = this.editor.state.selection;
-    publishAwarenessCursor(awareness, this.ytext, this.posToSourceOffset(anchor), this.posToSourceOffset(head));
+    const { presence } = this.options;
+    const offset = (pos: number) => (presence ? presence.toPresence(this.posToSourceOffset(pos)) : this.posToSourceOffset(pos));
+    publishAwarenessCursor(awareness, presence?.ytext() ?? this.ytext, offset(anchor), offset(head));
   }
 
   private dispatch(tr: Transaction) {
@@ -591,7 +642,14 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
     const fragment = Fragment.fromArray(nodes);
     const state = this.editor.state;
     if (state.doc.content.eq(fragment)) { this.adopt(state.doc); return; }
-    const tr = state.tr.replaceWith(0, state.doc.content.size, fragment);
+    // Blocks that stay as they are keep their nodes: an editor can be bound to another text while it is open.
+    const { doc } = state;
+    let head = 0, tail = 0;
+    const limit = Math.min(doc.childCount, nodes.length);
+    while (head < limit && doc.child(head).eq(nodes[head])) head++;
+    while (tail < limit - head && doc.child(doc.childCount - 1 - tail).eq(nodes[nodes.length - 1 - tail])) tail++;
+    const from = nodePosition(doc, head), to = nodePosition(doc, doc.childCount - tail);
+    const tr = state.tr.replaceWith(from, to, nodes.slice(head, nodes.length - tail));
     tr.setSelection(Selection.near(tr.doc.resolve(Math.min(state.selection.head, tr.doc.content.size))));
     this.dispatch(tr.setMeta("addToHistory", false).setMeta(TIPTAP_BRIDGE_META, "rebuild"));
     // Another plugin appended a change to the rebuilt document: send it.
@@ -816,6 +874,7 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
     let replacement = simple
       ? nodes.map((node) => this.codec.serializeNode(node)).join("\n\n")
       : serializeRun(this.codec, nodes, t0 > 0, t1 < tiles.length - 1);
+    if (simple && this.options.exact) replacement = this.keepSourceStyle(tiles[t0].text, children(base, first[t0], first[t0 + 1]), replacement);
     if (simple) {
       // remark leaves a paragraph's edge spaces in the neighbouring gaps, yet the
       // node still shows them. Diff against block plus those spaces, so a space
@@ -843,7 +902,8 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
     const crlf = baseText.includes("\r\n") || (!baseText.includes("\n") && (tiles[t0 - 1]?.text ?? tiles[t1 + 1]?.text ?? "").includes("\r\n"));
     if (crlf) replacement = replacement.replace(/\r?\n/g, "\r\n");
     const start = tiles[t0].start;
-    const localOps = diffText(baseText, replacement);
+    let localOps = diffText(baseText, replacement);
+    if (this.options.exact && localOps.length === 1) localOps = [slideOp(baseText, localOps[0], this.baseOffset(this.changedFrom()) - start)];
     // Remote changes already in these tiles but not yet in ProseMirror: rebase.
     const ops = baseText === theirs ? localOps : rebaseOps(localOps, diffText(baseText, theirs));
     const finalText = applyTextOps(theirs, ops);
@@ -882,6 +942,28 @@ class Bridge implements TiptapYTextBridge, RemoteCursorSource {
       this.requestSync();
     }
     return true;
+  }
+
+  /** Where the pending local changes start, in `baseDoc`. */
+  private changedFrom(): number {
+    const { maps } = this.pendingMapping;
+    let from = Infinity;
+    maps.forEach((map, index) => map.forEach((start) => { from = Math.min(from, this.pendingMapping.slice(0, index).invert().map(start, -1)); }));
+    return from === Infinity ? 0 : from;
+  }
+
+  /**
+   * An edited block as its source with only the edit applied, where the
+   * serializer writes the block another way (`1)` as `1.`) and the result
+   * still means the same.
+   */
+  private keepSourceStyle(text: string, before: readonly ProseMirrorNode[], serialized: string): string {
+    const source = text.replace(/\r\n/g, "\n");
+    const canonical = before.map((node) => this.codec.serializeNode(node)).join("\n\n");
+    if (canonical === source) return serialized;
+    const kept = applyTextOps(source, rebaseOps(diffText(canonical, serialized), diffText(canonical, source)));
+    const parse = (markdown: string) => Fragment.fromArray(this.parseBlock(markdown));
+    return parse(kept).eq(parse(serialized)) ? kept : serialized;
   }
 
   private adopt(doc: ProseMirrorNode) {

@@ -45,6 +45,8 @@ export interface EditedTextSource {
   editsContent(): boolean;
   /** Takes back someone else's insertion the user emptied. */
   drop(id: string): void;
+  /** Keeps text the user typed that could not be recorded: the right to suggest was lost since. */
+  refused?(text: string): void;
   /** Called when the shared text or the suggestions moved to another Y.Doc. */
   onRebuild(listener: () => void): () => void;
 }
@@ -56,6 +58,9 @@ export interface EditedAiEdit {
 
 /** Typing pauses longer than this start another undo step. */
 const UNDO_STEP_MS = 500;
+
+/** Markup without words: emphasis, list markers, quotes, fences, table pipes, HTML tags. */
+const MARKUP = /^(?:[^\p{L}\p{N}]*|\s*\d+[.)]\s*|\s*<[^<>]*>\s*)$/u;
 
 /** Origin of what this file writes to the shared text and the suggestions. */
 class EditedTextOrigin {}
@@ -86,8 +91,11 @@ export class EditedText implements TextHistory {
   private shown = "";
   private writing = false;
   private scheduled = false;
+  private paused = false;
   private aiEdit: EditedAiEdit | null = null;
   private groupId: string | undefined;
+  /** The parts of the edit being written stand or fall together. */
+  private linked = false;
   private suggestOnly = false;
   private holders = 1;
   private destroyed = false;
@@ -146,7 +154,23 @@ export class EditedText implements TextHistory {
     this.doc.destroy();
   }
 
+  /**
+   * Stops following the shared document while no editor shows this text, which
+   * keeps its undo history, until `resume`.
+   */
+  pause() { this.paused = true; }
+  resume() {
+    if (!this.paused) return;
+    this.paused = false;
+    this.stopCapturing();
+    this.model = null;
+    this.pull();
+  }
+
   text(): string { return this.ytext.toString(); }
+
+  /** The shared text itself, which presence is about. */
+  sharedYText(): Y.Text { return this.content; }
 
   /** The shared text the edited file is shown for. */
   sharedText(): string { return this.content.toString(); }
@@ -158,12 +182,12 @@ export class EditedText implements TextHistory {
 
   private onSource = () => {
     this.model = null;
-    if (this.writing || this.scheduled || this.destroyed) return;
+    if (this.writing || this.scheduled || this.destroyed || this.paused) return;
     // Deferred: a change can arrive while an editor is updating.
     this.scheduled = true;
     queueMicrotask(() => {
       this.scheduled = false;
-      if (!this.destroyed) this.pull();
+      if (!this.destroyed && !this.paused) this.pull();
     });
   };
 
@@ -176,12 +200,26 @@ export class EditedText implements TextHistory {
     let position = 0;
     for (const { record, start, end } of chosen) {
       if (start > position) nodes.push({ kind: "base", text: text.slice(position, start), at: position });
-      const editable = this.source.canEditSuggestion(record), mine = record.createdBy === me;
-      nodes.push({ kind: "piece", id: record.id, at: start, quote: record.baseQuote, text: record.replacement, mine, editable, own: mine && editable && record.actor.kind === "user" && !record.groupId });
+      nodes.push({ kind: "piece", id: record.id, at: start, quote: record.baseQuote, text: record.replacement, ...this.rights(record, me) });
       position = end;
     }
     if (position < text.length) nodes.push({ kind: "base", text: text.slice(position), at: position });
     return (this.model = nodes);
+  }
+
+  private rights(record: SuggestionRecord, me: string | undefined) {
+    const editable = this.source.canEditSuggestion(record), mine = record.createdBy === me;
+    return { mine, editable, own: mine && editable && record.actor.kind === "user" };
+  }
+
+  /** What the edited file is made of, with what may be changed now: a role or a pending decision changes that and nothing else. */
+  private editableNodes(): EditedNode[] {
+    const me = this.source.actor()?.userId;
+    for (const node of this.nodes()) {
+      const record = node.kind === "piece" && node.id ? this.map.get(node.id) : undefined;
+      if (record) Object.assign(node, this.rights(record, me));
+    }
+    return this.nodes();
   }
 
   /** Brings the edited file level with what it is made of; returns where the last difference ends. */
@@ -211,17 +249,21 @@ export class EditedText implements TextHistory {
     this.shown = this.ytext.toString();
     const current = editedText(this.nodes());
     // A change of the shared document that the editors have not shown yet comes first.
-    this.write(current === before ? ops : rebaseOps(ops, diffText(before, current)), provenance);
+    const placed = current === before ? ops : rebaseOps(ops, diffText(before, current));
+    // In a rendered editor one action can write markup in several places (both ends of bold text): half of it is no edit.
+    this.linked = placed.length > 1 && provenanceOfOrigin(transaction.origin) !== undefined && placed.some((op) => MARKUP.test(op.insert) && MARKUP.test(current.slice(op.from, op.to)));
+    try { this.write(placed, provenance); } finally { this.linked = false; }
     if (editedText(this.nodes()) !== this.shown) this.onSource();
   };
 
   private write(ops: readonly TextOp[], provenance: Provenance) {
     const actor = this.source.actor();
     const direct = !this.suggestOnly && this.source.editsContent();
-    if (!ops.length || (!direct && (!actor || !this.source.canSuggest()))) return;
+    if (!ops.length) return;
+    if (!direct && (!actor || !this.source.canSuggest())) { this.refuse(ops.map((op) => op.insert).join("")); return; }
     // What AI wrote becomes a suggestion of its own; with Suggesting off its edits are edits, as everywhere else.
     const ai = this.aiEdit ?? (provenance.source === "ai" && actor ? { actor: { kind: "ai", onBehalfOf: actor.userId, feature: provenance.feature ?? "rewrite", ...(provenance.model ? { model: provenance.model } : {}), ...(provenance.runId ? { runId: provenance.runId } : {}) } as const } : null);
-    const plan = planEditedOps(this.nodes(), ops, { direct, ai: !!ai });
+    const plan = planEditedOps(this.editableNodes(), ops, { direct, ai: !!ai });
     this.beginStep(provenance);
     this.writing = true;
     try {
@@ -239,17 +281,35 @@ export class EditedText implements TextHistory {
       this.endStep();
     }
     for (const id of plan.emptied) this.source.drop(id);
+    this.refuse(plan.refused);
+  }
+
+  private refuse(text: string) {
+    if (text.trim()) this.source.refused?.(text);
+  }
+
+  /** The group of the suggestions one action writes, when they have to be decided together. */
+  private linkOf(nodes: readonly EditedNode[], ai: EditedAiEdit | null): string | undefined {
+    if (!this.linked || ai) return undefined;
+    const parts = nodes.flatMap((node) => (node.kind === "piece" && node.changed && node.own ? [node] : []));
+    if (parts.length < 2) return undefined;
+    for (const { id } of parts) {
+      const groupId = id ? this.map.get(id)?.groupId : undefined;
+      if (groupId) return groupId;
+    }
+    return newSuggestionId("edit");
   }
 
   private writeSuggestions(nodes: readonly EditedNode[], discarded: ReadonlySet<string>, moved: boolean, ai: EditedAiEdit | null, actor: Extract<Actor, { kind: "user" }> | null) {
     const text = this.content.toString();
     const writes: SuggestionRecord[] = [];
+    const link = this.linkOf(nodes, ai);
     let start = 0;
     for (const node of nodes) {
       const end = start + (node.kind === "base" ? node.text.length : node.quote.length);
       if (node.kind === "piece") {
         const record = this.record(node, start, end, moved, () => text, ai, actor);
-        if (record) writes.push(record);
+        if (record) writes.push(link && node.changed && node.own && !record.groupId ? { ...record, groupId: link } : record);
       }
       start = end;
     }
@@ -367,6 +427,18 @@ export class EditedText implements TextHistory {
     }
     const ids = [...this.map.keys()].filter((id) => !known.has(id));
     return { ids, conflicted: mapped.filter((item) => !item.matched).map((item) => item.edit) };
+  }
+
+  /** The suggestions the edited file shows, with where each one's text is in it. */
+  shownSuggestions(): { record: SuggestionRecord; start: number; end: number }[] {
+    if (this.scheduled) this.pull();
+    let position = 0;
+    return this.nodes().flatMap((node) => {
+      const start = position;
+      position += node.text.length;
+      const record = node.kind === "piece" && node.id ? this.map.get(node.id) : undefined;
+      return record ? [{ record, start, end: position }] : [];
+    });
   }
 
   /** Where the text of a suggestion, or the text at an offset of the shared text, starts here; null when it is not shown. */

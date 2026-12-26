@@ -43,8 +43,9 @@ import {
 } from "../suggestions/model";
 import { collabClient, describeError } from "../ui/client";
 import { subscribeHostEvents } from "../ui/bridge";
+import { mergeConcurrentEdits } from "../suggestions/concurrent-edits";
 import type { CollabReplica } from "./replica";
-import { getSharedDocRegistry, type SharedDocRegistry, type SharedDocSession } from "./registry";
+import { flushEditors, getSharedDocRegistry, type SharedDocRegistry, type SharedDocSession } from "./registry";
 import { createSuggestionsApi, type SuggestionsApi } from "./suggestions-api";
 
 /* ---- Types ------------------------------------------------------------------------ */
@@ -281,6 +282,8 @@ function outcomeMessage(kind: SuggestionOutcomeKind, decision: DecisionKind | nu
 
 const DEFAULT_POLL_MS = 3_000;
 const TEXT_REFRESH_MS = 150;
+/** A decision waits this long at most for what was typed just before it to reach the server. */
+const SENT_LATELY_MS = 3000;
 /** Server and host cap per /suggestions/decisions request (routes-suggestions.ts, api/suggestions.ts). */
 const MAX_DECISIONS_PER_REQUEST = 1_000;
 
@@ -381,7 +384,8 @@ export class SuggestionsController {
       }, TEXT_REFRESH_MS);
     };
     ytext.observe(onText);
-    this.bindings = [() => map.unobserve(onMap), () => ytext.unobserve(onText)];
+    const stopMerging = mergeConcurrentEdits(map, (id, theirs, text) => { if (this.canEditSuggestion(theirs)) this.edit(id, text); });
+    this.bindings = [() => map.unobserve(onMap), () => ytext.unobserve(onText), stopMerging];
   }
 
   private rebind() {
@@ -612,6 +616,8 @@ export class SuggestionsController {
       this.changed();
       return { commandId, sent: Promise.resolve({ queued: false }), settled: Promise.resolve(outcomes) };
     }
+    // Decided is what is shown, with what was typed in it last.
+    flushEditors(this.replica);
     const targets = this.expand(ids);
     if (!targets.length) {
       return { commandId, sent: Promise.resolve({ queued: false }), settled: Promise.resolve(new Map()) };
@@ -637,11 +643,13 @@ export class SuggestionsController {
     let resolveSettled: (outcomes: Map<string, SuggestionOutcome>) => void = () => {};
     const settled = new Promise<Map<string, SuggestionOutcome>>((resolve) => { resolveSettled = resolve; });
     this.commands.set(commandId, { ids: [...targets], decision, resolve: resolveSettled });
-    const request = this.api.decide(this.docId, {
+    const send = () => this.api.decide(this.docId, {
       decisions: requestIds.map((suggestionId) => ({ suggestionId, decision })),
       ...(options.checkpoint ? { checkpoint: true } : {}),
       commandId,
     });
+    const typed = this.typingOnItsWay();
+    const request = typed ? typed.then(send) : send();
     const sent = request.then((response) => {
       if (!response.queued) {
         this.settle(commandId, { state: "settled", ok: true, status: 200, response });
@@ -656,6 +664,23 @@ export class SuggestionsController {
       return { queued: false };
     });
     return { commandId, sent, settled };
+  }
+
+  /**
+   * Resolves once the server has what this window sent last, which takes
+   * another way than decisions do: it would decide the text from before that.
+   * Null when there is nothing to wait for (also offline, where the host sends
+   * both in order).
+   */
+  private typingOnItsWay(): Promise<void> | null {
+    const { replica } = this;
+    const waits = () => !replica.isDestroyed && !!replica.getSnapshot().status?.connected && !replica.syncedSinceLastSend();
+    if (Date.now() - replica.lastSentAt > SENT_LATELY_MS || !waits()) return null;
+    return new Promise((resolve) => {
+      const done = () => { clearTimeout(timer); stop(); resolve(); };
+      const timer = setTimeout(done, SENT_LATELY_MS);
+      const stop = replica.subscribe(() => { if (!waits()) done(); });
+    });
   }
 
   /** Splits >1,000 decisions into sequential whole-group batches under the server's per-request cap. */

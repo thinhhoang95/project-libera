@@ -17,7 +17,10 @@ export type ChangeHunk = { a: Range; b: Range; aContent: Fragment; bContent: Fra
  * - "applied": the proposal is already in the document; `other` holds the
  *   original, restored on reject (AI Rewrite / Format).
  * - "preview": the original stays in the document; `other` holds the proposal
- *   for display only, and its owner applies it on accept (Agentic Review). */
+ *   for display only, and its owner applies it on accept (Agentic Review).
+ * An applied change on a channel belongs to that channel's owner, which draws
+ * and decides it like a preview: the Visual editor of a shared note while
+ * suggesting, whose document reads as if the suggestions were accepted. */
 export type TrackedChange = {
   id: string; group: string; source: ChangeSource; label?: string;
   mode: "applied" | "preview"; block: boolean;
@@ -245,8 +248,21 @@ function trackChanges(before: ProseMirrorNode, after: ProseMirrorNode, source: C
   });
 }
 
+/** Drawn and decided by whoever set it, not settled in the document. */
+const isOwned = (change: TrackedChange) => change.mode === "preview" || change.channel !== undefined;
+
+/** An owned change in the document, with what is typed in it or at its end, until its owner draws it again. */
+function growChange(change: TrackedChange, tr: Transaction): TrackedChange | null {
+  const from = tr.mapping.map(change.from, change.from === change.to ? -1 : 1);
+  const to = Math.max(from, tr.mapping.map(change.to, 1));
+  // A block change covers whole nodes: an edit that joined them with their neighbours leaves it no place.
+  if (change.block && (tr.doc.resolve(from).parent.inlineContent || tr.doc.resolve(to).parent.inlineContent)) return null;
+  return { ...change, from, to };
+}
+
 // Keep changes anchored through unrelated edits. Editing inside a change (or
 // replacing the document) settles it: the user has taken ownership of the text.
+// One that its owner keeps in the document grows with the typing instead.
 //
 // A change the edit did not move stays the same object, and one that moved
 // remembers the change it came from: the decorations built for it are reused,
@@ -257,6 +273,13 @@ function mapChanges(changes: TrackedChange[], tr: Transaction) {
   let unchanged = true;
   const mapped = changes.flatMap((change) => {
     let { from, to } = change;
+    if (change.mode === "applied" && isOwned(change)) {
+      const grown = growChange(change, tr);
+      if (grown && grown.from === from && grown.to === to) return [change];
+      unchanged = false;
+      if (grown && grown.to - grown.from === to - from) movedFrom.set(grown, movedFrom.get(change) ?? change);
+      return grown ? [grown] : [];
+    }
     for (const map of tr.mapping.maps) {
       let touched = false;
       map.forEach((start, end) => { if (from === to ? start < from && end > from : start < to && end > from) touched = true; });
@@ -286,13 +309,13 @@ export function tiptapChangeUnits(changes: readonly TrackedChange[]) {
   return [...units.values()].sort((a, b) => a.from - b.from);
 }
 
-/** Accept or reject changes by id. Applied changes are settled here; preview
- * suggestions are forwarded to their owner as whole groups. */
+/** Accept or reject changes by id. Applied changes are settled here; those
+ * with an owner are forwarded to it as whole groups. */
 export function decideTiptapChanges(view: EditorView, ids: readonly string[] | "all", decision: ChangeDecision) {
   const state = tiptapChangesKey.getState(view.state);
   const chosen = state?.changes.filter((change) => change.decidable !== false && (ids === "all" || ids.includes(change.id))) ?? [];
   if (!chosen.length) return false;
-  const applied = chosen.filter((change) => change.mode === "applied");
+  const applied = chosen.filter((change) => !isOwned(change));
   if (applied.length) {
     const tr = view.state.tr.setMeta(tiptapChangesKey, { type: "resolve", ids: applied.map((change) => change.id) } satisfies TiptapChangesMeta);
     if (decision === "reject") {
@@ -302,7 +325,7 @@ export function decideTiptapChanges(view: EditorView, ids: readonly string[] | "
     } else tr.setMeta("addToHistory", false);
     view.dispatch(tr);
   }
-  const previews = chosen.filter((change) => change.mode === "preview");
+  const previews = chosen.filter(isOwned);
   for (const channel of new Set(previews.map((change) => change.channel))) {
     const groups = [...new Set(previews.filter((change) => change.channel === channel).map((change) => change.group))];
     const decide = channel === undefined ? state!.decide : state!.deciders?.[channel];
@@ -573,8 +596,8 @@ export const TiptapChanges = Extension.create<{ documentPath: string }>({
             const incoming = meta.changes.filter((change) => change.from >= 0 && change.from <= change.to && change.to <= size).map((change) => (channel ? { ...change, channel } : change));
             // An empty update onto a channel with no previews leaves the set of
             // changes as it is, so keep its identity (the bar compares by it).
-            if (incoming.length || changes.some((change) => change.mode === "preview" && change.channel === channel))
-              changes = [...changes.filter((change) => change.mode !== "preview" || change.channel !== channel), ...incoming];
+            if (incoming.length || changes.some((change) => isOwned(change) && change.channel === channel))
+              changes = [...changes.filter((change) => !isOwned(change) || change.channel !== channel), ...incoming];
             if (channel === undefined) decide = meta.decide;
             else {
               deciders = { ...deciders, [channel]: meta.decide ?? (() => {}) };

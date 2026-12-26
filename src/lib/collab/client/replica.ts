@@ -228,6 +228,15 @@ export class CollabReplica {
     if (this.snapshot.rejection) this.publish({ rejection: null });
   }
 
+  /** Offers text this window could not record (the right to change the document was lost as it was typed) like text the server refused. */
+  keepRefused(text: string): void {
+    const kept = this.snapshot.rejection?.rejectedText;
+    this.publish({ rejection: { subdoc: "annotations", reason: this.snapshot.rejection?.reason ?? "", rejectedText: kept ? `${kept}\n${text}` : text } });
+  }
+
+  /** The host is gone: what was typed since is only in this window. */
+  get awaitsHost(): boolean { return this.resyncPending; }
+
   private publish(patch: Partial<ReplicaSnapshot>) {
     const before = this.snapshot;
     this.snapshot = { ...before, ...patch };

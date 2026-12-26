@@ -9,9 +9,11 @@
 //
 // While suggesting, the shared text never changes: what is typed or deleted
 // in it joins the user's own suggestion beside it, or makes a new one. An
-// edit within suggested text changes that suggestion. Suggestions of others
-// lying whole inside a passage the user replaces are left as they are: the
-// user's suggestion starts first, so it is the one the edited file shows.
+// edit within suggested text changes that suggestion, or, where the user may
+// not change it, makes a suggestion of their own for the whole of it.
+// Suggestions of others lying whole inside a passage the user replaces are
+// left as they are: the user's suggestion starts first, so it is the one the
+// edited file shows.
 //
 // With Suggesting off, an editor's typing goes to the shared text itself,
 // and only edits within suggested text change a suggestion.
@@ -63,6 +65,8 @@ export interface EditedPlan {
   discarded: Set<string>;
   /** Someone else's insertions the user emptied. */
   emptied: Set<string>;
+  /** Text typed where it could not be recorded. */
+  refused: string;
 }
 
 export interface EditedPlanContext {
@@ -80,7 +84,7 @@ const isInsertion = (node: EditedNode | undefined) => node?.kind === "piece" && 
 
 /** Applies `ops` (offsets of the text before all of them, in order) to `nodes`. */
 export function planEditedOps(nodes: readonly EditedNode[], ops: readonly EditedOp[], context: EditedPlanContext): EditedPlan {
-  const plan: EditedPlan = { nodes: nodes.map((node) => ({ ...node })), content: [], discarded: new Set(), emptied: new Set() };
+  const plan: EditedPlan = { nodes: nodes.map((node) => ({ ...node })), content: [], discarded: new Set(), emptied: new Set(), refused: "" };
   // Last to first, so earlier offsets stay valid.
   for (const op of [...ops].reverse()) {
     applyOp(plan, op, context);
@@ -116,7 +120,7 @@ function applyOp(plan: EditedPlan, { from, to, insert }: EditedOp, context: Edit
       const end = position + node.text.length;
       if (node.kind === "piece" && position <= from && to <= end) {
         // Within one suggestion's text: that suggestion says something else now.
-        if (node.editable) change(node, node.text.slice(0, from - position) + insert + node.text.slice(to - position));
+        within(plan, node, position, from, to, insert, context);
         return;
       }
       position = end;
@@ -124,6 +128,17 @@ function applyOp(plan: EditedPlan, { from, to, insert }: EditedOp, context: Edit
     if (context.direct) removeDirect(plan, from, to); else removeSuggesting(plan, from, to, context);
   }
   if (insert) insertAt(plan, from, insert, context);
+}
+
+/** Replaces `from`..`to` of the text of one suggestion, which starts at `position`. */
+function within(plan: EditedPlan, node: EditedPiece, position: number, from: number, to: number, insert: string, context: EditedPlanContext) {
+  const text = node.text.slice(0, from - position) + insert + node.text.slice(to - position);
+  if (node.editable) { change(node, text); return; }
+  // One the user may not change: theirs replaces the same passage, over it.
+  const length = node.text.length;
+  if (!context.direct) removeSuggesting(plan, position, position + length, context);
+  if (context.direct || plan.nodes.includes(node)) plan.refused += insert;
+  else if (text) insertAt(plan, position, text, context);
 }
 
 function change(piece: EditedPiece, text: string) {
@@ -281,7 +296,7 @@ function insertAt(plan: EditedPlan, at: number, insert: string, context: EditedP
   for (const node of nodes) {
     const end = position + node.text.length;
     if (node.kind === "piece" && position < at && at < end) {
-      if (node.editable) change(node, node.text.slice(0, at - position) + insert + node.text.slice(at - position));
+      within(plan, node, position, at, at, insert, context);
       return;
     }
     position = end;

@@ -44,7 +44,9 @@ In a shared notebook, Review Mode works the same way, but comments, suggestions 
 ### Suggestions
 
 - Collaborators' proposed changes show inline in every editor and in the **Suggestions** tab: what they replace, by whom (AI marked), and whether the text changed since (**stale**). Editors and owners **Accept** or **Reject**, one group at a time or all at once (a checkpoint is saved first). Accepting is a server decision, so two people deciding at once cannot apply a change twice; offline decisions are queued.
-- Commenters always suggest; editors switch **Suggesting** on in Source and LaTeX, or use **Suggest edit** on a selection in Visual. Authors can edit or withdraw their own pending suggestions.
+- Commenters always suggest; editors switch **Suggesting** on above any shared editor: Visual, Source, LaTeX, and code or plain text. While it is on, whatever you type, paste or delete becomes a suggestion instead of a change to the file. In Visual, **Suggest edit** on a selection also works with it off. Authors can edit or withdraw their own pending suggestions.
+- Suggested text is edited where it is shown: click into it and type. Editing someone else's suggestion changes that suggestion if you are an editor; a commenter's edit becomes a suggestion of their own over it.
+- **Preview edited** at the top of the **Suggestions** tab shows the document as it would read with every open suggestion accepted, without marks. You can edit there as in any document; with **Suggesting** on, everything you change is saved as suggestions.
 - **Reply** on a suggestion opens a box on its card; the reply is a comment thread on the suggestion's text (its paragraph, for a pure insertion), linked to the suggestion so the server lists the thread as one it addresses.
 
 ### Agentic review on a shared document

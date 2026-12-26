@@ -14,19 +14,29 @@
 // where they are shown. In the "edited" display of the Suggestions tab the
 // bridge binds the edited file instead (suggestions/edited-text.ts), which is
 // typed in like any other note.
+//
+// While suggesting (the "Suggesting" toggle, and always for a commenter) the
+// bridge binds the edited file too, but the suggestions stay marked in it:
+// text they add is in the document, where it is clicked, selected and typed in
+// like the rest, and text they take away is drawn struck through beside it.
+// The toggle changes the binding of the open editor, which keeps its caret.
 
 import type { Editor } from "@tiptap/core";
-import { Selection } from "@tiptap/pm/state";
+import * as Y from "yjs";
+import { Selection, TextSelection } from "@tiptap/pm/state";
 import type { Provenance } from "../protocol/actor";
-import { createEditedText, editedScope, editedSuggester, showEditedText } from "../client/edited-text";
+import type { SuggestionRecord } from "../protocol/schema";
+import { SHOWN_TEXT_EVENT, createEditedText, editedScope, editedSuggester, showEditedText } from "../client/edited-text";
 import { addUndoScope, registerUndoScope, type SharedDocSession } from "../client/registry";
 import type { CollabReplica } from "../client/replica";
 import { suggestionsFor, type SuggestionsController } from "../client/suggestions";
 import type { SharedSuggester } from "../client/suggestions-ai";
 import { getSuggestion, listSuggestions, resolveSuggestions, suggestionsMap } from "../suggestions/model";
-import { overlaySuggestionsToTrackedChanges } from "../suggestions/tiptap";
+import { overlaySuggestionsToTrackedChanges, shownSuggestionsToTrackedChanges } from "../suggestions/tiptap";
+import type { EditedText } from "../suggestions/edited-text";
 import { changedRange, editedPart, openVisualSuggestionEdit } from "../suggestions/visual-inline-edit";
 import { SUGGESTIONS_CHANNEL, tiptapChangesKey, type ChangeEditor, type ChangePiece, type TiptapChangesMeta } from "@/lib/tiptap-changes";
+import { adoptReviewBlocks } from "@/lib/tiptap-review";
 import { editorControllerFor } from "./react-codemirror";
 import { READ_ONLY_DESYNC, bindTiptapToYText, type TiptapYTextBridge } from "./tiptap-ytext";
 
@@ -44,6 +54,11 @@ export interface SharedVisualHandle {
   readonly suggestions: SharedVisualSuggestions;
   /** The text the editor shows right now (the Visual draft of a shared tab). */
   text(): string;
+  /**
+   * For an edit that ends later (an upload, a clipboard read): returns what
+   * makes it then. Begun while suggesting, it stays a suggestion.
+   */
+  later(): (edit: (moved: boolean) => void) => void;
   /** Provenance for the next local change (Libera's own paste and image handlers). */
   setNextProvenance(provenance: Provenance): void;
   destroy(): void;
@@ -60,12 +75,14 @@ const READ_ONLY_REASON = "This shared note is read-only for you.";
 /** Typing settles (and reaches the Y.Text) before suggestions are redrawn over it. */
 const REDRAW_MS = 120;
 
-/** Keeps the editor's suggestion previews in step with the overlay; returns the cleanup. */
-function showOverlaySuggestions(editor: Editor, bridge: TiptapYTextBridge, replica: CollabReplica, suggestions: SuggestionsController): () => void {
+/** Keeps the editor's suggestion marks in step with the overlay, over the shared text or, while suggesting, the edited file. */
+function showOverlaySuggestions(editor: Editor, bridge: TiptapYTextBridge, replica: CollabReplica, suggestions: SuggestionsController, edited: EditedText | null): { redraw(): void; stop(): void } {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let destroyed = false;
   let dirty = true;
   let shown = false;
+  /** Drawing waits for the editor and its text to be in step. */
+  let waiting = false;
   /** Whether a suggestion's text is open in place: a redraw would close it under the caret. */
   let editing: (() => boolean) | null = null;
   /** Puts the caret beside the text a field was opened for. */
@@ -165,18 +182,30 @@ function showOverlaySuggestions(editor: Editor, bridge: TiptapYTextBridge, repli
   const draw = () => {
     timer = null;
     if (destroyed || editor.isDestroyed) return;
+    const inPlace = edited?.shownSuggestions();
+    // Drawn when the field closes.
+    if (editing?.()) return;
     // Mid-typing the editor is ahead of the Y.Text; offsets would not match.
-    if (!bridge.isSynced() || editing?.()) { retry(); return; }
+    if (!bridge.isSynced()) { waiting = true; return; }
     editing = null;
     if (!dirty) return;
     dirty = false;
-    const ytext = replica.ytext;
-    const source = ytext.toString();
     const records = listSuggestions(replica.annotations, { status: "pending" });
     const decidable = suggestions.canDecide();
     const editable = new Set(records.filter((record) => suggestions.canEditSuggestion(record)).map((record) => record.id));
-    const changes = records.length
-      ? overlaySuggestionsToTrackedChanges(editor, source, resolveSuggestions(ytext, records), { author: suggestions.author, label: (record) => record.title ?? "" })
+    const blocks = inPlace?.length ? bridge.blocks() : null;
+    if (edited && blocks) adoptReviewBlocks(editor, edited.text(), blocks);
+    // One of linked suggestions that is not shown here (it lies under another) would be decided unseen: that is for the panel.
+    const hidden = new Set<string>();
+    if (inPlace) {
+      const drawn = new Set(inPlace.map(({ record }) => record.id));
+      for (const record of records) if (record.groupId && !drawn.has(record.id)) hidden.add(record.groupId);
+    }
+    const options = { author: suggestions.author, label: (record: SuggestionRecord) => record.title ?? "" };
+    const changes = edited && inPlace
+      ? shownSuggestionsToTrackedChanges(editor, edited.text(), inPlace, options).map((change) => ({ ...change, decidable: decidable && !hidden.has(change.group) }))
+      : records.length
+      ? overlaySuggestionsToTrackedChanges(editor, replica.ytext.toString(), resolveSuggestions(replica.ytext, records), options)
         .map((change) => ({ ...change, decidable, editable: !!change.sources?.some((id) => editable.has(id)) }))
       : [];
     if (!changes.length && !shown) return;
@@ -195,14 +224,11 @@ function showOverlaySuggestions(editor: Editor, bridge: TiptapYTextBridge, repli
     if (timer || destroyed) return;
     timer = setTimeout(draw, REDRAW_MS);
   };
-  const retry = () => {
-    if (timer || destroyed) return;
-    timer = setTimeout(draw, REDRAW_MS);
-  };
   let map = suggestionsMap(replica.annotations);
   let ytext = replica.ytext;
   map.observe(schedule);
   ytext.observe(schedule);
+  edited?.ytext.observe(schedule);
   const offRebuild = replica.onRebuild(() => {
     map.unobserve(schedule);
     ytext.unobserve(schedule);
@@ -213,14 +239,123 @@ function showOverlaySuggestions(editor: Editor, bridge: TiptapYTextBridge, repli
     schedule();
   });
   const offSuggestions = suggestions.subscribe(schedule);
+  const offSync = bridge.subscribe(() => {
+    if (!waiting) return;
+    waiting = false;
+    schedule();
+  });
   schedule();
-  return () => {
-    destroyed = true;
-    if (timer) clearTimeout(timer);
-    map.unobserve(schedule);
-    ytext.unobserve(schedule);
-    offRebuild();
-    offSuggestions();
+  return {
+    redraw() {
+      dirty = true;
+      // What another binding drew goes, also when there is nothing to draw now.
+      shown = true;
+      if (timer) clearTimeout(timer);
+      draw();
+    },
+    stop() {
+      destroyed = true;
+      if (timer) clearTimeout(timer);
+      map.unobserve(schedule);
+      ytext.unobserve(schedule);
+      edited?.ytext.unobserve(schedule);
+      offRebuild();
+      offSuggestions();
+      offSync();
+    },
+  };
+}
+
+/** One bridge of the editor, on the shared text or the edited file. */
+interface VisualBinding {
+  readonly bridge: TiptapYTextBridge;
+  readonly edited: EditedText | null;
+  readonly suggestions: SharedVisualSuggestions;
+  /** Draws the suggestions now instead of after the usual delay. */
+  redraw(): void;
+  destroy(): void;
+}
+
+/** What a Visual editor shows: the shared text, the edited file, or the edited file with its suggestions marked. */
+type VisualMode = "shared" | "edited" | "suggesting";
+
+function bindVisual(editor: Editor, session: SharedDocSession, mode: VisualMode, undoManager: Y.UndoManager, onError?: (error: unknown) => void): VisualBinding {
+  const { replica } = session;
+  const controller = suggestionsFor(session);
+  const controls = editorControllerFor(replica);
+  const opened = mode === "suggesting" ? controls.openVisualText() : null;
+  const edited = opened?.text ?? (mode === "edited" ? controls.edited : null);
+  const release = edited?.retain();
+  const ytext = edited?.ytext ?? replica.ytext;
+  const readOnlyReason = () => ((edited ? edited.canEdit() : replica.canEditContent()) ? null : READ_ONLY_REASON);
+  const bridge = bindTiptapToYText({
+    editor,
+    ytext,
+    ...(edited ? { history: edited, exact: true } : { undoManager }),
+    // Presence is about the shared text. The "edited" display is a preview of another one.
+    ...(mode === "edited" ? {} : { awareness: replica.awareness }),
+    ...(mode === "suggesting" && edited ? {
+      presence: {
+        ytext: () => edited.sharedYText(),
+        toPresence: (offset: number) => edited.toShared({ start: offset, end: offset }).start,
+        fromPresence: (offset: number) => edited.fromShared({ start: offset, end: offset }).start,
+      },
+    } : {}),
+    readOnlyReason: readOnlyReason(),
+    onError,
+  });
+  // Role, schema and access changes arrive as replica snapshots.
+  let last = readOnlyReason();
+  const applyReadOnly = () => {
+    const next = readOnlyReason();
+    // A bridge that fell out of step stays read-only, whatever else changes.
+    if (next === last || bridge.readOnlyReason === READ_ONLY_DESYNC) return;
+    last = next;
+    bridge.setReadOnly(next);
+  };
+  const unsubscribe = replica.subscribe(applyReadOnly);
+  // A commenter's edited file is writable once the account and role are known.
+  const unsubscribeControls = controls.subscribe(applyReadOnly);
+  // AI results, review applies and image insertions undo through this
+  // editor's Undo while it is mounted.
+  const unregisterUndo = edited
+    ? addUndoScope(replica, editedScope(edited, () => bridge.flush()))
+    : registerUndoScope(replica, bridge.undoManager, () => bridge.flush());
+  const hideEdited = edited ? showEditedText(editor, edited) : null;
+  const overlay = mode === "edited" ? null : showOverlaySuggestions(editor, bridge, replica, controller, edited);
+  const unregisterReveal = controller.registerRevealer((start, end) => {
+    if (editor.isDestroyed || !editor.view.dom.isConnected) return false;
+    const pos = bridge.sourceOffsetToPos(edited ? edited.shownFor({ start, end }).start : start);
+    editor.chain().setTextSelection(pos).scrollIntoView().run();
+    editor.view.focus();
+    return true;
+  });
+  return {
+    bridge,
+    edited,
+    suggestions: {
+      controller: edited ? editedSuggester(edited, controller) : controller,
+      sourceRange(range) {
+        bridge.flush();
+        const start = bridge.posToSourceOffset(range.from);
+        const end = range.to === range.from ? start : bridge.posToSourceOffset(range.to);
+        return { start: Math.min(start, end), end: Math.max(start, end) };
+      },
+      text: () => (edited?.ytext ?? replica.ytext).toString(),
+    },
+    redraw: () => overlay?.redraw(),
+    destroy() {
+      unregisterReveal();
+      overlay?.stop();
+      unregisterUndo();
+      unsubscribe();
+      unsubscribeControls();
+      // Sends what was typed last, to the text it was typed in.
+      bridge.destroy();
+      hideEdited?.();
+      release?.();
+      opened?.close();
+    },
   };
 }
 
@@ -230,69 +365,103 @@ export function sharedVisualSource(session: SharedDocSession, options: { onError
     docId: session.docId,
     generation: replica.getSnapshot().generation,
     attach(editor) {
-      const controller = suggestionsFor(session);
       const controls = editorControllerFor(replica);
-      controls.useSuggestions(controller);
-      const edited = controls.edited;
-      const release = edited?.retain();
-      const ytext = edited?.ytext ?? replica.ytext;
-      const readOnlyReason = () => ((edited ? edited.canEdit() : replica.canEditContent()) ? null : READ_ONLY_REASON);
-      const bridge = bindTiptapToYText({
-        editor,
-        ytext,
-        // Presence is about the shared text, which the edited file is not.
-        ...(edited ? { history: edited } : { awareness: replica.awareness }),
-        readOnlyReason: readOnlyReason(),
-        onError: options.onError,
-      });
-      // Role, schema and access changes arrive as replica snapshots.
-      let last = readOnlyReason();
-      const applyReadOnly = () => {
-        const next = readOnlyReason();
-        // A bridge that fell out of step stays read-only, whatever else changes.
-        if (next === last || bridge.readOnlyReason === READ_ONLY_DESYNC) return;
-        last = next;
-        bridge.setReadOnly(next);
+      controls.useSuggestions(suggestionsFor(session));
+      const mode = (): VisualMode => (controls.edited ? "edited" : controls.suggestsInVisual ? "suggesting" : "shared");
+      // Of what is typed in the shared text here; Suggesting comes and goes without losing it.
+      const undoManager = new Y.UndoManager(replica.ytext, { trackedOrigins: new Set(), captureTimeout: 500 });
+      let shown = mode();
+      let binding = bindVisual(editor, session, shown, undoManager, options.onError);
+      let destroyed = false, scheduled = false, rebinds = 0;
+      /** Where the caret was in a suggestion's text when Suggesting was turned off, and where that left it. */
+      let left: { id: string; offset: number; at: number } | null = null;
+      const { dom } = editor.view;
+      const composed: (() => void)[] = [];
+      let settling: ReturnType<typeof setTimeout> | null = null;
+      const settle = () => { settling = null; for (const then of composed.splice(0)) then(); };
+      // ProseMirror takes the composed text over right after the event.
+      const onCompositionEnd = () => { if (composed.length) settling ??= setTimeout(settle, 0); };
+      dom.addEventListener("compositionend", onCompositionEnd);
+
+      const rebind = (next: VisualMode) => {
+        const { bridge, edited } = binding;
+        bridge.flush();
+        const { anchor, head } = editor.state.selection;
+        const ends = [anchor, head].map((pos) => {
+          const offset = bridge.posToSourceOffset(pos);
+          return edited ? edited.toShared({ start: offset, end: offset }).start : offset;
+        });
+        const caret = anchor === head ? bridge.posToSourceOffset(head) : null;
+        const within = caret === null ? undefined : edited?.shownSuggestions().find(({ start, end }) => start < caret && caret < end);
+        const back = !edited && left && left.at === caret ? left : null;
+        left = within ? { id: within.record.id, offset: caret! - within.start, at: ends[1] } : null;
+        const inText = editor.state.selection instanceof TextSelection;
+        const wasReadOnly = bridge.readOnlyReason !== null;
+        undoManager.stopCapturing();
+        binding.destroy();
+        shown = next;
+        rebinds++;
+        binding = bindVisual(editor, session, next, undoManager, options.onError);
+        if (wasReadOnly && binding.bridge.readOnlyReason === null) editor.setEditable(true, false);
+        // A selected image or table cells stay selected as the blocks around them do.
+        if (inText) {
+          const again = back && binding.edited?.shownSuggestions().find(({ record }) => record.id === back.id);
+          const [from, to] = ends.map((offset) => binding.bridge.sourceOffsetToPos(
+            again ? Math.min(again.start + back.offset, again.end) : binding.edited ? binding.edited.fromShared({ start: offset, end: offset }).start : offset));
+          const { state } = editor;
+          const place = (pos: number) => state.doc.resolve(Math.max(0, Math.min(pos, state.doc.content.size)));
+          editor.view.dispatch(state.tr.setSelection(TextSelection.between(place(from), place(to))).setMeta("addToHistory", false));
+        }
+        binding.redraw();
+        dom.dispatchEvent(new (dom.ownerDocument.defaultView ?? window).CustomEvent(SHOWN_TEXT_EVENT));
       };
-      const unsubscribe = replica.subscribe(applyReadOnly);
-      // A commenter's edited file is writable once the account and role are known.
-      const unsubscribeControls = controls.subscribe(applyReadOnly);
-      // AI results, review applies and image insertions undo through this
-      // editor's Undo while it is mounted.
-      const unregisterUndo = edited
-        ? addUndoScope(replica, editedScope(edited, () => bridge.flush()))
-        : registerUndoScope(replica, bridge.undoManager, () => bridge.flush());
-      const hideSuggestions = edited ? showEditedText(editor, edited) : showOverlaySuggestions(editor, bridge, replica, controller);
-      const unregisterReveal = controller.registerRevealer((start, end) => {
-        if (editor.isDestroyed || !editor.view.dom.isConnected) return false;
-        const pos = bridge.sourceOffsetToPos(edited ? edited.shownFor({ start, end }).start : start);
-        editor.chain().setTextSelection(pos).scrollIntoView().run();
-        editor.view.focus();
-        return true;
-      });
-      const suggestions: SharedVisualSuggestions = {
-        controller: edited ? editedSuggester(edited, controller) : controller,
-        sourceRange(range) {
-          bridge.flush();
-          const start = bridge.posToSourceOffset(range.from);
-          const end = range.to === range.from ? start : bridge.posToSourceOffset(range.to);
-          return { start: Math.min(start, end), end: Math.max(start, end) };
-        },
-        text: () => (edited?.ytext ?? replica.ytext).toString(),
+      // Deferred: controls can change while the editor is updating. Another display replaces the editor instead.
+      const follow = () => {
+        if (scheduled || destroyed || shown === "edited") return;
+        scheduled = true;
+        queueMicrotask(() => {
+          scheduled = false;
+          if (destroyed || editor.isDestroyed) return;
+          const next = mode();
+          if (next === shown || next === "edited") return;
+          if (editor.view.composing) {
+            // Binding another text would end the composition: it waits for that.
+            if (!composed.includes(follow)) composed.push(follow);
+            return;
+          }
+          rebind(next);
+        });
       };
+      const removeVisual = controls.addVisual({
+        composing: () => !editor.isDestroyed && editor.view.composing,
+        afterComposing: (then) => { composed.push(then); },
+      });
+      const unsubscribe = controls.subscribe(follow);
       return {
-        bridge,
-        suggestions,
-        text: () => ytext.toString(),
-        setNextProvenance: (provenance) => bridge.setNextProvenance(provenance),
+        get bridge() { return binding.bridge; },
+        get suggestions() { return binding.suggestions; },
+        text: () => (binding.edited?.ytext ?? replica.ytext).toString(),
+        later() {
+          const began = shown, count = rebinds;
+          return (edit) => {
+            if (destroyed || editor.isDestroyed) return;
+            const now = shown;
+            const suggest = began === "suggesting" && now === "shared";
+            if (suggest) rebind("suggesting");
+            try { edit(rebinds !== count); binding.bridge.flush(); } finally { if (suggest) rebind(now); }
+          };
+        },
+        setNextProvenance: (provenance) => binding.bridge.setNextProvenance(provenance),
         destroy() {
-          unregisterReveal();
-          hideSuggestions();
-          unregisterUndo();
+          destroyed = true;
           unsubscribe();
-          unsubscribeControls();
-          bridge.destroy();
-          release?.();
+          dom.removeEventListener("compositionend", onCompositionEnd);
+          if (settling) clearTimeout(settling);
+          binding.destroy();
+          undoManager.destroy();
+          removeVisual();
+          // A display that waited for the editor waits no longer.
+          for (const then of composed.splice(0)) if (then !== follow) then();
         },
       };
     },
